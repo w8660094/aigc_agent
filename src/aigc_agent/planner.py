@@ -11,22 +11,10 @@ from .memory import EpisodicCase, WorkingMemory
 from .schemas import CriticVerdict, EvidenceFactSheet
 
 
-SupportedToolName = Literal[
-    "read_skill_file",
-    "curate_references",
-    "generate_korean_copy",
-    "generate_image",
-    "edit_image",
-    "render_vector_overlay",
-    "semantic_ocr_text_edit",
-    "comfy_layer_separation",
-]
-
-
 class PlanTask(BaseModel):
     task_id: str = Field(description="Unique snake_case task identifier, e.g. 'copy_fields', 'hero_native', 'scene_base'")
     title: str = Field(description="Short human-readable task title")
-    tool_name: SupportedToolName
+    tool_name: str = Field(description="Name of a registered tool from AVAILABLE_TOOLS")
     depends_on: List[str] = Field(
         default_factory=list,
         description="List of upstream task_ids that must finish before this task starts",
@@ -161,25 +149,53 @@ class DynamicTaskPlanner:
         semantic_memories: List[str],
         episodic_cases: Dict[str, List[EpisodicCase]],
         has_reference_image: bool = True,
+        tool_definitions: Optional[List[Dict[str, Any]]] = None,
+        model_catalog_summary: Optional[List[Dict[str, Any]]] = None,
+        multi_turn_context: str = "",
+        allow_ask_human: bool = False,
     ) -> ExecutionPlan:
         schema_json = json.dumps(ExecutionPlan.model_json_schema(), ensure_ascii=False)
         usable_tools = [t for t in allowed_tools if t != "generate_video"]
+        if allow_ask_human and "ask_human" not in usable_tools:
+            usable_tools.append("ask_human")
+        tools_block = (
+            json.dumps(tool_definitions, ensure_ascii=False, indent=2)
+            if tool_definitions
+            else json.dumps(usable_tools, ensure_ascii=False)
+        )
+        models_block = (
+            json.dumps(model_catalog_summary, ensure_ascii=False)
+            if model_catalog_summary
+            else "default"
+        )
+        ask_rule = (
+            "10. `allow_ask_human=true`: ONLY if the user's request is critically ambiguous (e.g. missing product identity AND style/format) "
+            "AND the user did NOT say '直接生成/无需提问', emit a SINGLE `ask_human` task with 1..3 concise options questions. "
+            "If the prompt already contains enough direction, execute directly without asking.\n"
+            if allow_ask_human
+            else "10. `allow_ask_human=false`: Do NOT emit `ask_human`; plan executable tasks directly.\n"
+        )
         sys_prompt = (
             "You are a Lovart 2.0-grade Multimodal Design Agent Task Planner.\n"
             "Decompose the user's complex request into a clean, parallelizable multi-step DAG ExecutionPlan.\n"
             "PLANNING RULES:\n"
-            "1. Only use tools from ALLOWED_TOOLS.\n"
-            "2. If `has_reference_image=true`, start with `curate_references` (task_id='curate_ref') and make all copy/image tasks depend on it.\n"
-            "3. If `has_reference_image=false` and multiple images share the same product, create a Stage-1 anchor `generate_image` (is_anchor=true) first, then Stage-2 parallel `generate_image` tasks depending on it.\n"
-            "4. Before ANY `generate_image` or `edit_image`, include `read_skill_file` with params={'relative_path': 'references/image/prompt-rewrite.md'} as a Stage-0 task (depends_on=[], parallel with curate_ref) and make image tasks depend on it (never in the same parallel batch as image generation).\n"
+            "1. Only use tools from AVAILABLE_TOOLS.\n"
+            "2. If `has_reference_image=true` AND this is Turn 1 (no prior turn assets), start with `curate_references` (task_id='curate_ref') and make copy/image tasks depend on it.\n"
+            "3. If `has_reference_image=false` and multiple images share the same product, create a Stage-1 pure T2I anchor `generate_image` "
+            "(task_id='anchor_t2i', is_anchor=true, params={'prompt': '...', 'force_t2i': true, 'tool_hint': 'anchor_t2i'}) FIRST, "
+            "then Stage-2 parallel `generate_image` tasks depending on 'anchor_t2i' with params={'reference_image_path': '{{anchor_t2i.path}}', ...}!\n"
+            "4. Before ANY `generate_image`, `edit_image`, or `touch_edit`, include `read_skill_file` with params={'relative_path': 'references/image/prompt-rewrite.md'} as a Stage-0 task (depends_on=[]) and make media tasks depend on it.\n"
             "5. If the user asks for Korean text fields/copy, create `generate_korean_copy` (task_id='copy_fields') so downstream image/vector tasks can reference `{{copy_fields.ai_hero_headline_ko}}` and `{{copy_fields.ai_hero_subheadline_ko}}`.\n"
             "6. Support Dual-Track Typography cleanly:\n"
             "   - Track A (vector overlay): create a clean no-text `generate_image` (typography_mode='track_a_vector') followed by a dependent `render_vector_overlay` task with params={'base_image_path': '{{<img_task>.path}}', 'headline_ko': '{{copy_fields.ai_hero_headline_ko}}', 'subheadline_ko': '{{copy_fields.ai_hero_subheadline_ko}}'}.\n"
-            "   - Track B (native text): create `generate_image` (typography_mode='track_b_native') with explicit expected_lines.\n"
+            "   - Track B (native text): create `generate_image` (typography_mode='track_b_native', params={'tool_hint': 'native_text', 'expected_lines': [...]}) with explicit expected_lines.\n"
             "7. Independent images MUST share the same depends_on so the orchestrator executes them in parallel!\n"
             "8. Never plan video generation unless explicitly requested.\n"
-            "9. If the user prompt quotes exact literal Korean headline/subheadline text, preserve it verbatim in `generate_korean_copy` extra_requirements and in downstream overlay/expected_lines.\n\n"
-            f"ALLOWED_TOOLS: {usable_tools}\n"
+            "9. If the user prompt quotes exact literal Korean headline/subheadline text, preserve it verbatim in `generate_korean_copy` extra_requirements and in downstream overlay/expected_lines.\n"
+            f"{ask_rule}"
+            "11. You may pass optional `tool_hint` in `generate_image` params ('studio_hero', 'anchor_t2i', 'native_text', 'editorial_fast', 'tier_c_fast') so ModelCatalogRouter picks the optimal model.\n\n"
+            f"AVAILABLE_TOOLS:\n{tools_block}\n\n"
+            f"IMAGE MODEL CATALOG:\n{models_block}\n\n"
             f"ACTIVE SKILL (COMPOSED):\n{skill_body[:5500]}\n"
             f"LONG-TERM SEMANTIC MEMORY:\n{chr(10).join('- ' + m for m in semantic_memories) or '- none'}\n"
             f"PAST EPISODIC LESSONS:\n{chr(10).join('- ' + c.lesson_summary for c in episodic_cases.get('negative', [])) or '- none'}\n"
@@ -187,6 +203,7 @@ class DynamicTaskPlanner:
         user_msg = (
             f"USER COMPLEX PROMPT:\n{user_prompt}\n\n"
             f"HAS_REFERENCE_IMAGE: {has_reference_image}\n"
+            f"{multi_turn_context}\n\n"
             f"PRODUCT EVIDENCE:\n{fact_sheet.model_dump_json(indent=2) if fact_sheet else '{}'}\n\n"
             f"Return STRICT JSON matching ExecutionPlan schema:\n{schema_json}"
         )
@@ -199,7 +216,6 @@ class DynamicTaskPlanner:
             temperature=0.1,
         )
         plan = ExecutionPlan.model_validate(res["data"])
-        # Validate DAG acyclicity immediately
         topological_layers(plan.tasks)
         return plan
 

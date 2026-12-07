@@ -6,10 +6,12 @@ from typing import Any, Dict, List, Optional
 
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse, HTMLResponse
+from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from .memory import LongTermMemoryStore
+from .orchestrator import ThreadOrchestrator
+from .session import ThreadSessionStore
 from .skill_engine import SkillRegistry
 from .skill_evolver import SkillSelfEvolver
 from .vector_layout import render_korean_vector_overlay
@@ -35,6 +37,20 @@ class VectorRerenderRequest(BaseModel):
     headline_ko: str
     subheadline_ko: str
     position: str = "auto"
+
+
+class ThreadTurnRequest(BaseModel):
+    user_prompt: str
+    thread_id: Optional[str] = None
+    product_json_path: Optional[str] = None
+    main_image_path: Optional[str] = None
+    extra_reference_images: List[Dict[str, str]] = Field(default_factory=list)
+    allow_ask_human: bool = False
+    user_override_note: Optional[str] = None
+
+
+class ThreadResumeRequest(BaseModel):
+    human_answers: Dict[str, str]
 
 
 def _discover_run_dirs(outputs_roots: List[Path]) -> Dict[str, Path]:
@@ -295,10 +311,17 @@ def create_review_app(
     outputs_roots: List[Path],
     db_path: Path,
     skills_root: Path,
+    threads_root: Optional[Path] = None,
+    thread_orchestrator: Optional[ThreadOrchestrator] = None,
 ) -> FastAPI:
     registry = SkillRegistry(skills_root)
     memory_store = LongTermMemoryStore(db_path)
     evolver = SkillSelfEvolver(db_path, registry)
+    session_store = (
+        thread_orchestrator.store
+        if thread_orchestrator is not None
+        else ThreadSessionStore(threads_root or (db_path.parent / "threads"))
+    )
 
     @asynccontextmanager
     async def _lifespan(_app: FastAPI):
@@ -442,5 +465,47 @@ def create_review_app(
             return {"proposal": prop.model_dump()}
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc))
+
+    # --- P1 Multi-Turn Thread Session & Real-Time SSE Streaming APIs ---
+    @app.get("/api/threads")
+    async def list_threads() -> Dict[str, Any]:
+        return {"threads": session_store.list_threads()}
+
+    @app.get("/api/threads/{thread_id}")
+    async def get_thread(thread_id: str) -> Dict[str, Any]:
+        try:
+            return session_store.load(thread_id).model_dump()
+        except FileNotFoundError:
+            raise HTTPException(status_code=404, detail=f"Thread not found: {thread_id}")
+
+    @app.post("/api/threads/turn")
+    async def run_thread_turn(req: ThreadTurnRequest) -> Dict[str, Any]:
+        if thread_orchestrator is None:
+            raise HTTPException(status_code=503, detail="ThreadOrchestrator not attached to Review Console")
+        return await thread_orchestrator.run_turn(
+            user_prompt=req.user_prompt,
+            thread_id=req.thread_id,
+            product_json_path=req.product_json_path,
+            main_image_path=req.main_image_path,
+            extra_reference_images=req.extra_reference_images,
+            allow_ask_human=req.allow_ask_human,
+            user_override_note=req.user_override_note,
+        )
+
+    @app.post("/api/threads/{thread_id}/resume")
+    async def resume_thread_turn(thread_id: str, req: ThreadResumeRequest) -> Dict[str, Any]:
+        if thread_orchestrator is None:
+            raise HTTPException(status_code=503, detail="ThreadOrchestrator not attached to Review Console")
+        try:
+            return await thread_orchestrator.resume_turn(thread_id=thread_id, human_answers=req.human_answers)
+        except (FileNotFoundError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+    @app.get("/api/threads/{thread_id}/events")
+    async def stream_thread_events(thread_id: str, replay: bool = True) -> StreamingResponse:
+        if thread_orchestrator is None:
+            raise HTTPException(status_code=503, detail="ThreadOrchestrator not attached to Review Console")
+        bus = thread_orchestrator.get_event_bus(thread_id)
+        return StreamingResponse(bus.subscribe_sse(replay_history=replay), media_type="text/event-stream")
 
     return app

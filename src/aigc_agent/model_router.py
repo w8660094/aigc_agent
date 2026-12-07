@@ -1,0 +1,290 @@
+from __future__ import annotations
+
+from typing import Any, Dict, List, Literal, Optional
+from pydantic import BaseModel, Field
+
+
+QualityTier = Literal["quality", "balanced", "fast"]
+
+
+class ModelCapabilityEntry(BaseModel):
+    """Metadata for a single model in the runtime Model Catalog (mirrors Lovart's 67-model catalog)."""
+
+    model_id: str
+    family: str
+    modalities: List[str] = Field(default_factory=list)  # t2i, i2i, edit, native_text_ko, llm, vlm
+    strengths: List[str] = Field(default_factory=list)
+    effort: Literal["high", "medium", "fast"] = "high"
+    est_unit_cost_usd: float = 0.04  # per image call, or per 1M input/output blend for LLM
+    prompt_price_per_1m: float = 0.0
+    completion_price_per_1m: float = 0.0
+    fallback_models: List[str] = Field(default_factory=list)
+
+
+class ModelRouteDecision(BaseModel):
+    selected_model: str
+    fallback_models: List[str] = Field(default_factory=list)
+    route_reason: str
+    est_unit_cost_usd: float = 0.0
+
+
+class CostAccumulator(BaseModel):
+    """Tracks real-time per-step token usage and estimated USD cost across a run or thread."""
+
+    total_cost_usd: float = 0.0
+    total_prompt_tokens: int = 0
+    total_completion_tokens: int = 0
+    image_calls: int = 0
+    llm_calls: int = 0
+    breakdown: List[Dict[str, Any]] = Field(default_factory=list)
+
+    def record_llm(
+        self,
+        phase: str,
+        model_id: str,
+        usage: Dict[str, Any],
+        router: "ModelCatalogRouter",
+    ) -> float:
+        p_tok = int(usage.get("prompt_tokens") or usage.get("input_tokens") or 0)
+        c_tok = int(usage.get("completion_tokens") or usage.get("output_tokens") or 0)
+        cost = router.estimate_llm_cost(model_id, p_tok, c_tok)
+        self.llm_calls += 1
+        self.total_prompt_tokens += p_tok
+        self.total_completion_tokens += c_tok
+        self.total_cost_usd = round(self.total_cost_usd + cost, 6)
+        self.breakdown.append(
+            {
+                "kind": "llm",
+                "phase": phase,
+                "model": model_id,
+                "prompt_tokens": p_tok,
+                "completion_tokens": c_tok,
+                "cost_usd": round(cost, 6),
+            }
+        )
+        return cost
+
+    def record_image(
+        self,
+        phase: str,
+        model_id: str,
+        router: "ModelCatalogRouter",
+        count: int = 1,
+    ) -> float:
+        cost = router.estimate_image_cost(model_id, count=count)
+        self.image_calls += count
+        self.total_cost_usd = round(self.total_cost_usd + cost, 6)
+        self.breakdown.append(
+            {
+                "kind": "image",
+                "phase": phase,
+                "model": model_id,
+                "count": count,
+                "cost_usd": round(cost, 6),
+            }
+        )
+        return cost
+
+
+DEFAULT_OPENLUX_CATALOG: List[ModelCapabilityEntry] = [
+    # --- Flagship Image Generation / Editing Models (verified on OpenLux /v1/models) ---
+    ModelCapabilityEntry(
+        model_id="gpt-image-2.5-sunburst",
+        family="gpt-image",
+        modalities=["t2i", "i2i", "edit", "native_text_ko"],
+        strengths=["studio_hero", "product_lock", "anchor_t2i", "ecommerce_photoreal", "high_fidelity"],
+        effort="high",
+        est_unit_cost_usd=0.055,
+        fallback_models=["gpt-image-2.6-sunburst", "doubao-seedream-5-5-261028", "gpt-image-1.5"],
+    ),
+    ModelCapabilityEntry(
+        model_id="gpt-image-2.6-sunburst",
+        family="gpt-image",
+        modalities=["t2i", "i2i", "edit", "native_text_ko"],
+        strengths=["studio_hero", "product_lock", "ecommerce_photoreal"],
+        effort="high",
+        est_unit_cost_usd=0.060,
+        fallback_models=["gpt-image-2.5-sunburst", "gpt-image-1.5"],
+    ),
+    ModelCapabilityEntry(
+        model_id="gemini-nano-banana-2.1",
+        family="nano-banana",
+        modalities=["t2i", "i2i", "edit", "native_text_ko"],
+        strengths=["native_typography", "surgical_text_edit", "touch_edit", "multilingual_cjk_ko"],
+        effort="high",
+        est_unit_cost_usd=0.045,
+        fallback_models=["gpt-image-2.5-sunburst", "qwen-image-3.0-pro", "gpt-image-1.5"],
+    ),
+    ModelCapabilityEntry(
+        model_id="doubao-seedream-5-5-261028",
+        family="seedream",
+        modalities=["t2i", "i2i", "edit"],
+        strengths=["lifestyle_editorial", "korean_aesthetic", "fast_ecommerce"],
+        effort="medium",
+        est_unit_cost_usd=0.035,
+        fallback_models=["gpt-image-2.5-sunburst", "gpt-image-1.5"],
+    ),
+    ModelCapabilityEntry(
+        model_id="qwen-image-3.0-pro",
+        family="qwen-image",
+        modalities=["t2i", "i2i", "edit", "native_text_ko"],
+        strengths=["cjk_typography", "poster_layout", "promo_banner"],
+        effort="medium",
+        est_unit_cost_usd=0.035,
+        fallback_models=["gpt-image-2.5-sunburst", "gpt-image-1.5"],
+    ),
+    ModelCapabilityEntry(
+        model_id="gpt-image-1.5",
+        family="gpt-image",
+        modalities=["t2i", "i2i", "edit"],
+        strengths=["tier_c_fast", "budget_studio"],
+        effort="fast",
+        est_unit_cost_usd=0.025,
+        fallback_models=["gpt-image-2.5-sunburst"],
+    ),
+    # --- LLM / VLM Models ---
+    ModelCapabilityEntry(
+        model_id="gemini-3.8-flash:stable",
+        family="gemini",
+        modalities=["llm", "vlm"],
+        strengths=["fast_json", "vlm_critic", "semantic_ocr", "skill_routing"],
+        effort="medium",
+        prompt_price_per_1m=0.15,
+        completion_price_per_1m=0.60,
+        fallback_models=["gpt-5.4", "claude-sonnet-5-5"],
+    ),
+    ModelCapabilityEntry(
+        model_id="gpt-5.4",
+        family="openai",
+        modalities=["llm", "vlm"],
+        strengths=["deep_planning", "complex_copy", "vlm_critic"],
+        effort="high",
+        prompt_price_per_1m=2.50,
+        completion_price_per_1m=10.00,
+        fallback_models=["gemini-3.8-flash:stable"],
+    ),
+]
+
+
+class ModelCatalogRouter:
+    """Dynamic capability-based Model Router (Lovart `generate_media_v2` model catalog replica).
+
+    Routes each image/edit/LLM call based on `tool_hint`, `typography_mode`, `is_anchor`,
+    `is_t2i`, and `quality_tier`, while computing transparent per-step cost estimates.
+    """
+
+    def __init__(self, entries: Optional[List[ModelCapabilityEntry]] = None) -> None:
+        self._catalog: Dict[str, ModelCapabilityEntry] = {
+            e.model_id: e for e in (entries or DEFAULT_OPENLUX_CATALOG)
+        }
+
+    def register_model(self, entry: ModelCapabilityEntry) -> None:
+        self._catalog[entry.model_id] = entry
+
+    def list_models(self, modality: Optional[str] = None) -> List[ModelCapabilityEntry]:
+        items = list(self._catalog.values())
+        if modality:
+            items = [m for m in items if modality in m.modalities]
+        return items
+
+    def describe_for_planner(self) -> List[Dict[str, Any]]:
+        """Compact catalog summary fed to DynamicTaskPlanner for `tool_hint` selection."""
+        return [
+            {
+                "model_id": m.model_id,
+                "modalities": m.modalities,
+                "strengths": m.strengths,
+                "effort": m.effort,
+                "est_unit_cost_usd": m.est_unit_cost_usd,
+            }
+            for m in self._catalog.values()
+            if any(mod in m.modalities for mod in ("t2i", "i2i", "edit"))
+        ]
+
+    def select_image_model(
+        self,
+        tool_hint: str = "",
+        typography_mode: Optional[str] = None,
+        is_anchor: bool = False,
+        is_t2i: bool = False,
+        is_surgical_edit: bool = False,
+        quality_tier: QualityTier = "quality",
+        explicit_model: Optional[str] = None,
+    ) -> ModelRouteDecision:
+        # 1. Respect explicit user/ReAct model override first
+        if explicit_model:
+            entry = self._catalog.get(explicit_model)
+            return ModelRouteDecision(
+                selected_model=explicit_model,
+                fallback_models=list(entry.fallback_models) if entry else ["gpt-image-2.5-sunburst", "gpt-image-1.5"],
+                route_reason=f"Explicit model override: {explicit_model}",
+                est_unit_cost_usd=entry.est_unit_cost_usd if entry else 0.05,
+            )
+
+        hint = (tool_hint or "").lower().strip()
+
+        # 2. Explicit family/editorial hints first
+        if "seedream" in hint or "editorial_fast" in hint:
+            return self._pick("doubao-seedream-5-5-261028", "Editorial lifestyle routed to Seedream 5.5")
+        if "qwen" in hint:
+            return self._pick("qwen-image-3.0-pro", "Explicit Qwen CJK poster tool_hint")
+
+        # 3. Fast / Tier C budget routing
+        if quality_tier == "fast" or hint == "fast" or "tier_c" in hint or "budget" in hint:
+            return self._pick("gpt-image-1.5", "Tier-C fast/budget routing")
+
+        # 4. Surgical OCR text edit / Touch Edit -> Nano Banana 2.1 (Lovart vertex/anon-bob parity)
+        if is_surgical_edit or "touch_edit" in hint or "text_edit" in hint or "nano_banana" in hint:
+            return self._pick(
+                "gemini-nano-banana-2.1",
+                "Surgical text / touch edit routed to Nano Banana 2.1 (Lovart vertex/anon-bob parity)",
+            )
+
+        # 5. Track B native Korean/CJK typography or promo poster -> Nano Banana 2.1
+        if typography_mode == "track_b_native" or "native_text" in hint or "promo_poster" in hint:
+            return self._pick(
+                "gemini-nano-banana-2.1",
+                "Track B native typography / promo text routed to Nano Banana 2.1 with GPT-Image fallback",
+            )
+
+        # 6. Zero-source T2I shared_anchor or photoreal studio product lock -> GPT Image 2.5 Sunburst
+        if is_anchor or is_t2i:
+            return self._pick(
+                "gpt-image-2.5-sunburst",
+                "Shared anchor / T2I hero routed to GPT Image 2.5 Sunburst (Lovart Stage-1 parity)",
+            )
+
+        return self._pick(
+            "gpt-image-2.5-sunburst",
+            "Default high-fidelity studio/product lock routed to GPT Image 2.5 Sunburst",
+        )
+
+    def _pick(self, model_id: str, reason: str) -> ModelRouteDecision:
+        entry = self._catalog.get(model_id)
+        if entry is None:
+            return ModelRouteDecision(
+                selected_model=model_id,
+                fallback_models=["gpt-image-2.5-sunburst", "gpt-image-1.5"],
+                route_reason=reason,
+                est_unit_cost_usd=0.05,
+            )
+        return ModelRouteDecision(
+            selected_model=entry.model_id,
+            fallback_models=list(entry.fallback_models),
+            route_reason=reason,
+            est_unit_cost_usd=entry.est_unit_cost_usd,
+        )
+
+    def estimate_llm_cost(self, model_id: str, prompt_tokens: int, completion_tokens: int) -> float:
+        entry = self._catalog.get(model_id)
+        if not entry:
+            return (prompt_tokens * 0.5 + completion_tokens * 1.5) / 1_000_000.0
+        return (
+            prompt_tokens * entry.prompt_price_per_1m
+            + completion_tokens * entry.completion_price_per_1m
+        ) / 1_000_000.0
+
+    def estimate_image_cost(self, model_id: str, count: int = 1) -> float:
+        entry = self._catalog.get(model_id)
+        unit = entry.est_unit_cost_usd if entry else 0.05
+        return unit * count

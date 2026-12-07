@@ -145,6 +145,66 @@ class OpenLuxClient:
         parsed = extract_json_object(res["content"])
         return {"model": res["model"], "data": parsed, "usage": res["usage"]}
 
+    async def generate_image(
+        self,
+        prompt: str,
+        output_path: str | Path,
+        model: Optional[str] = None,
+        fallback_models: Optional[List[str]] = None,
+        size: str = "1024x1024",
+    ) -> Dict[str, Any]:
+        """Pure Text-to-Image (T2I) via OpenLux /v1/images/generations (for zero-source Stage-1 shared_anchor)."""
+        primary = model or os.getenv("DEFAULT_IMAGE_MODEL") or "gpt-image-2.5-sunburst"
+        candidates = [primary] + [
+            m for m in (fallback_models or ["gpt-image-2.6-sunburst", "gpt-image-1.5"]) if m != primary
+        ]
+        out_path = Path(output_path).expanduser().resolve()
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+
+        last_err: Optional[Exception] = None
+        async with httpx.AsyncClient(timeout=self.timeout) as client:
+            for candidate in candidates:
+                try:
+                    resp = await client.post(
+                        f"{self.base_url}/v1/images/generations",
+                        headers=self._headers(json_content=True),
+                        json={
+                            "model": candidate,
+                            "prompt": prompt,
+                            "n": 1,
+                            "size": size,
+                            "response_format": "b64_json",
+                        },
+                    )
+                    if resp.status_code >= 400:
+                        # Some models reject explicit response_format; retry minimal payload
+                        resp = await client.post(
+                            f"{self.base_url}/v1/images/generations",
+                            headers=self._headers(json_content=True),
+                            json={
+                                "model": candidate,
+                                "prompt": prompt,
+                                "n": 1,
+                                "size": size,
+                            },
+                        )
+                    resp.raise_for_status()
+                    body = resp.json()
+                    item = body["data"][0]
+                    if item.get("b64_json"):
+                        out_path.write_bytes(base64.b64decode(item["b64_json"]))
+                    elif item.get("url"):
+                        img_resp = await client.get(item["url"])
+                        img_resp.raise_for_status()
+                        out_path.write_bytes(img_resp.content)
+                    else:
+                        raise ValueError(f"Unexpected T2I image response payload: {list(item.keys())}")
+                    return {"model": candidate, "output_path": str(out_path), "mode": "t2i"}
+                except Exception as exc:
+                    last_err = exc
+                    continue
+        raise RuntimeError(f"All OpenLux T2I image models failed: {last_err}")
+
     async def edit_image(
         self,
         prompt: str,
@@ -153,11 +213,19 @@ class OpenLuxClient:
         model: Optional[str] = None,
         fallback_models: Optional[List[str]] = None,
         size: str = "1024x1024",
+        extra_reference_image_paths: Optional[List[str | Path]] = None,
     ) -> Dict[str, Any]:
-        """Generate/edit an image anchored on reference_image_path via OpenLux /v1/images/edits."""
+        """Generate/edit an image anchored on 1..N reference images via OpenLux /v1/images/edits."""
         primary = model or os.getenv("DEFAULT_IMAGE_MODEL") or "gpt-image-2.5-sunburst"
-        candidates = [primary] + list(fallback_models or ["gpt-image-2.6-sunburst", "gpt-image-1.5"])
-        ref_path = Path(reference_image_path).expanduser().resolve()
+        candidates = [primary] + [
+            m for m in (fallback_models or ["gpt-image-2.6-sunburst", "gpt-image-1.5"]) if m != primary
+        ]
+        all_refs = [Path(reference_image_path).expanduser().resolve()]
+        for ep in extra_reference_image_paths or []:
+            p = Path(ep).expanduser().resolve()
+            if p.exists() and p not in all_refs:
+                all_refs.append(p)
+        ref_path = all_refs[0]
         out_path = Path(output_path).expanduser().resolve()
         out_path.parent.mkdir(parents=True, exist_ok=True)
         mime, _ = mimetypes.guess_type(str(ref_path))
@@ -167,7 +235,13 @@ class OpenLuxClient:
         async with httpx.AsyncClient(timeout=self.timeout) as client:
             for candidate in candidates:
                 try:
-                    files = {"image": (ref_path.name, ref_path.read_bytes(), mime)}
+                    if len(all_refs) == 1:
+                        files: Any = {"image": (ref_path.name, ref_path.read_bytes(), mime)}
+                    else:
+                        files = []
+                        for rp in all_refs:
+                            rm, _ = mimetypes.guess_type(str(rp))
+                            files.append(("image[]", (rp.name, rp.read_bytes(), rm or "image/jpeg")))
                     form = {
                         "model": candidate,
                         "prompt": prompt,
@@ -180,6 +254,14 @@ class OpenLuxClient:
                         data=form,
                         files=files,
                     )
+                    if resp.status_code >= 400 and len(all_refs) > 1:
+                        # Fallback to primary single-file multipart if relay/model doesn't accept image[]
+                        resp = await client.post(
+                            f"{self.base_url}/v1/images/edits",
+                            headers=self._headers(json_content=False),
+                            data=form,
+                            files={"image": (ref_path.name, ref_path.read_bytes(), mime)},
+                        )
                     if resp.status_code >= 400:
                         data_uri = encode_image_data_uri(ref_path)
                         resp = await client.post(
@@ -205,7 +287,12 @@ class OpenLuxClient:
                         out_path.write_bytes(img_resp.content)
                     else:
                         raise ValueError(f"Unexpected image response payload: {list(item.keys())}")
-                    return {"model": candidate, "output_path": str(out_path)}
+                    return {
+                        "model": candidate,
+                        "output_path": str(out_path),
+                        "mode": "i2i_multi" if len(all_refs) > 1 else "i2i",
+                        "ref_count": len(all_refs),
+                    }
                 except Exception as exc:
                     last_err = exc
                     continue

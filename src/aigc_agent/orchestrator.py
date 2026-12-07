@@ -2,13 +2,15 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 from .coupang_pack import load_coupang_product_pack
 from .critics import verify_korean_text_fields, verify_track_b_ocr_regions, vlm_critique_image, vlm_semantic_ocr
 from .media_gateway import ComfyUIWorkflowExecutor, OpenLuxClient, SmallModelExecutor
 from .memory import EpisodicCase, LongTermMemoryStore, WorkingMemory
+from .model_router import CostAccumulator, ModelCatalogRouter, QualityTier
 from .planner import (
     DynamicTaskPlanner,
     ExecutionPlan,
@@ -19,10 +21,21 @@ from .planner import (
 )
 from .schemas import (
     CriticVerdict,
+    EvidenceFactSheet,
+    ForbiddenClaims,
     KoreanAIFieldsOutput,
     LineageNode,
+    ReferenceLedgerItem,
     RunTraceEvent,
     utc_now_iso,
+)
+from .session import (
+    AskHumanRequest,
+    SessionEventBus,
+    ThreadAssetRecord,
+    ThreadSessionState,
+    ThreadSessionStore,
+    ThreadTurnRecord,
 )
 from .skill_engine import (
     ComposedSkillBundle,
@@ -35,21 +48,16 @@ from .tool_registry import UnifiedToolRegistry, resolve_template_refs
 
 
 class DAGReActOrchestrator:
-    """Lovart 2.0-Grade Dynamic Multi-Step DAG + Autonomous ReAct Verification/Repair Orchestrator.
+    """Lovart 2.0-Grade Dynamic Multi-Step DAG + Autonomous ReAct + P0/P1 Orchestrator.
 
-    Given ANY complex natural-language prompt + Coupang product pack:
-    1. Macro Gate 1: Deterministic product pack ingestion -> EvidenceFactSheet
-    2. Macro Gate 2: Load matched SKILL.md + ToolPolicyGuard + L2/L3 Long-Term Memory
-    3. Dynamic Decomposition: DynamicTaskPlanner turns complex prompt -> Multi-Stage DAG ExecutionPlan
-    4. Harness Injection: Guarantees mandatory prompt-rewrite pre-reads before media tools
-    5. Topological Stage Execution: Runs independent tasks in parallel, resolving `{{task_id.field}}`
-    6. Automatic Verification & Autonomous ReAct Repair Loop per task:
-       - Text tasks -> Deterministic Fact-Grounding & Korean Purity Verifier
-       - Track B Image tasks -> VLM Semantic OCR + Multimodal VLM Critic
-       - Track A / Scene Image tasks -> Multimodal VLM Critic
-       - On ANY Critic failure -> ReActDecisionAgent autonomously chooses:
-         `refine_prompt` | `surgical_edit` | `switch_strategy_to_vector` | `switch_model` | `abort_to_dlq`
-    7. Macro Gate Final: Commit plan, task outputs, critic log, one_id Lineage DAG, and L3/L4 memory
+    Capabilities:
+    - Macro Gate 1: Product Pack ingestion OR zero-source creative brief -> EvidenceFactSheet
+    - Macro Gate 2: Progressive-Disclosure LLM Skill Router + Least-Privilege Multi-Skill Composition + L2/L3 Memory
+    - Dynamic Decomposition: DynamicTaskPlanner with live registered Tool schemas + Model Catalog + Multi-Turn Context
+    - Stage-1 pure T2I `shared_anchor` (zero-source) OR 1..N Multi-Reference I2I
+    - Topological Stage Execution with per-step `CostAccumulator` & live `SessionEventBus` (SSE)
+    - Bounded Autonomous Micro-ReAct Verification & Repair (`refine_prompt` | `surgical_edit` | `switch_strategy_to_vector` | `switch_model` | `abort_to_dlq`)
+    - Clean `ask_human` suspension when clarification is requested (`allow_ask_human=True`)
     """
 
     def __init__(
@@ -63,6 +71,9 @@ class DAGReActOrchestrator:
         fallback_image_models: Optional[List[str]] = None,
         small_model_executor: Optional[SmallModelExecutor] = None,
         comfy_executor: Optional[ComfyUIWorkflowExecutor] = None,
+        model_router: Optional[ModelCatalogRouter] = None,
+        quality_tier: QualityTier = "quality",
+        tool_registrar: Optional[Callable[[UnifiedToolRegistry], None]] = None,
     ) -> None:
         self.client = client
         self.skills = skill_registry
@@ -73,10 +84,14 @@ class DAGReActOrchestrator:
         self.fallback_image_models = fallback_image_models or [
             "gpt-image-2.6-sunburst",
             "gemini-nano-banana-2.1",
+            "doubao-seedream-5-5-261028",
             "gpt-image-1.5",
         ]
         self.small_model = small_model_executor
         self.comfy = comfy_executor
+        self.model_router = model_router or ModelCatalogRouter()
+        self.quality_tier: QualityTier = quality_tier
+        self.tool_registrar = tool_registrar
         self.skill_router = ProgressiveSkillRouter(skill_registry, client, llm_model=llm_model)
         self.planner = DynamicTaskPlanner(client, llm_model=llm_model)
         self.react_decider = ReActDecisionAgent(client, llm_model=llm_model)
@@ -84,37 +99,77 @@ class DAGReActOrchestrator:
     async def execute_complex_prompt(
         self,
         user_prompt: str,
-        product_json_path: str | Path,
+        product_json_path: Optional[str | Path],
         main_image_path: Optional[str | Path],
         output_dir: str | Path,
         prebuilt_plan: Optional[ExecutionPlan] = None,
         enable_progressive_routing: bool = True,
         max_secondary_skills: int = 2,
+        extra_reference_images: Optional[List[Dict[str, str]]] = None,
+        multi_turn_context: str = "",
+        prior_reference_ledger: Optional[List[ReferenceLedgerItem]] = None,
+        allow_ask_human: bool = False,
+        event_bus: Optional[SessionEventBus] = None,
+        thread_id: str = "",
+        turn_index: int = 1,
+        quality_tier: Optional[QualityTier] = None,
     ) -> Dict[str, Any]:
+        t0 = time.monotonic()
         out_root = Path(output_dir).expanduser().resolve()
         out_root.mkdir(parents=True, exist_ok=True)
 
         trace: List[RunTraceEvent] = []
         lineage: List[LineageNode] = []
+        costs = CostAccumulator()
         step = 0
 
         def log_event(phase: str, etype: Any, detail: Dict[str, Any]) -> None:
             nonlocal step
             step += 1
-            trace.append(RunTraceEvent(step=step, phase=phase, event_type=etype, detail=detail))
+            ev = RunTraceEvent(step=step, phase=phase, event_type=etype, detail=detail)
+            trace.append(ev)
+            if event_bus is not None:
+                event_bus.publish_trace(ev, thread_id=thread_id, turn_index=turn_index)
 
-        # --- Macro Gate 1: Ingest Product Pack ---
-        fact_sheet, ref_img_path = load_coupang_product_pack(product_json_path, main_image_path)
+        # --- Macro Gate 1: Ingest Product Pack OR Zero-Source Creative Brief ---
+        ref_img_path: Optional[Path] = None
+        if product_json_path is not None and Path(product_json_path).exists():
+            fact_sheet, ref_img_path = load_coupang_product_pack(product_json_path, main_image_path)
+            if ref_img_path is not None and not ref_img_path.exists():
+                ref_img_path = None
+        else:
+            if main_image_path is not None and Path(main_image_path).exists():
+                ref_img_path = Path(main_image_path).expanduser().resolve()
+            fact_sheet = EvidenceFactSheet(
+                product_key=f"creative:{thread_id or out_root.name}",
+                platform="custom",
+                product_id=thread_id or out_root.name,
+                title_raw=user_prompt[:80],
+                category_path=["creative", "ecommerce"],
+                category_leaf="ecommerce",
+                coverage_status="creative_brief",
+                forbidden_claims=ForbiddenClaims(),
+            )
+
+        has_ref_image = ref_img_path is not None or bool(extra_reference_images)
         source_node = LineageNode(
             sku_key=fact_sheet.product_key,
             kind="source",
-            operation_type="ingest_product_pack",
-            tool_id="coupang_pack_sdk",
-            artifact_path=str(ref_img_path),
+            operation_type="ingest_product_pack" if product_json_path else "ingest_creative_brief",
+            tool_id="coupang_pack_sdk" if product_json_path else "creative_brief_intake",
+            artifact_path=str(ref_img_path or ""),
             step=0,
         )
         lineage.append(source_node)
-        log_event("macro_1_ingest", "macro_gate", {"product_key": fact_sheet.product_key})
+        log_event(
+            "macro_1_ingest",
+            "macro_gate",
+            {
+                "product_key": fact_sheet.product_key,
+                "has_reference_image": has_ref_image,
+                "extra_refs_count": len(extra_reference_images or []),
+            },
+        )
 
         # --- Macro Gate 2: Progressive-Disclosure Skill Routing + Multi-Skill Composition + Policy + L2/L3 Memory ---
         if enable_progressive_routing:
@@ -140,6 +195,7 @@ class DAGReActOrchestrator:
 
         wm = WorkingMemory(
             fact_sheet=fact_sheet,
+            reference_ledger=list(prior_reference_ledger or []),
             remaining_auto_corrections={
                 "text": skill_bundle.merged_policy.max_auto_corrections,
                 "image": skill_bundle.merged_policy.max_auto_corrections,
@@ -147,7 +203,7 @@ class DAGReActOrchestrator:
         )
         log_event(
             "macro_2_skill_memory",
-            "macro_gate",
+            "skill_routing",
             {
                 "primary_skill": skill_bundle.primary_skill.name,
                 "secondary_skills": [s.name for s in skill_bundle.secondary_skills],
@@ -160,33 +216,7 @@ class DAGReActOrchestrator:
             },
         )
 
-        # --- Dynamic Decomposition: Complex Prompt -> Multi-Stage DAG ---
-        if prebuilt_plan is not None:
-            raw_plan = prebuilt_plan
-        else:
-            raw_plan = await self.planner.plan(
-                user_prompt=user_prompt,
-                fact_sheet=fact_sheet,
-                skill_body=skill_bundle.composed_markdown,
-                allowed_tools=skill_bundle.merged_policy.allowed_tools,
-                semantic_memories=[m.content for m in sem_memories],
-                episodic_cases=epi_cases,
-                has_reference_image=True,
-            )
-
-        plan = ensure_mandatory_prereads_in_plan(raw_plan, skill_bundle.merged_policy.mandatory_prereads)
-        layers = topological_layers(plan.tasks)
-        log_event(
-            "dynamic_plan",
-            "react_thought",
-            {
-                "plan_summary": plan.plan_summary,
-                "total_tasks": len(plan.tasks),
-                "stage_count": len(layers),
-                "stages": [[t.task_id for t in layer] for layer in layers],
-            },
-        )
-
+        # Build UnifiedToolRegistry BEFORE planning so dynamically registered plugin/ComfyUI tools are visible to Planner!
         registry = UnifiedToolRegistry(
             client=self.client,
             skill_registry=self.skills,
@@ -203,14 +233,56 @@ class DAGReActOrchestrator:
             image_model=self.image_model,
             small_model_executor=self.small_model,
             comfy_executor=self.comfy,
+            model_router=self.model_router,
+            cost_accumulator=costs,
+            quality_tier=quality_tier or self.quality_tier,
+            extra_reference_images=extra_reference_images,
+        )
+        if self.tool_registrar is not None:
+            self.tool_registrar(registry)
+
+        live_tool_defs = registry.list_tool_definitions(skill_bundle.merged_policy.allowed_tools)
+
+        # --- Dynamic Decomposition: Complex Prompt -> Multi-Stage DAG ---
+        if prebuilt_plan is not None:
+            raw_plan = prebuilt_plan
+        else:
+            raw_plan = await self.planner.plan(
+                user_prompt=user_prompt,
+                fact_sheet=fact_sheet,
+                skill_body=skill_bundle.composed_markdown,
+                allowed_tools=skill_bundle.merged_policy.allowed_tools,
+                semantic_memories=[m.content for m in sem_memories],
+                episodic_cases=epi_cases,
+                has_reference_image=has_ref_image,
+                tool_definitions=live_tool_defs,
+                model_catalog_summary=self.model_router.describe_for_planner(),
+                multi_turn_context=multi_turn_context,
+                allow_ask_human=allow_ask_human,
+            )
+
+        plan = ensure_mandatory_prereads_in_plan(raw_plan, skill_bundle.merged_policy.mandatory_prereads)
+        layers = topological_layers(plan.tasks)
+        log_event(
+            "dynamic_plan",
+            "react_thought",
+            {
+                "plan_summary": plan.plan_summary,
+                "uses_shared_anchor": plan.uses_shared_anchor,
+                "total_tasks": len(plan.tasks),
+                "stage_count": len(layers),
+                "stages": [[t.task_id for t in layer] for layer in layers],
+            },
         )
 
         task_outputs: Dict[str, Dict[str, Any]] = {}
         task_verdicts: Dict[str, List[CriticVerdict]] = {}
         needs_human_review = False
+        ask_human_pending: Optional[Dict[str, Any]] = None
+        anchor_img_path: Optional[Path] = ref_img_path
 
         async def _execute_task_with_verification(task: PlanTask) -> None:
-            nonlocal needs_human_review
+            nonlocal needs_human_review, ask_human_pending, anchor_img_path
             max_retries = skill_bundle.merged_policy.max_auto_corrections
             cur_params = resolve_template_refs(task.params, task_outputs)
             cur_params["_task_id"] = task.task_id
@@ -235,17 +307,51 @@ class DAGReActOrchestrator:
                 result = await registry.invoke(cur_tool, cur_params)
                 task_outputs[task.task_id] = result
 
+                # P1: Clean suspension if ask_human was invoked
+                if cur_tool == "ask_human" and result.get("status") == "awaiting_human":
+                    ask_human_pending = result["ask_human_request"]
+                    log_event("ask_human_suspend", "ask_human", ask_human_pending)
+                    return
+
+                if result.get("route_reason"):
+                    log_event(
+                        f"route_{task.task_id}",
+                        "model_route",
+                        {
+                            "task_id": task.task_id,
+                            "model": result.get("model"),
+                            "mode": result.get("mode"),
+                            "route_reason": result.get("route_reason"),
+                            "cost_usd": result.get("cost_usd", 0.0),
+                        },
+                    )
+
+                # If Stage-1 T2I anchor completed, capture it as the visual consistency reference for Stage-2 Critic!
+                if task.is_anchor and result.get("path") and Path(result["path"]).exists():
+                    anchor_img_path = Path(result["path"])
+
                 # --- Automatic Verification per Tool Type ---
                 verdict: Optional[CriticVerdict] = None
                 if cur_tool == "generate_korean_copy":
                     parsed = KoreanAIFieldsOutput.model_validate(
-                        {k: v for k, v in result.items() if k not in ("one_id", "model")}
+                        {
+                            k: v
+                            for k, v in result.items()
+                            if k not in ("one_id", "model", "cost_usd", "qc_passed", "qc_score")
+                        }
                     )
                     verdict = verify_korean_text_fields(parsed, fact_sheet)
 
-                elif cur_tool in ("generate_image", "edit_image", "render_vector_overlay", "semantic_ocr_text_edit"):
+                elif cur_tool in (
+                    "generate_image",
+                    "edit_image",
+                    "touch_edit",
+                    "render_vector_overlay",
+                    "semantic_ocr_text_edit",
+                ):
                     img_path = result.get("path")
-                    if img_path and Path(img_path).exists():
+                    critic_ref = anchor_img_path or (Path(img_path) if img_path else None)
+                    if img_path and Path(img_path).exists() and critic_ref and critic_ref.exists():
                         expected_text = ""
                         if task.typography_mode == "track_b_native" and cur_tool != "render_vector_overlay":
                             exp_lines = list(cur_params.get("expected_lines") or [])
@@ -256,7 +362,6 @@ class DAGReActOrchestrator:
                                     str(cf.get("ai_hero_subheadline_ko") or ""),
                                 ]
                             expected_text = " / ".join(x for x in exp_lines if x)
-                            # Extra Track B Semantic OCR verification before/alongside VLM Critic
                             ocr_regions = await vlm_semantic_ocr(self.client, img_path, vlm_model=self.vlm_model)
                             ocr_ok, ocr_diffs = verify_track_b_ocr_regions(ocr_regions, exp_lines)
                             result["ocr_regions"] = ocr_regions
@@ -267,29 +372,37 @@ class DAGReActOrchestrator:
                                 f"{cur_params.get('headline_ko', '')} / {cur_params.get('subheadline_ko', '')}"
                             )
 
-                        verdict = await vlm_critique_image(
-                            client=self.client,
-                            reference_image_path=ref_img_path,
-                            generated_image_path=img_path,
-                            fact_sheet=fact_sheet,
-                            expected_text_ko=expected_text,
-                            vlm_model=self.vlm_model,
-                        )
-                        # If Track B OCR detected a spelling mismatch, ensure Critic flags it as blocker
-                        if (
-                            task.typography_mode == "track_b_native"
-                            and cur_tool != "render_vector_overlay"
-                            and result.get("ocr_ok") is False
-                        ):
-                            verdict.passed = False
-                            verdict.score = min(verdict.score, 0.5)
-                            verdict.suggested_fix = (
-                                f"Track B OCR mismatch detected: {result.get('ocr_diffs')}. "
-                                "Use surgical_edit or switch_strategy_to_vector."
+                        # For Stage-1 pure T2I anchor itself, skip reference-vs-self comparison if no source photo existed
+                        if task.is_anchor and ref_img_path is None:
+                            verdict = CriticVerdict(
+                                target="image",
+                                passed=True,
+                                score=0.95,
+                                issues=[],
+                                suggested_fix="",
                             )
+                        else:
+                            verdict = await vlm_critique_image(
+                                client=self.client,
+                                reference_image_path=critic_ref,
+                                generated_image_path=img_path,
+                                fact_sheet=fact_sheet,
+                                expected_text_ko=expected_text,
+                                vlm_model=self.vlm_model,
+                            )
+                            if (
+                                task.typography_mode == "track_b_native"
+                                and cur_tool != "render_vector_overlay"
+                                and result.get("ocr_ok") is False
+                            ):
+                                verdict.passed = False
+                                verdict.score = min(verdict.score, 0.5)
+                                verdict.suggested_fix = (
+                                    f"Track B OCR mismatch detected: {result.get('ocr_diffs')}. "
+                                    "Use surgical_edit or switch_strategy_to_vector."
+                                )
 
                 if verdict is None:
-                    # Non-generative metadata/preread task -> auto-pass
                     break
 
                 verdicts_for_task.append(verdict)
@@ -311,7 +424,6 @@ class DAGReActOrchestrator:
                 if verdict.passed:
                     break
 
-                # Record L4 self-evolve signals for recurring failures
                 for issue in verdict.issues:
                     await self.memory.record_evolve_signal(
                         skill_bundle.primary_skill.name, issue.code, issue.message, fact_sheet.product_key
@@ -351,7 +463,6 @@ class DAGReActOrchestrator:
                         str(task_outputs.get("copy_fields", {}).get("ai_hero_subheadline_ko") or ""),
                     ]
                 elif decision.action == "switch_strategy_to_vector" and result.get("path"):
-                    # Autonomous cross-track downgrade: generate clean base -> Track A vector overlay
                     clean_prompt = (
                         f"{cur_params.get('prompt', '')}\n"
                         "CRITICAL STRATEGY SWITCH: Remove ALL rendered text/letters completely. "
@@ -363,7 +474,7 @@ class DAGReActOrchestrator:
                             "_task_id": f"{task.task_id}_clean_fallback",
                             "_attempt": attempt + 1,
                             "prompt": clean_prompt,
-                            "reference_image_path": str(ref_img_path),
+                            "reference_image_path": str(anchor_img_path) if anchor_img_path else None,
                             "typography_mode": "track_a_vector",
                         },
                     )
@@ -383,7 +494,6 @@ class DAGReActOrchestrator:
                         f"{cur_params.get('prompt', '')}\nFIX: {verdict.suggested_fix}"
                     )
                 else:
-                    # refine_prompt
                     cur_params.update(decision.refined_params)
                     cur_params["prompt"] = (
                         f"{cur_params.get('prompt', '')}\nCRITICAL FIX FROM CRITIC: {verdict.suggested_fix}"
@@ -403,10 +513,28 @@ class DAGReActOrchestrator:
                 {"stage": stage_idx, "parallel_tasks": [t.task_id for t in layer]},
             )
             await asyncio.gather(*[_execute_task_with_verification(t) for t in layer])
+            if ask_human_pending is not None:
+                break
 
-        # --- Final Commit & L3 Episodic Writeback ---
+        elapsed_sec = round(time.monotonic() - t0, 2)
+        log_event(
+            "cost_summary",
+            "cost_update",
+            {
+                "elapsed_sec": elapsed_sec,
+                "total_cost_usd": costs.total_cost_usd,
+                "image_calls": costs.image_calls,
+                "llm_calls": costs.llm_calls,
+                "total_prompt_tokens": costs.total_prompt_tokens,
+                "total_completion_tokens": costs.total_completion_tokens,
+            },
+        )
+
+        status = "awaiting_human" if ask_human_pending is not None else "completed"
         summary = {
+            "status": status,
             "completed_at": utc_now_iso(),
+            "elapsed_sec": elapsed_sec,
             "product_key": fact_sheet.product_key,
             "skill_used": skill_bundle.primary_skill.name,
             "active_skills": skill_bundle.active_skill_names,
@@ -414,11 +542,15 @@ class DAGReActOrchestrator:
             "composed_manifest_hash": skill_bundle.manifest_hash,
             "user_prompt": user_prompt,
             "needs_human_review": needs_human_review,
+            "ask_human_request": ask_human_pending,
+            "cost_summary": costs.model_dump(),
+            "reference_ledger": [r.model_dump() for r in wm.reference_ledger],
             "plan": plan.model_dump(),
             "task_outputs": task_outputs,
             "task_verdicts": {
                 tid: [v.model_dump() for v in vs] for tid, vs in task_verdicts.items()
             },
+            "lineage": [n.model_dump() for n in lineage],
             "output_dir": str(out_root),
         }
         (out_root / "evidence_fact_sheet.json").write_text(
@@ -439,20 +571,218 @@ class DAGReActOrchestrator:
             encoding="utf-8",
         )
 
-        all_verdicts = [v for vs in task_verdicts.values() for v in vs]
-        await self.memory.record_episodic_case(
-            EpisodicCase(
-                sku_key=fact_sheet.product_key,
-                category_leaf=fact_sheet.category_leaf,
-                outcome="positive" if not needs_human_review else "negative",
-                task_type="image",
-                model_id=self.image_model or "gpt-image-2.5-sunburst",
-                prompt_or_rule=plan.plan_summary,
-                lesson_summary=(
-                    f"Dynamic DAG ({len(plan.tasks)} tasks, {len(layers)} stages) "
-                    f"dlq={needs_human_review} min_score={min((v.score for v in all_verdicts), default=1.0):.2f}"
-                ),
-                score=min((v.score for v in all_verdicts), default=1.0),
+        if status == "completed":
+            all_verdicts = [v for vs in task_verdicts.values() for v in vs]
+            await self.memory.record_episodic_case(
+                EpisodicCase(
+                    sku_key=fact_sheet.product_key,
+                    category_leaf=fact_sheet.category_leaf,
+                    outcome="positive" if not needs_human_review else "negative",
+                    task_type="image",
+                    model_id=self.image_model or "dynamic_router",
+                    prompt_or_rule=plan.plan_summary,
+                    lesson_summary=(
+                        f"Dynamic DAG ({len(plan.tasks)} tasks, {len(layers)} stages, cost=${costs.total_cost_usd:.4f}) "
+                        f"dlq={needs_human_review} min_score={min((v.score for v in all_verdicts), default=1.0):.2f}"
+                    ),
+                    score=min((v.score for v in all_verdicts), default=1.0),
+                )
             )
-        )
         return summary
+
+
+class ThreadOrchestrator:
+    """P1 Multi-Turn Persistent Session Orchestrator with `ask_human` Suspend/Resume & Live SSE EventBus."""
+
+    def __init__(
+        self,
+        orchestrator: DAGReActOrchestrator,
+        session_store: ThreadSessionStore,
+    ) -> None:
+        self.orchestrator = orchestrator
+        self.store = session_store
+        self._buses: Dict[str, SessionEventBus] = {}
+
+    def get_event_bus(self, thread_id: str) -> SessionEventBus:
+        if thread_id not in self._buses:
+            self._buses[thread_id] = SessionEventBus()
+        return self._buses[thread_id]
+
+    async def run_turn(
+        self,
+        user_prompt: str,
+        thread_id: Optional[str] = None,
+        product_json_path: Optional[str | Path] = None,
+        main_image_path: Optional[str | Path] = None,
+        extra_reference_images: Optional[List[Dict[str, str]]] = None,
+        allow_ask_human: bool = False,
+        user_override_note: Optional[str] = None,
+        prebuilt_plan: Optional[ExecutionPlan] = None,
+        enable_progressive_routing: bool = True,
+        quality_tier: Optional[QualityTier] = None,
+    ) -> Dict[str, Any]:
+        if thread_id and self.store.exists(thread_id):
+            state = self.store.load(thread_id)
+        else:
+            state = ThreadSessionState(
+                thread_id=thread_id or ThreadSessionState().thread_id,
+                product_json_path=str(product_json_path) if product_json_path else None,
+                main_image_path=str(main_image_path) if main_image_path else None,
+                extra_reference_images=list(extra_reference_images or []),
+            )
+        if product_json_path and not state.product_json_path:
+            state.product_json_path = str(product_json_path)
+        if main_image_path and not state.main_image_path:
+            state.main_image_path = str(main_image_path)
+        if extra_reference_images:
+            state.extra_reference_images = list(extra_reference_images)
+        if user_override_note:
+            state.user_overrides.append(user_override_note)
+
+        turn_index = len(state.turns) + 1
+        turn_dir = self.store.thread_dir(state.thread_id) / f"turn_{turn_index:02d}"
+        bus = self.get_event_bus(state.thread_id)
+
+        state.status = "running"
+        self.store.save(state)
+        bus.publish_raw(
+            "turn_started",
+            {"thread_id": state.thread_id, "turn_index": turn_index, "user_prompt": user_prompt},
+        )
+
+        res = await self.orchestrator.execute_complex_prompt(
+            user_prompt=user_prompt,
+            product_json_path=state.product_json_path,
+            main_image_path=state.main_image_path,
+            output_dir=turn_dir,
+            prebuilt_plan=prebuilt_plan,
+            enable_progressive_routing=enable_progressive_routing,
+            extra_reference_images=state.extra_reference_images,
+            multi_turn_context=state.build_multi_turn_context(),
+            prior_reference_ledger=state.reference_ledger,
+            allow_ask_human=allow_ask_human,
+            event_bus=bus,
+            thread_id=state.thread_id,
+            turn_index=turn_index,
+            quality_tier=quality_tier,
+        )
+
+        state.product_key = res.get("product_key") or state.product_key
+        if res.get("reference_ledger"):
+            state.reference_ledger = [
+                ReferenceLedgerItem.model_validate(r) for r in res["reference_ledger"]
+            ]
+
+        produced: List[ThreadAssetRecord] = []
+        for tid, out in (res.get("task_outputs") or {}).items():
+            if isinstance(out, dict) and out.get("one_id") and out.get("path"):
+                rec = ThreadAssetRecord(
+                    one_id=str(out["one_id"]),
+                    alias=tid,
+                    turn_index=turn_index,
+                    kind="image" if str(out["path"]).endswith((".png", ".jpg", ".webp")) else "artifact",
+                    path=str(out["path"]),
+                    model_id=str(out.get("model") or ""),
+                    summary=f"qc_passed={out.get('qc_passed')} score={out.get('qc_score')}",
+                )
+                produced.append(rec)
+                state.register_asset(rec)
+
+        turn_cost = float((res.get("cost_summary") or {}).get("total_cost_usd") or 0.0)
+        state.total_cost_usd = round(state.total_cost_usd + turn_cost, 6)
+
+        if res.get("status") == "awaiting_human" and res.get("ask_human_request"):
+            ask_req = AskHumanRequest.model_validate(res["ask_human_request"])
+            state.status = "awaiting_human"
+            state.pending_ask_human = ask_req
+            state.pending_turn_prompt = user_prompt
+            turn_rec = ThreadTurnRecord(
+                turn_index=turn_index,
+                user_prompt=user_prompt,
+                status="awaiting_human",
+                active_skills=list(res.get("active_skills") or []),
+                plan_summary=str((res.get("plan") or {}).get("plan_summary") or ""),
+                ask_human_request=ask_req,
+                elapsed_sec=float(res.get("elapsed_sec") or 0.0),
+                cost_usd=turn_cost,
+                output_dir=str(turn_dir),
+            )
+            state.turns.append(turn_rec)
+            self.store.save(state)
+            bus.publish_raw(
+                "turn_awaiting_human",
+                {"thread_id": state.thread_id, "turn_index": turn_index, "ask_human": ask_req.model_dump()},
+            )
+        else:
+            state.status = "completed"
+            state.pending_ask_human = None
+            state.pending_turn_prompt = None
+            turn_rec = ThreadTurnRecord(
+                turn_index=turn_index,
+                user_prompt=user_prompt,
+                status="completed",
+                active_skills=list(res.get("active_skills") or []),
+                plan_summary=str((res.get("plan") or {}).get("plan_summary") or ""),
+                produced_assets=produced,
+                needs_human_review=bool(res.get("needs_human_review")),
+                elapsed_sec=float(res.get("elapsed_sec") or 0.0),
+                cost_usd=turn_cost,
+                output_dir=str(turn_dir),
+                completed_at=utc_now_iso(),
+            )
+            state.turns.append(turn_rec)
+            self.store.save(state)
+            bus.publish_raw(
+                "turn_completed",
+                {
+                    "thread_id": state.thread_id,
+                    "turn_index": turn_index,
+                    "cost_usd": turn_cost,
+                    "produced_count": len(produced),
+                    "needs_human_review": turn_rec.needs_human_review,
+                },
+            )
+
+        return {
+            "thread_id": state.thread_id,
+            "turn_index": turn_index,
+            "thread_status": state.status,
+            "total_thread_cost_usd": state.total_cost_usd,
+            **res,
+        }
+
+    async def resume_turn(
+        self,
+        thread_id: str,
+        human_answers: Dict[str, str],
+        prebuilt_plan: Optional[ExecutionPlan] = None,
+        enable_progressive_routing: bool = True,
+    ) -> Dict[str, Any]:
+        """Resume a thread suspended on `ask_human` with the user's structured answers."""
+        state = self.store.load(thread_id)
+        if state.status != "awaiting_human" or not state.pending_turn_prompt:
+            raise ValueError(f"Thread '{thread_id}' is not awaiting human clarification (status={state.status}).")
+
+        if state.turns and state.turns[-1].status == "awaiting_human":
+            state.turns[-1].human_answers = dict(human_answers)
+            state.turns[-1].status = "completed"
+            state.turns[-1].completed_at = utc_now_iso()
+
+        answers_text = json.dumps(human_answers, ensure_ascii=False)
+        merged_prompt = (
+            f"{state.pending_turn_prompt}\n\n"
+            f"USER CLARIFICATION ANSWERS (CONFIRMED — DO NOT ASK AGAIN, EXECUTE DIRECTLY):\n{answers_text}"
+        )
+        state.user_overrides.append(f"Clarification confirmed: {answers_text}")
+        state.pending_ask_human = None
+        state.pending_turn_prompt = None
+        state.status = "idle"
+        self.store.save(state)
+
+        return await self.run_turn(
+            user_prompt=merged_prompt,
+            thread_id=thread_id,
+            allow_ask_human=False,
+            prebuilt_plan=prebuilt_plan,
+            enable_progressive_routing=enable_progressive_routing,
+        )

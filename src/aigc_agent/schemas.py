@@ -66,10 +66,14 @@ class EvidenceFactSheet(BaseModel):
     forbidden_claims: ForbiddenClaims = Field(default_factory=ForbiddenClaims)
 
 
+ReferenceRole = Literal["product", "style", "logo", "model", "scene"]
+
+
 class ReferenceLedgerItem(BaseModel):
     item_id: str = Field(default_factory=lambda: str(uuid4()))
     local_path: str
     name: str
+    role: ReferenceRole = "product"
     ref_what: str
     ref_usage: str
     created_at: str = Field(default_factory=utc_now_iso)
@@ -143,7 +147,19 @@ class LineageNode(BaseModel):
 class RunTraceEvent(BaseModel):
     step: int
     phase: str
-    event_type: Literal["macro_gate", "react_thought", "tool_call", "tool_result", "critic", "compaction", "error"]
+    event_type: Literal[
+        "macro_gate",
+        "skill_routing",
+        "model_route",
+        "react_thought",
+        "tool_call",
+        "tool_result",
+        "critic",
+        "ask_human",
+        "cost_update",
+        "compaction",
+        "error",
+    ]
     detail: Dict[str, Any] = Field(default_factory=dict)
     timestamp: str = Field(default_factory=utc_now_iso)
 

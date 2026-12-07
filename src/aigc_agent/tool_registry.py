@@ -7,16 +7,22 @@ import re
 from pathlib import Path
 from typing import Any, Callable, Coroutine, Dict, List, Optional
 
+from pydantic import BaseModel, Field
+
 from .critics import build_semantic_text_edit_prompt, verify_track_b_ocr_regions, vlm_semantic_ocr
 from .media_gateway import ComfyUIWorkflowExecutor, OpenLuxClient, SmallModelExecutor, encode_image_data_uri
 from .memory import EpisodicCase, WorkingMemory
+from .model_router import CostAccumulator, ModelCatalogRouter, QualityTier
 from .schemas import (
     EvidenceFactSheet,
     KoreanAIFieldsOutput,
     LineageNode,
     ReferenceLedgerItem,
+    ReferenceRole,
+    ToolExecutorType,
     VisualInventory,
 )
+from .session import AskHumanRequest, ClarificationQuestion
 from .skill_engine import SkillPolicyGuard, SkillRegistry
 from .vector_layout import render_korean_vector_overlay
 
@@ -27,7 +33,6 @@ REF_TOKEN_RE = re.compile(r"\{\{([a-zA-Z0-9_]+)\.([a-zA-Z0-9_]+)\}\}")
 def resolve_template_refs(obj: Any, task_outputs: Dict[str, Dict[str, Any]]) -> Any:
     """Resolve '{{upstream_task_id.field}}' references recursively in task params."""
     if isinstance(obj, str):
-        # Exact full-string reference preserves non-string types (lists/dicts/ints)
         full = REF_TOKEN_RE.fullmatch(obj.strip())
         if full:
             tid, key = full.group(1), full.group(2)
@@ -57,13 +62,26 @@ def _hash_str(s: str) -> str:
 ToolHandler = Callable[[Dict[str, Any]], Coroutine[Any, Any, Dict[str, Any]]]
 
 
-class UnifiedToolRegistry:
-    """Centralized, SkillPolicyGuard-enforced Tool Dispatcher for DAG & ReAct execution.
+class ToolDefinition(BaseModel):
+    """Dynamic plugin-style Tool descriptor exposed to DynamicTaskPlanner & Policy Guard."""
 
-    Every tool call is:
-    1. Validated against SkillPolicyGuard (allowlist + mandatory prompt-rewrite pre-reads)
-    2. Rate-limited by `max_parallel_media` semaphore for media tools
-    3. Automatically tracked in `lineage` with global `one_id`
+    name: str
+    description: str
+    executor_type: ToolExecutorType = ToolExecutorType.CLOUD_API
+    parameters_schema: Dict[str, Any] = Field(default_factory=dict)
+    is_media: bool = False
+    default_model_hint: str = ""
+
+
+class UnifiedToolRegistry:
+    """Centralized, Plugin-Extensible, SkillPolicyGuard-enforced Tool Dispatcher.
+
+    P0 + P1 upgrades:
+    1. Dynamic plugin registration (`register_tool`, `register_comfy_workflow`, `register_small_model_tool`)
+    2. Dynamic `ModelCatalogRouter` selection per tool/task hint + `CostAccumulator` telemetry
+    3. Zero-source pure T2I `shared_anchor` (`/v1/images/generations`) + Multi-Reference I2I (`/v1/images/edits`)
+    4. Multi-role Reference Ledger curation (`product`, `style`, `logo`, `model`, `scene`)
+    5. Headless Plane-B `touch_edit` & P1 `ask_human` clarification suspension tool
     """
 
     def __init__(
@@ -83,6 +101,10 @@ class UnifiedToolRegistry:
         image_model: Optional[str] = None,
         small_model_executor: Optional[SmallModelExecutor] = None,
         comfy_executor: Optional[ComfyUIWorkflowExecutor] = None,
+        model_router: Optional[ModelCatalogRouter] = None,
+        cost_accumulator: Optional[CostAccumulator] = None,
+        quality_tier: QualityTier = "quality",
+        extra_reference_images: Optional[List[Dict[str, str]]] = None,
     ) -> None:
         self.client = client
         self.skills = skill_registry
@@ -92,6 +114,7 @@ class UnifiedToolRegistry:
         self.img_dir = output_dir / "ai_images"
         self.img_dir.mkdir(parents=True, exist_ok=True)
         self.source_image_path = source_image_path
+        self.extra_reference_images = list(extra_reference_images or [])
         self.source_one_id = source_one_id
         self.lineage = lineage
         self.semantic_memories = semantic_memories
@@ -101,27 +124,219 @@ class UnifiedToolRegistry:
         self.image_model = image_model
         self.small_model = small_model_executor
         self.comfy = comfy_executor
-        self.media_sem = asyncio.Semaphore(max(1, policy_guard.skill.tool_policy.max_parallel_media))
+        self.model_router = model_router or ModelCatalogRouter()
+        self.costs = cost_accumulator or CostAccumulator()
+        self.quality_tier: QualityTier = quality_tier
+        self._max_parallel_media = max(1, policy_guard.skill.tool_policy.max_parallel_media)
+        self._media_sem: Optional[asyncio.Semaphore] = None
         self._step_counter = 0
 
-        self._handlers: Dict[str, ToolHandler] = {
-            "read_skill_file": self._tool_read_skill_file,
-            "curate_references": self._tool_curate_references,
-            "generate_korean_copy": self._tool_generate_korean_copy,
-            "generate_image": self._tool_generate_image,
-            "edit_image": self._tool_edit_image,
-            "render_vector_overlay": self._tool_render_vector_overlay,
-            "semantic_ocr_text_edit": self._tool_semantic_ocr_text_edit,
-            "comfy_layer_separation": self._tool_comfy_layer_separation,
-        }
+        self._handlers: Dict[str, ToolHandler] = {}
+        self._definitions: Dict[str, ToolDefinition] = {}
+        self._register_builtin_tools()
+
+    @property
+    def media_sem(self) -> asyncio.Semaphore:
+        if self._media_sem is None:
+            self._media_sem = asyncio.Semaphore(self._max_parallel_media)
+        return self._media_sem
+
+    def _register_builtin_tools(self) -> None:
+        builtins: List[tuple[ToolDefinition, ToolHandler]] = [
+            (
+                ToolDefinition(
+                    name="read_skill_file",
+                    description="Read mandatory progressive reference guide (e.g. 'references/image/prompt-rewrite.md').",
+                    executor_type=ToolExecutorType.LOCAL_DETERMINISTIC,
+                    parameters_schema={"relative_path": "str"},
+                ),
+                self._tool_read_skill_file,
+            ),
+            (
+                ToolDefinition(
+                    name="curate_references",
+                    description="Analyze 1..N reference images (product/style/logo/model) via VLM and lock into Reference Ledger.",
+                    executor_type=ToolExecutorType.CLOUD_API,
+                    parameters_schema={"image_path": "optional str", "references": "optional list[{path, role}]"},
+                ),
+                self._tool_curate_references,
+            ),
+            (
+                ToolDefinition(
+                    name="generate_korean_copy",
+                    description="Generate zero-hallucination structured Korean e-commerce copy JSON (title, summary, bullets, headline).",
+                    executor_type=ToolExecutorType.CLOUD_API,
+                    parameters_schema={"extra_requirements": "optional str"},
+                ),
+                self._tool_generate_korean_copy,
+            ),
+            (
+                ToolDefinition(
+                    name="generate_image",
+                    description="Generate an image via pure T2I (for zero-source Stage-1 shared_anchor) or 1..N reference I2I with dynamic ModelCatalogRouter.",
+                    executor_type=ToolExecutorType.CLOUD_API,
+                    parameters_schema={
+                        "prompt": "str",
+                        "reference_image_path": "optional str (omit for pure T2I anchor; pass '{{anchor.path}}' for Stage-2 I2I)",
+                        "extra_reference_image_paths": "optional list[str]",
+                        "tool_hint": "optional str ('studio_hero'|'native_text'|'editorial_fast'|'tier_c_fast'|'qwen')",
+                        "expected_lines": "optional list[str] (for Track B native typography)",
+                    },
+                    is_media=True,
+                ),
+                self._tool_generate_image,
+            ),
+            (
+                ToolDefinition(
+                    name="edit_image",
+                    description="Edit an existing image (e.g. prior turn asset or generated image) with a new prompt.",
+                    executor_type=ToolExecutorType.CLOUD_API,
+                    parameters_schema={"target_image_path": "str", "prompt": "str", "tool_hint": "optional str"},
+                    is_media=True,
+                ),
+                self._tool_edit_image,
+            ),
+            (
+                ToolDefinition(
+                    name="touch_edit",
+                    description="Fast localized Plane-B visual edit on an existing image routed to Nano Banana 2.1 (Lovart Touch Edit parity).",
+                    executor_type=ToolExecutorType.CLOUD_API,
+                    parameters_schema={"target_image_path": "str", "instruction": "str"},
+                    is_media=True,
+                    default_model_hint="touch_edit",
+                ),
+                self._tool_touch_edit,
+            ),
+            (
+                ToolDefinition(
+                    name="render_vector_overlay",
+                    description="Track A deterministic mask-aware collision-free Korean vector typography overlay (zero hallucination, zero overlap).",
+                    executor_type=ToolExecutorType.LOCAL_DETERMINISTIC,
+                    parameters_schema={
+                        "base_image_path": "str",
+                        "headline_ko": "str",
+                        "subheadline_ko": "str",
+                        "position": "optional 'auto'|'top_left'|'top_right'|'bottom_left'|'bottom_right'",
+                    },
+                ),
+                self._tool_render_vector_overlay,
+            ),
+            (
+                ToolDefinition(
+                    name="semantic_ocr_text_edit",
+                    description="Track B VLM semantic OCR inspection + surgical diff-prompt text fix via Nano Banana 2.1.",
+                    executor_type=ToolExecutorType.CLOUD_API,
+                    parameters_schema={"target_image_path": "str", "expected_lines": "list[str]"},
+                    is_media=True,
+                    default_model_hint="text_edit",
+                ),
+                self._tool_semantic_ocr_text_edit,
+            ),
+            (
+                ToolDefinition(
+                    name="comfy_layer_separation",
+                    description="Split an image into background, foreground cutouts, and text layers via ComfyUI workflow.",
+                    executor_type=ToolExecutorType.COMFYUI_WORKFLOW,
+                    parameters_schema={"image_path": "str"},
+                    is_media=True,
+                ),
+                self._tool_comfy_layer_separation,
+            ),
+            (
+                ToolDefinition(
+                    name="ask_human",
+                    description="Suspend execution and ask the user 1..3 structured clarification questions when critical requirements are ambiguous.",
+                    executor_type=ToolExecutorType.LOCAL_DETERMINISTIC,
+                    parameters_schema={
+                        "reason": "str",
+                        "questions": "list[{question_id, question, options, allow_free_text}]",
+                    },
+                ),
+                self._tool_ask_human,
+            ),
+        ]
+        for defn, handler in builtins:
+            self.register_tool(defn, handler)
+
+    def register_tool(self, definition: ToolDefinition, handler: ToolHandler) -> None:
+        """Dynamically register any custom tool, MCP adapter, small model, or ComfyUI workflow."""
+        self._definitions[definition.name] = definition
+        self._handlers[definition.name] = handler
+
+    def register_comfy_workflow(
+        self,
+        tool_name: str,
+        workflow_name: str,
+        description: str,
+        parameters_schema: Optional[Dict[str, Any]] = None,
+    ) -> None:
+        """Dynamically compile a ComfyUI workflow JSON into an Agent-callable tool."""
+        async def _comfy_handler(params: Dict[str, Any]) -> Dict[str, Any]:
+            if not self.comfy:
+                raise RuntimeError(f"ComfyUIWorkflowExecutor not configured for '{tool_name}'.")
+            async with self.media_sem:
+                res = await self.comfy.run_workflow(workflow_name, params)
+                self.wm.add_message("tool", f"comfy:{workflow_name} executed")
+                return res
+
+        self.register_tool(
+            ToolDefinition(
+                name=tool_name,
+                description=description,
+                executor_type=ToolExecutorType.COMFYUI_WORKFLOW,
+                parameters_schema=parameters_schema or {"image_path": "str"},
+                is_media=True,
+            ),
+            _comfy_handler,
+        )
+
+    def register_small_model_tool(
+        self,
+        tool_name: str,
+        model_name: str,
+        description: str,
+        parameters_schema: Optional[Dict[str, Any]] = None,
+    ) -> None:
+        """Dynamically register a local/microservice small model (e.g. BiRefNet, upscaler, DINOv2)."""
+        async def _small_handler(params: Dict[str, Any]) -> Dict[str, Any]:
+            if not self.small_model:
+                raise RuntimeError(f"SmallModelExecutor not configured for '{tool_name}'.")
+            res = await self.small_model.call(model_name, params)
+            self.wm.add_message("tool", f"small_model:{model_name} executed")
+            return res
+
+        self.register_tool(
+            ToolDefinition(
+                name=tool_name,
+                description=description,
+                executor_type=ToolExecutorType.SMALL_MODEL_SVC,
+                parameters_schema=parameters_schema or {"image_path": "str"},
+                is_media=False,
+            ),
+            _small_handler,
+        )
+
+    def list_tool_names(self) -> List[str]:
+        return list(self._definitions.keys())
+
+    def list_tool_definitions(self, allowed_tools: Optional[List[str]] = None) -> List[Dict[str, Any]]:
+        """Export live ToolDefinition schemas filtered by SkillPolicy allowed_tools."""
+        allow_set = set(allowed_tools) if allowed_tools else None
+        out: List[Dict[str, Any]] = []
+        for name, defn in self._definitions.items():
+            if allow_set is not None and name not in allow_set and name != "ask_human":
+                continue
+            out.append(defn.model_dump())
+        return out
 
     def _next_step(self) -> int:
         self._step_counter += 1
         return self._step_counter
 
     async def invoke(self, tool_name: str, params: Dict[str, Any]) -> Dict[str, Any]:
-        # Hard policy enforcement (raises ToolPolicyViolation if blocked or pre-read skipped!)
-        self.policy.check_tool_call(tool_name)
+        # ask_human is a system coordination signal; all other tools must pass SkillPolicyGuard
+        if tool_name != "ask_human":
+            self.policy.check_tool_call(tool_name)
         handler = self._handlers.get(tool_name)
         if not handler:
             raise KeyError(f"Unregistered tool: {tool_name}")
@@ -139,14 +354,11 @@ class UnifiedToolRegistry:
         self.wm.add_message("tool", f"read_skill_file({rel_path}) loaded ({len(content)} chars)")
         return {"relative_path": rel_path, "content": content}
 
-    async def _tool_curate_references(self, params: Dict[str, Any]) -> Dict[str, Any]:
-        img_path = Path(params.get("image_path") or self.source_image_path or "")
-        if not img_path.exists():
-            raise FileNotFoundError(f"Reference image not found: {img_path}")
+    async def _curate_single_ref(self, img_path: Path, role: ReferenceRole, idx: int) -> Dict[str, Any]:
         uri = encode_image_data_uri(img_path)
         fs: EvidenceFactSheet = self.wm.fact_sheet
         prompt = (
-            f"Analyze this Korean e-commerce product photo for '{fs.title_raw}'. "
+            f"Analyze this Korean e-commerce reference image (role='{role}') for '{fs.title_raw}'. "
             "Return strict JSON:\n"
             '{"item_count": int, "detected_shapes": [str], "surface_finish": str, '
             '"dominant_colors": [str], "has_visible_logo": bool, '
@@ -165,6 +377,7 @@ class UnifiedToolRegistry:
                 }
             ],
         )
+        self.costs.record_llm(f"curate_ref_{role}", res["model"], res.get("usage") or {}, self.model_router)
         d = res["data"]
         vis = VisualInventory(
             anchor_image_path=str(img_path),
@@ -175,27 +388,75 @@ class UnifiedToolRegistry:
             has_visible_logo=bool(d.get("has_visible_logo", False)),
             objective_summary=str(d.get("objective_summary") or ""),
         )
+        default_usage = (
+            f"Must preserve exact {vis.item_count} items, shapes {vis.detected_shapes}, and {vis.surface_finish} finish."
+            if role == "product"
+            else f"Use strictly as '{role}' reference guidance without altering the primary product appearance."
+        )
         ledger = ReferenceLedgerItem(
             local_path=str(img_path),
-            name=f"{fs.product_id}_anchor",
+            name=f"{fs.product_id}_{role}_{idx}",
+            role=role,
             ref_what=str(d.get("ref_what") or vis.objective_summary),
-            ref_usage=str(
-                d.get("ref_usage")
-                or f"Must preserve exact {vis.item_count} items, shapes {vis.detected_shapes}, and {vis.surface_finish} finish."
-            ),
+            ref_usage=str(d.get("ref_usage") or default_usage),
         )
-        fs.visual_inventory = vis
+        if role == "product" and fs.visual_inventory is None:
+            fs.visual_inventory = vis
         self.wm.reference_ledger.append(ledger)
-        self.wm.add_message(
-            "tool",
-            f"curate_references -> count={vis.item_count}, shapes={vis.detected_shapes}, finish={vis.surface_finish}",
-        )
         return {
             "path": str(img_path),
+            "role": role,
             "item_count": vis.item_count,
             "ref_what": ledger.ref_what,
             "ref_usage": ledger.ref_usage,
             "visual_inventory": vis.model_dump(),
+        }
+
+    async def _tool_curate_references(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        refs_to_curate: List[tuple[Path, ReferenceRole]] = []
+        if params.get("references"):
+            for item in params["references"]:
+                p = Path(str(item["path"]))
+                if p.exists():
+                    role_raw = str(item.get("role") or "product")
+                    role: ReferenceRole = role_raw if role_raw in ("product", "style", "logo", "model", "scene") else "product"  # type: ignore[assignment]
+                    refs_to_curate.append((p, role))
+        else:
+            primary = params.get("image_path") or self.source_image_path
+            if primary:
+                p = Path(str(primary))
+                if p.exists():
+                    refs_to_curate.append((p, "product"))
+            for ex in self.extra_reference_images:
+                ep = Path(str(ex.get("path") or ""))
+                if ep.exists():
+                    er = str(ex.get("role") or "style")
+                    role_ex: ReferenceRole = er if er in ("product", "style", "logo", "model", "scene") else "style"  # type: ignore[assignment]
+                    refs_to_curate.append((ep, role_ex))
+
+        if not refs_to_curate:
+            return {
+                "path": "",
+                "item_count": None,
+                "curated_count": 0,
+                "references": [],
+                "note": "No source reference images supplied; Stage-1 pure T2I shared_anchor mode enabled.",
+            }
+
+        results = list(
+            await asyncio.gather(
+                *[self._curate_single_ref(p, r, idx) for idx, (p, r) in enumerate(refs_to_curate)]
+            )
+        )
+        self.wm.add_message(
+            "tool",
+            f"curate_references -> curated {len(results)} ref(s): {[r['role'] for r in results]}",
+        )
+        primary_res = results[0]
+        return {
+            **primary_res,
+            "curated_count": len(results),
+            "references": results,
         }
 
     async def _tool_generate_korean_copy(self, params: Dict[str, Any]) -> Dict[str, Any]:
@@ -236,6 +497,7 @@ class UnifiedToolRegistry:
             ],
             temperature=0.15,
         )
+        cost = self.costs.record_llm("generate_korean_copy", res["model"], res.get("usage") or {}, self.model_router)
         parsed = KoreanAIFieldsOutput.model_validate(res["data"])
         node = LineageNode(
             sku_key=self.wm.fact_sheet.product_key,
@@ -252,41 +514,84 @@ class UnifiedToolRegistry:
         out = parsed.model_dump()
         out["one_id"] = node.one_id
         out["model"] = res["model"]
+        out["cost_usd"] = round(cost, 6)
         self.wm.artifacts["copy_fields"] = {"one_id": node.one_id, "headline": parsed.ai_hero_headline_ko}
         self.wm.add_message("tool", f"generate_korean_copy -> title='{parsed.ai_title_ko}'")
         return out
 
     async def _tool_generate_image(self, params: Dict[str, Any]) -> Dict[str, Any]:
         async with self.media_sem:
-            ref_path = Path(params.get("reference_image_path") or self.source_image_path or "")
-            if not ref_path.exists():
-                raise FileNotFoundError(f"Reference image missing for generate_image: {ref_path}")
+            raw_ref = params.get("reference_image_path")
+            if raw_ref is None and not params.get("force_t2i"):
+                raw_ref = self.source_image_path
+            ref_path: Optional[Path] = Path(str(raw_ref)) if raw_ref else None
+            if ref_path is not None and not ref_path.exists():
+                ref_path = None
 
+            # Collect extra style/logo/model reference images if available
+            extra_refs: List[Path] = []
+            for p_raw in params.get("extra_reference_image_paths") or []:
+                ep = Path(str(p_raw))
+                if ep.exists() and ep != ref_path:
+                    extra_refs.append(ep)
+            if not extra_refs and ref_path is not None:
+                for ex in self.extra_reference_images:
+                    ep = Path(str(ex.get("path") or ""))
+                    if ep.exists() and ep != ref_path:
+                        extra_refs.append(ep)
+
+            is_t2i = ref_path is None
             task_id = str(params.get("_task_id") or "img")
             attempt = int(params.get("_attempt") or 1)
             suffix = "" if attempt == 1 else f"_try{attempt}"
             out_path = self.img_dir / f"{task_id}{suffix}.png"
 
-            ledger = self.wm.reference_ledger[0] if self.wm.reference_ledger else None
+            # Reinforce Product Lock + Multi-Ref role instructions from Reference Ledger
             raw_prompt = str(params.get("prompt") or "")
-            # Always reinforce Product Lock from Reference Ledger if planner kept prompt brief
-            if ledger and "PRODUCT LOCK:" not in raw_prompt:
-                full_prompt = f"PRODUCT LOCK: {ledger.ref_what}. {ledger.ref_usage}.\n{raw_prompt}"
-            else:
-                full_prompt = raw_prompt
+            lock_parts: List[str] = []
+            if not is_t2i and self.wm.reference_ledger and "PRODUCT LOCK:" not in raw_prompt:
+                for item in self.wm.reference_ledger:
+                    tag = "PRODUCT LOCK" if item.role == "product" else f"REFERENCE ({item.role.upper()})"
+                    lock_parts.append(f"{tag}: {item.ref_what}. {item.ref_usage}.")
+            full_prompt = ("\n".join(lock_parts) + "\n" + raw_prompt) if lock_parts else raw_prompt
 
-            model_override = params.get("model") or self.image_model
-            gen_res = await self.client.edit_image(
-                prompt=full_prompt,
-                reference_image_path=ref_path,
-                output_path=out_path,
-                model=model_override,
+            # Dynamic ModelCatalogRouter selection (mirrors Lovart generate_media_v2 routing)
+            explicit_model = params.get("model") or self.image_model
+            route = self.model_router.select_image_model(
+                tool_hint=str(params.get("tool_hint") or ""),
+                typography_mode=params.get("typography_mode"),
+                is_anchor=bool(params.get("is_anchor")),
+                is_t2i=is_t2i,
+                quality_tier=self.quality_tier,
+                explicit_model=explicit_model,
             )
+
+            if is_t2i:
+                gen_res = await self.client.generate_image(
+                    prompt=full_prompt,
+                    output_path=out_path,
+                    model=route.selected_model,
+                    fallback_models=route.fallback_models,
+                )
+            else:
+                assert ref_path is not None
+                kwargs_edit: Dict[str, Any] = {
+                    "prompt": full_prompt,
+                    "reference_image_path": ref_path,
+                    "output_path": out_path,
+                    "model": route.selected_model,
+                    "fallback_models": route.fallback_models,
+                }
+                if extra_refs:
+                    kwargs_edit["extra_reference_image_paths"] = extra_refs
+                gen_res = await self.client.edit_image(**kwargs_edit)
+
+            cost = self.costs.record_image(task_id, gen_res["model"], self.model_router)
             parent_id = str(params.get("_parent_one_id") or self.source_one_id)
             node = LineageNode(
                 sku_key=self.wm.fact_sheet.product_key,
                 kind="anchor" if params.get("is_anchor") else "image",
-                operation_type="generate_image",
+                operation_type="generate_image_t2i" if is_t2i else "generate_image",
                 tool_id="generate_image",
                 model_id=gen_res["model"],
                 parent_one_ids=[parent_id],
@@ -294,22 +599,101 @@ class UnifiedToolRegistry:
                 step=self._next_step(),
                 artifact_path=str(out_path),
                 prompt_hash=_hash_str(full_prompt),
-                input_args={"task_id": task_id, "typography_mode": params.get("typography_mode")},
+                input_args={
+                    "task_id": task_id,
+                    "typography_mode": params.get("typography_mode"),
+                    "mode": "t2i" if is_t2i else ("i2i_multi" if extra_refs else "i2i"),
+                    "route_reason": route.route_reason,
+                    "cost_usd": round(cost, 6),
+                },
             )
             self.lineage.append(node)
             self.wm.artifacts[task_id] = {"one_id": node.one_id, "path": str(out_path), "model": gen_res["model"]}
-            self.wm.add_message("tool", f"generate_image({task_id}) -> {out_path.name} via {gen_res['model']}")
+            self.wm.add_message(
+                "tool",
+                f"generate_image({task_id}, {'T2I' if is_t2i else 'I2I'}) -> {out_path.name} via {gen_res['model']}",
+            )
             return {
                 "one_id": node.one_id,
                 "path": str(out_path),
                 "model": gen_res["model"],
+                "mode": "t2i" if is_t2i else ("i2i_multi" if extra_refs else "i2i"),
+                "route_reason": route.route_reason,
+                "cost_usd": round(cost, 6),
                 "prompt": full_prompt,
             }
 
     async def _tool_edit_image(self, params: Dict[str, Any]) -> Dict[str, Any]:
         params = dict(params)
-        params.setdefault("reference_image_path", params.get("target_image_path") or str(self.source_image_path))
+        target = (
+            params.get("target_image_path")
+            or params.get("reference_image_path")
+            or params.get("image_path")
+            or (str(self.source_image_path) if self.source_image_path else None)
+        )
+        if target:
+            params["reference_image_path"] = target
         return await self._tool_generate_image(params)
+
+    async def _tool_touch_edit(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        """Headless Plane-B fast localized edit routed to Nano Banana 2.1 (Lovart Touch Edit parity)."""
+        async with self.media_sem:
+            raw_target = (
+                params.get("target_image_path")
+                or params.get("image_path")
+                or params.get("base_image_path")
+                or self.source_image_path
+            )
+            target_path = Path(str(raw_target))
+            if not target_path.exists():
+                raise FileNotFoundError(f"Target image not found for touch_edit: {target_path}")
+            instruction = str(params.get("instruction") or params.get("prompt") or "")
+            edit_prompt = (
+                f"Based on this image, apply ONLY this localized touch edit: {instruction}\n"
+                "Requirements:\n"
+                "- Preserve the main product shape, count, texture, and branding 100% unchanged unless explicitly instructed.\n"
+                "- Keep lighting, perspective, and unedited regions seamless and consistent."
+            )
+            route = self.model_router.select_image_model(
+                tool_hint="touch_edit",
+                is_surgical_edit=True,
+                quality_tier=self.quality_tier,
+                explicit_model=params.get("model"),
+            )
+            task_id = str(params.get("_task_id") or "touch_edit")
+            out_path = self.img_dir / f"{task_id}_touch_edited.png"
+            edit_res = await self.client.edit_image(
+                prompt=edit_prompt,
+                reference_image_path=target_path,
+                output_path=out_path,
+                model=route.selected_model,
+                fallback_models=route.fallback_models,
+            )
+            cost = self.costs.record_image(task_id, edit_res["model"], self.model_router)
+            parent_id = str(params.get("_parent_one_id") or self.source_one_id)
+            node = LineageNode(
+                sku_key=self.wm.fact_sheet.product_key,
+                kind="image",
+                operation_type="touch_edit",
+                tool_id="touch_edit",
+                model_id=edit_res["model"],
+                parent_one_ids=[parent_id],
+                ancestor_one_ids=[self.source_one_id, parent_id],
+                step=self._next_step(),
+                artifact_path=str(out_path),
+                prompt_hash=_hash_str(edit_prompt),
+                input_args={"instruction": instruction, "route_reason": route.route_reason, "cost_usd": round(cost, 6)},
+            )
+            self.lineage.append(node)
+            self.wm.artifacts[task_id] = {"one_id": node.one_id, "path": str(out_path), "model": edit_res["model"]}
+            return {
+                "one_id": node.one_id,
+                "path": str(out_path),
+                "model": edit_res["model"],
+                "route_reason": route.route_reason,
+                "cost_usd": round(cost, 6),
+                "instruction": instruction,
+            }
 
     async def _tool_render_vector_overlay(self, params: Dict[str, Any]) -> Dict[str, Any]:
         raw_base = (
@@ -361,6 +745,7 @@ class UnifiedToolRegistry:
             "chosen_corner": vec_res["chosen_corner"],
             "foreground_overlap_ratio": vec_res["foreground_overlap_ratio"],
             "text_render_data": vec_res["text_render_data"],
+            "cost_usd": 0.0,
         }
 
     async def _tool_semantic_ocr_text_edit(self, params: Dict[str, Any]) -> Dict[str, Any]:
@@ -385,6 +770,7 @@ class UnifiedToolRegistry:
                 "ocr_ok": True,
                 "ocr_regions": ocr_regions,
                 "edited": False,
+                "cost_usd": 0.0,
             }
         diff0 = diffs[0]
         diff_prompt = build_semantic_text_edit_prompt(
@@ -392,14 +778,22 @@ class UnifiedToolRegistry:
             new_text=diff0["new_text"],
             position_description=diff0["position_description"],
         )
+        route = self.model_router.select_image_model(
+            tool_hint="text_edit",
+            is_surgical_edit=True,
+            quality_tier=self.quality_tier,
+            explicit_model=params.get("model") or self.image_model,
+        )
         task_id = str(params.get("_task_id") or "ocr_fix")
         out_path = self.img_dir / f"{task_id}_ocr_edited.png"
         edit_res = await self.client.edit_image(
             prompt=diff_prompt,
             reference_image_path=target_path,
             output_path=out_path,
-            model=params.get("model") or self.image_model,
+            model=route.selected_model,
+            fallback_models=route.fallback_models,
         )
+        cost = self.costs.record_image(task_id, edit_res["model"], self.model_router)
         parent_id = str(params.get("_parent_one_id") or self.source_one_id)
         node = LineageNode(
             sku_key=self.wm.fact_sheet.product_key,
@@ -412,13 +806,15 @@ class UnifiedToolRegistry:
             step=self._next_step(),
             artifact_path=str(out_path),
             prompt_hash=_hash_str(diff_prompt),
-            input_args=diff0,
+            input_args={**diff0, "route_reason": route.route_reason, "cost_usd": round(cost, 6)},
         )
         self.lineage.append(node)
         return {
             "one_id": node.one_id,
             "path": str(out_path),
             "model": edit_res["model"],
+            "route_reason": route.route_reason,
+            "cost_usd": round(cost, 6),
             "ocr_ok": False,
             "ocr_regions": ocr_regions,
             "applied_diff": diff0,
@@ -429,3 +825,31 @@ class UnifiedToolRegistry:
         if not self.comfy:
             raise RuntimeError("ComfyUIWorkflowExecutor not configured for comfy_layer_separation.")
         return await self.comfy.run_workflow("layer_separation", params)
+
+    async def _tool_ask_human(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        raw_qs = params.get("questions") or []
+        questions: List[ClarificationQuestion] = []
+        for idx, q in enumerate(raw_qs[:3]):
+            if isinstance(q, dict):
+                questions.append(
+                    ClarificationQuestion(
+                        question_id=str(q.get("question_id") or f"q{idx+1}"),
+                        question=str(q.get("question") or ""),
+                        options=[str(o) for o in (q.get("options") or [])],
+                        allow_free_text=bool(q.get("allow_free_text", True)),
+                    )
+                )
+        if not questions:
+            questions.append(
+                ClarificationQuestion(
+                    question_id="q1",
+                    question=str(params.get("question") or "请确认本次视觉风格与文字排版偏好？"),
+                    options=["Track A 无字底图 + 矢量韩文", "Track B 原生模型排版", "纯无字场景图"],
+                    allow_free_text=True,
+                )
+            )
+        req = AskHumanRequest(
+            reason=str(params.get("reason") or "Critical preferences are unspecified; requesting clarification."),
+            questions=questions,
+        )
+        return {"status": "awaiting_human", "ask_human_request": req.model_dump()}

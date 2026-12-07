@@ -43,6 +43,7 @@ extended:
       - "generate_korean_copy"
       - "generate_image"
       - "edit_image"
+      - "touch_edit"
       - "render_vector_overlay"
       - "semantic_ocr_text_edit"
       - "comfy_layer_separation"
