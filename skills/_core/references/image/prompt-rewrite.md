@@ -21,11 +21,11 @@ Every `generate_image` or `edit_image` prompt MUST be compiled into a clear, dir
 - **Model Hint**: Prefer `tool_hint='tryon'` (`gemini-3.1-flash-image` native multi-ref, with `gpt-image-2.5-sunburst` fallback).
 
 ### B. Callout / Leader-Line Selling-Point Tag Diagram (`callout_tag`)
-- **Canvas Partitioning**: Place the hero product(s) cleanly centered occupying **45%–55%** of the frame on a minimalist matte studio background (warm ivory `#F7F4EE`, soft pearl gray `#F2F2F0`, or clean off-white), reserving **20%–25% clean margin** around the perimeter for callout tags.
-- **Leader Lines & Anchor Dots**: Draw **3 to 4 crisp, ultra-thin straight or single-elbow leader lines** (1–2px charcoal `#2B2B2B` or muted bronze) terminating in neat small circular anchor dots positioned **precisely on the exact visible physical feature** each tag describes (e.g., matte surface, interlocking curved teeth, hollow geometric frame, smooth rounded edge).
-- **Non-Crossing & Legibility**: Leader lines MUST radiate outward cleanly without crossing each other or slashing across other products. Place concise, aligned sans-serif label titles (and optional 1-line micro-subtitles) at the outer end of each line with generous padding.
-- **Fact Lock**: Every callout label MUST describe only verified visual/factual traits — NEVER invent cm/g/material grades not in evidence.
-- **Model Hint**: Use `tool_hint='callout_tag'` (`gemini-3.1-flash-image` native v1beta with GPT-Image fallback).
+- **Canvas Partitioning**: Place ALL items of the hero product set cleanly centered occupying **45%–55%** of the 1:1 square frame on a minimalist matte studio background (warm ivory `#F7F4EE`, soft pearl gray `#F2F2F0`, or clean off-white), reserving **20%–25% clean margin** around the perimeter for callout tags. Preserve 100% exact item count from the reference image.
+- **Leader Lines & High-Contrast Anchor Dots**: Draw **3 to 4 crisp, ultra-thin straight or single-elbow leader lines** (1–2px charcoal `#2B2B2B`) terminating in neat circular anchor dots placed **DIRECTLY ON the exact visible physical feature** each tag describes (NEVER terminate a line in empty background space!). When an anchor dot lands on a dark/black product surface, render the anchor dot in **high-contrast crisp WHITE (`#FFFFFF`)** so it stands out unmistakably.
+- **Non-Crossing & Legibility**: Leader lines MUST radiate outward cleanly without crossing each other or slashing across other products. Place concise, aligned sans-serif label titles at the outer end of each line with generous padding.
+- **Fact Lock**: Every callout label MUST describe only verified visual/factual traits — NEVER invent cm/g/material grades or prices.
+- **Model Hint**: Use `tool_hint='callout_tag'` (routes to `gpt-image-2.5-sunburst` for rock-solid multi-item count & anchor-dot fidelity).
 
 ### C. Spec / Feature Comparison Infographic (`infographic`)
 - **Editorial Grid Skeleton**: Design a magazine-grade structured information layout — choose one clean skeleton:

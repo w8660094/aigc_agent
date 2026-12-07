@@ -219,6 +219,8 @@ class ModelCatalogRouter:
         is_surgical_edit: bool = False,
         quality_tier: QualityTier = "quality",
         explicit_model: Optional[str] = None,
+        reference_item_count: Optional[int] = None,
+        has_multi_ref: bool = False,
     ) -> ModelRouteDecision:
         # 1. Respect explicit user/ReAct model override first
         if explicit_model:
@@ -237,30 +239,50 @@ class ModelCatalogRouter:
             return self._pick("doubao-seedream-5-5-261028", "Editorial lifestyle routed to Seedream 5.5")
         if "qwen" in hint:
             return self._pick("qwen-image-3.0-pro", "Explicit Qwen CJK poster tool_hint")
+        if "nano_banana" in hint:
+            return self._pick("gemini-nano-banana-2.1", "Explicit Nano Banana 2.1 tool_hint")
 
         # 3. Fast / Tier C budget routing
         if quality_tier == "fast" or hint == "fast" or "tier_c" in hint or "budget" in hint:
             return self._pick("gpt-image-1.5", "Tier-C fast/budget routing")
 
-        # 4. Surgical OCR text edit / Touch Edit / Infographic / Callout Tag / Try-On -> Gemini 3.1 Flash Image (verified OpenLux v1beta native!)
-        if is_surgical_edit or any(
-            k in hint for k in ("touch_edit", "text_edit", "infographic", "callout", "tryon", "try_on", "comparison")
-        ):
+        # 4. Multi-reference continuity (e.g. Scene 2 referencing BOTH product + Scene 1 person anchor)
+        #    and Try-On / Infographic / Colorway Grid / Touch Edit -> Gemini 3.1 Flash Image (native multi-ref + 1:1 lock)
+        if has_multi_ref and ("tryon" in hint or "scene" in hint or "story" in hint or not hint):
             return self._pick(
                 "gemini-3.1-flash-image",
-                f"Archetype '{hint or 'surgical_edit'}' routed to Gemini 3.1 Flash Image (OpenLux v1beta native multi-ref + typography)",
+                "Multi-reference identity/scene fusion routed to Gemini 3.1 Flash Image (v1beta native multi-image)",
+            )
+        if is_surgical_edit or any(k in hint for k in ("touch_edit", "text_edit")):
+            return self._pick(
+                "gemini-3.1-flash-image",
+                f"Surgical edit '{hint or 'surgical_edit'}' routed to Gemini 3.1 Flash Image (v1beta native)",
+            )
+        if any(k in hint for k in ("tryon", "try_on", "infographic", "colorway", "swatch", "comparison")):
+            return self._pick(
+                "gemini-3.1-flash-image",
+                f"Archetype '{hint}' routed to Gemini 3.1 Flash Image (v1beta native + aspectRatio lock)",
             )
 
-        # 5. Track B native Korean/CJK typography or promo poster -> Gemini 3.1 Flash Image with GPT-Image fallback
-        if "nano_banana" in hint:
-            return self._pick("gemini-nano-banana-2.1", "Explicit Nano Banana 2.1 tool_hint")
+        # 5. Benchmark-proven rule: Multi-item count lock (e.g. 4-pack callout tag diagram or 4-pack hero with verbatim copy)
+        #    -> GPT Image 2.5 Sunburst has superior exact item-count & zero-hallucination verbatim text compliance!
+        if "callout" in hint or (
+            (reference_item_count or 0) >= 2
+            and (typography_mode == "track_b_native" or "native_text" in hint or "promo_poster" in hint or "hero" in hint)
+        ):
+            return self._pick(
+                "gpt-image-2.5-sunburst",
+                f"Multi-item count lock (items={reference_item_count}) / callout tag routed to GPT Image 2.5 Sunburst (benchmark-proven higher item & verbatim copy fidelity)",
+            )
+
+        # 6. Single-item Track B native typography / promo poster -> Gemini 3.1 Flash Image with GPT-Image fallback
         if typography_mode == "track_b_native" or "native_text" in hint or "promo_poster" in hint:
             return self._pick(
                 "gemini-3.1-flash-image",
-                "Track B native typography / promo text routed to Gemini 3.1 Flash Image (v1beta native) with GPT-Image fallback",
+                "Single-item Track B native typography / promo text routed to Gemini 3.1 Flash Image (v1beta native)",
             )
 
-        # 6. Zero-source T2I shared_anchor or photoreal studio product lock -> GPT Image 2.5 Sunburst
+        # 7. Zero-source T2I shared_anchor or photoreal studio product lock -> GPT Image 2.5 Sunburst
         if is_anchor or is_t2i:
             return self._pick(
                 "gpt-image-2.5-sunburst",

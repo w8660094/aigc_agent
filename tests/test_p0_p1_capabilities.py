@@ -40,6 +40,15 @@ def test_model_catalog_router_and_cost_metering() -> None:
     r_tryon = router.select_image_model(tool_hint="tryon")
     assert r_tryon.selected_model == "gemini-3.1-flash-image"
 
+    r_callout_multi = router.select_image_model(tool_hint="callout_tag", reference_item_count=4)
+    assert r_callout_multi.selected_model == "gpt-image-2.5-sunburst"
+
+    r_hero_multi = router.select_image_model(typography_mode="track_b_native", reference_item_count=4)
+    assert r_hero_multi.selected_model == "gpt-image-2.5-sunburst"
+
+    r_story_multiref = router.select_image_model(tool_hint="scene_story", has_multi_ref=True)
+    assert r_story_multiref.selected_model == "gemini-3.1-flash-image"
+
     r_seedream = router.select_image_model(tool_hint="editorial_fast")
     assert r_seedream.selected_model == "doubao-seedream-5-5-261028"
 

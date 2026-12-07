@@ -558,10 +558,20 @@ class UnifiedToolRegistry:
                 for item in self.wm.reference_ledger:
                     tag = "PRODUCT LOCK" if item.role == "product" else f"REFERENCE ({item.role.upper()})"
                     lock_parts.append(f"{tag}: {item.ref_what}. {item.ref_usage}.")
+            if extra_refs:
+                lock_parts.append(
+                    "MULTI-IMAGE REFERENCE ROLES: Image 1 is the strict Product Reference (lock exact product shape/count/material); "
+                    "Image 2+ is the Person/Scene Continuity Anchor (preserve the EXACT same person's face, hairstyle, hair color, and outfit across scenes!)."
+                )
             full_prompt = ("\n".join(lock_parts) + "\n" + raw_prompt) if lock_parts else raw_prompt
 
-            # Dynamic ModelCatalogRouter selection (mirrors Lovart generate_media_v2 routing)
+            # Dynamic ModelCatalogRouter selection (benchmark-tuned for multi-item count lock & multi-ref fusion)
             explicit_model = params.get("model") or self.image_model
+            ref_item_count = (
+                self.wm.fact_sheet.visual_inventory.item_count
+                if self.wm.fact_sheet and self.wm.fact_sheet.visual_inventory
+                else None
+            )
             route = self.model_router.select_image_model(
                 tool_hint=str(params.get("tool_hint") or ""),
                 typography_mode=params.get("typography_mode"),
@@ -569,7 +579,10 @@ class UnifiedToolRegistry:
                 is_t2i=is_t2i,
                 quality_tier=self.quality_tier,
                 explicit_model=explicit_model,
+                reference_item_count=ref_item_count,
+                has_multi_ref=bool(extra_refs),
             )
+            aspect_ratio = str(params.get("aspect_ratio") or "1:1")
 
             if is_t2i:
                 gen_res = await self.client.generate_image(
@@ -577,6 +590,7 @@ class UnifiedToolRegistry:
                     output_path=out_path,
                     model=route.selected_model,
                     fallback_models=route.fallback_models,
+                    aspect_ratio=aspect_ratio,
                 )
             else:
                 assert ref_path is not None
@@ -586,6 +600,7 @@ class UnifiedToolRegistry:
                     "output_path": out_path,
                     "model": route.selected_model,
                     "fallback_models": route.fallback_models,
+                    "aspect_ratio": aspect_ratio,
                 }
                 if extra_refs:
                     kwargs_edit["extra_reference_image_paths"] = extra_refs

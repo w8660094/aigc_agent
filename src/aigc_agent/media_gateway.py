@@ -150,6 +150,31 @@ class OpenLuxClient:
         ml = (model_id or "").lower()
         return ml.startswith("gemini-") and ("image" in ml or "banana" in ml)
 
+    @staticmethod
+    def _size_to_aspect_ratio(size: str = "1024x1024", aspect_ratio: Optional[str] = None) -> str:
+        if aspect_ratio and ":" in aspect_ratio:
+            return aspect_ratio.strip()
+        s = (size or "1024x1024").lower().strip()
+        if s in ("1:1", "3:4", "4:3", "9:16", "16:9", "4:5", "5:4"):
+            return s
+        if "x" in s:
+            try:
+                w, h = [int(x) for x in s.split("x", 1)]
+                if w == h:
+                    return "1:1"
+                ratio = w / float(h)
+                if ratio < 0.65:
+                    return "9:16"
+                if ratio < 0.85:
+                    return "3:4"
+                if ratio > 1.5:
+                    return "16:9"
+                if ratio > 1.15:
+                    return "4:3"
+            except Exception:
+                pass
+        return "1:1"
+
     async def _call_gemini_native_image(
         self,
         client: httpx.AsyncClient,
@@ -157,18 +182,18 @@ class OpenLuxClient:
         prompt: str,
         out_path: Path,
         reference_paths: Optional[List[Path]] = None,
+        aspect_ratio: str = "1:1",
     ) -> Dict[str, Any]:
         """Call OpenLux Gemini native image endpoint (/v1beta/models/{model}:generateContent).
 
         Natively supports 0, 1, or N multi-reference images (product + model + style/layout)
-        as inline_data parts with zero OpenAI multipart limitations.
+        as inline_data parts with explicit aspectRatio lock.
         """
         parts: List[Dict[str, Any]] = [{"text": prompt}]
         refs = list(reference_paths or [])
         for rp in refs:
             if not rp.exists():
                 continue
-            # Compress large PNG/JPG cleanly to <=1280px JPEG for fast reliable upload
             img = Image.open(rp).convert("RGB")
             img.thumbnail((1280, 1280))
             buf = io.BytesIO()
@@ -176,14 +201,28 @@ class OpenLuxClient:
             b64_ref = base64.b64encode(buf.getvalue()).decode("ascii")
             parts.append({"inline_data": {"mime_type": "image/jpeg", "data": b64_ref}})
 
+        payload = {
+            "contents": [{"role": "user", "parts": parts}],
+            "generationConfig": {
+                "responseModalities": ["IMAGE"],
+                "imageConfig": {"aspectRatio": aspect_ratio},
+            },
+        }
         resp = await client.post(
             f"{self.base_url}/v1beta/models/{model_id}:generateContent",
             headers=self._headers(json_content=True),
-            json={
-                "contents": [{"role": "user", "parts": parts}],
-                "generationConfig": {"responseModalities": ["IMAGE"]},
-            },
+            json=payload,
         )
+        if resp.status_code >= 400:
+            # Graceful fallback if a specific Gemini variant doesn't support imageConfig
+            resp = await client.post(
+                f"{self.base_url}/v1beta/models/{model_id}:generateContent",
+                headers=self._headers(json_content=True),
+                json={
+                    "contents": [{"role": "user", "parts": parts}],
+                    "generationConfig": {"responseModalities": ["IMAGE"]},
+                },
+            )
         resp.raise_for_status()
         body = resp.json()
         for cand in body.get("candidates") or []:
@@ -191,7 +230,6 @@ class OpenLuxClient:
                 inline = part.get("inlineData") or part.get("inline_data")
                 if inline and inline.get("data"):
                     raw_bytes = base64.b64decode(inline["data"])
-                    # Always normalize saved artifact to PNG when target suffix is .png
                     if out_path.suffix.lower() == ".png":
                         Image.open(io.BytesIO(raw_bytes)).convert("RGB").save(out_path, format="PNG")
                     else:
@@ -201,6 +239,7 @@ class OpenLuxClient:
                         "output_path": str(out_path),
                         "mode": "t2i" if not refs else ("i2i_multi" if len(refs) > 1 else "i2i"),
                         "ref_count": len(refs),
+                        "aspect_ratio": aspect_ratio,
                         "protocol": "gemini_v1beta",
                     }
         raise ValueError(f"No inlineData image returned from Gemini native model '{model_id}'")
@@ -212,6 +251,7 @@ class OpenLuxClient:
         model: Optional[str] = None,
         fallback_models: Optional[List[str]] = None,
         size: str = "1024x1024",
+        aspect_ratio: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Pure Text-to-Image (T2I) via OpenLux (/v1/images/generations or Gemini /v1beta native)."""
         primary = model or os.getenv("DEFAULT_IMAGE_MODEL") or "gpt-image-2.5-sunburst"
@@ -220,6 +260,7 @@ class OpenLuxClient:
         ]
         out_path = Path(output_path).expanduser().resolve()
         out_path.parent.mkdir(parents=True, exist_ok=True)
+        ar = self._size_to_aspect_ratio(size, aspect_ratio)
 
         last_err: Optional[Exception] = None
         async with httpx.AsyncClient(timeout=self.timeout) as client:
@@ -227,7 +268,12 @@ class OpenLuxClient:
                 try:
                     if self._is_gemini_native_image_model(candidate):
                         return await self._call_gemini_native_image(
-                            client=client, model_id=candidate, prompt=prompt, out_path=out_path, reference_paths=[]
+                            client=client,
+                            model_id=candidate,
+                            prompt=prompt,
+                            out_path=out_path,
+                            reference_paths=[],
+                            aspect_ratio=ar,
                         )
                     resp = await client.post(
                         f"{self.base_url}/v1/images/generations",
@@ -262,7 +308,7 @@ class OpenLuxClient:
                         out_path.write_bytes(img_resp.content)
                     else:
                         raise ValueError(f"Unexpected T2I image response payload: {list(item.keys())}")
-                    return {"model": candidate, "output_path": str(out_path), "mode": "t2i"}
+                    return {"model": candidate, "output_path": str(out_path), "mode": "t2i", "aspect_ratio": ar}
                 except Exception as exc:
                     last_err = exc
                     continue
@@ -277,6 +323,7 @@ class OpenLuxClient:
         fallback_models: Optional[List[str]] = None,
         size: str = "1024x1024",
         extra_reference_image_paths: Optional[List[str | Path]] = None,
+        aspect_ratio: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Generate/edit an image anchored on 1..N reference images via OpenLux (/v1/images/edits or Gemini /v1beta)."""
         primary = model or os.getenv("DEFAULT_IMAGE_MODEL") or "gpt-image-2.5-sunburst"
@@ -293,6 +340,7 @@ class OpenLuxClient:
         out_path.parent.mkdir(parents=True, exist_ok=True)
         mime, _ = mimetypes.guess_type(str(ref_path))
         mime = mime or "image/jpeg"
+        ar = self._size_to_aspect_ratio(size, aspect_ratio)
 
         last_err: Optional[Exception] = None
         async with httpx.AsyncClient(timeout=self.timeout) as client:
@@ -305,6 +353,7 @@ class OpenLuxClient:
                             prompt=prompt,
                             out_path=out_path,
                             reference_paths=all_refs,
+                            aspect_ratio=ar,
                         )
                     if len(all_refs) == 1:
                         files: Any = {"image": (ref_path.name, ref_path.read_bytes(), mime)}
