@@ -185,6 +185,8 @@ class DynamicTaskPlanner:
             "3. If `has_reference_image=false` and multiple images share the same product, create a Stage-1 pure T2I anchor `generate_image` "
             "(task_id='anchor_t2i', is_anchor=true, params={'prompt': '...', 'force_t2i': true, 'tool_hint': 'anchor_t2i'}) FIRST, "
             "then Stage-2 parallel `generate_image` tasks depending on 'anchor_t2i' with params={'reference_image_path': '{{anchor_t2i.path}}', ...}!\n"
+            "   Similarly, if multiple storyline scenes share a newly generated person/model (with no uploaded model photo), "
+            "generate Scene 1 FIRST, then make Scene 2+ depend on Scene 1 and pass `extra_reference_image_paths: ['{{scene_1_id.path}}']` to lock the exact same person across scenes!\n"
             "4. Before ANY `generate_image`, `edit_image`, or `touch_edit`, include `read_skill_file` with params={'relative_path': 'references/image/prompt-rewrite.md'} as a Stage-0 task (depends_on=[]) and make media tasks depend on it.\n"
             "5. If the user asks for Korean text fields/copy, create `generate_korean_copy` (task_id='copy_fields') so downstream image/vector tasks can reference `{{copy_fields.ai_hero_headline_ko}}` and `{{copy_fields.ai_hero_subheadline_ko}}`.\n"
             "6. Support Dual-Track Typography cleanly:\n"

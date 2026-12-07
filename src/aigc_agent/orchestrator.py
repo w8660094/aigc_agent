@@ -494,12 +494,15 @@ class DAGReActOrchestrator:
                     )
                     cur_tool = "render_vector_overlay"
                     cf = task_outputs.get("copy_fields", {})
+                    exp_lines = list(cur_params.get("expected_lines") or [])
+                    hl = str(cf.get("ai_hero_headline_ko") or (exp_lines[0] if len(exp_lines) > 0 else ""))
+                    sub = str(cf.get("ai_hero_subheadline_ko") or (exp_lines[1] if len(exp_lines) > 1 else ""))
                     cur_params = {
                         "_task_id": task.task_id,
                         "_parent_one_id": clean_res["one_id"],
                         "base_image_path": clean_res["path"],
-                        "headline_ko": str(cf.get("ai_hero_headline_ko") or ""),
-                        "subheadline_ko": str(cf.get("ai_hero_subheadline_ko") or ""),
+                        "headline_ko": hl,
+                        "subheadline_ko": sub,
                         "position": "auto",
                     }
                 elif decision.action == "switch_model" and decision.target_model:
