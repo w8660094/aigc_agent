@@ -249,27 +249,44 @@ async def vlm_critique_image(
     fact_sheet: EvidenceFactSheet,
     expected_text_ko: str = "",
     vlm_model: str | None = None,
+    task_goal: str = "",
+    acceptance_criteria: Optional[List[str]] = None,
+    user_prompt: str = "",
 ) -> CriticVerdict:
-    """True Multimodal VLM Critic (passes BOTH reference & generated image tensors)."""
+    """Dynamic Intent-Driven Multimodal VLM Critic (passes BOTH reference & generated image tensors).
+
+    Adapts automatically to ANY image archetype (e-commerce hero, Try-On, Callout Tag Diagram,
+    Spec/Comparison Infographic, Poster, Lifestyle) based on `task_goal` & `acceptance_criteria`.
+    """
     ref_uri = encode_image_data_uri(reference_image_path)
     gen_uri = encode_image_data_uri(generated_image_path)
 
     expected_count = fact_sheet.visual_inventory.item_count if fact_sheet.visual_inventory else None
+    criteria_block = (
+        "\n".join(f"- {c}" for c in (acceptance_criteria or []))
+        or "- Faithful subject preservation, clean composition, legible typography if text is requested"
+    )
     system_prompt = (
-        "You are a strict Korean e-commerce visual QA Critic. Compare Image 1 (original product reference) "
-        "and Image 2 (AI generated e-commerce image). Return strict JSON with keys:\n"
+        "You are a senior Multimodal Visual QA Critic for a Lovart-grade design agent.\n"
+        "Compare Image 1 (reference product/anchor) and Image 2 (AI generated design). "
+        "Dynamically evaluate Image 2 according to the exact TASK GOAL and ACCEPTANCE CRITERIA:\n"
+        "- For Try-On / Wearing shots: verify natural human anatomy (hands/hair/face), realistic physical scale of the product on the person, and faithful product shape/material/finish (for multi-item sets, wearing 1 representative item cleanly is valid if the goal asks to wear one).\n"
+        "- For Callout / Leader-Line Tag Diagrams: verify crisp non-crossing leader lines with anchor dots pointing accurately to the exact named physical features, and sharp readable labels with zero typos.\n"
+        "- For Spec / Comparison Infographics: verify clean grid alignment, crisp zero-typo text, visual clarity, and ZERO fabricated numbers/dimensions not in the verified product facts.\n"
+        "- For Standard E-Commerce Hero / Lifestyle photos: verify exact product count, shapes, finish, lighting, and zero stray watermarks/text when no text was requested.\n\n"
+        "Return STRICT JSON with keys:\n"
         '{"passed": bool, "score": float (0..1), "item_count_match": bool, '
         '"shape_and_finish_preserved": bool, "text_accurate": bool, '
         '"issues": [{"code": str, "severity": "blocker"|"warning", "field": str, "message": str}], '
         '"suggested_fix": str}'
     )
     user_text = (
-        f"Product: {fact_sheet.title_raw}\n"
-        f"Expected item count: {expected_count}\n"
-        f"Expected Korean text on image (empty means NO text should appear): {json.dumps(expected_text_ko, ensure_ascii=False)}\n"
-        "Verify: (1) exact product count, shape, teeth/details, and matte finish match Image 1; "
-        "(2) if expected text is empty, verify zero stray text/watermarks; "
-        "(3) if expected text is non-empty, verify exact Hangul spelling and zero overlap over the product."
+        f"USER OVERALL REQUEST: {user_prompt[:400]}\n"
+        f"TASK GOAL: {task_goal or 'High-fidelity visual design matching reference'}\n"
+        f"ACCEPTANCE CRITERIA:\n{criteria_block}\n\n"
+        f"Product / Subject: {fact_sheet.title_raw}\n"
+        f"Reference Item Count (if applicable): {expected_count}\n"
+        f"Explicit Expected Text (if specified; empty means follow TASK GOAL): {json.dumps(expected_text_ko, ensure_ascii=False)}\n"
     )
 
     res = await client.chat_json(

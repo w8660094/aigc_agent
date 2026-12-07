@@ -107,13 +107,22 @@ DEFAULT_OPENLUX_CATALOG: List[ModelCapabilityEntry] = [
         fallback_models=["gpt-image-2.5-sunburst", "gpt-image-1.5"],
     ),
     ModelCapabilityEntry(
+        model_id="gemini-3.1-flash-image",
+        family="gemini-image",
+        modalities=["t2i", "i2i", "edit", "native_text_ko", "infographic", "callout_tag", "tryon"],
+        strengths=["infographic", "callout_tag", "tryon", "native_typography", "surgical_text_edit", "touch_edit", "multi_ref"],
+        effort="high",
+        est_unit_cost_usd=0.040,
+        fallback_models=["gpt-image-2.5-sunburst", "gpt-image-2.6-sunburst", "gpt-image-1.5"],
+    ),
+    ModelCapabilityEntry(
         model_id="gemini-nano-banana-2.1",
         family="nano-banana",
         modalities=["t2i", "i2i", "edit", "native_text_ko"],
         strengths=["native_typography", "surgical_text_edit", "touch_edit", "multilingual_cjk_ko"],
         effort="high",
         est_unit_cost_usd=0.045,
-        fallback_models=["gpt-image-2.5-sunburst", "qwen-image-3.0-pro", "gpt-image-1.5"],
+        fallback_models=["gemini-3.1-flash-image", "gpt-image-2.5-sunburst", "gpt-image-1.5"],
     ),
     ModelCapabilityEntry(
         model_id="doubao-seedream-5-5-261028",
@@ -233,18 +242,22 @@ class ModelCatalogRouter:
         if quality_tier == "fast" or hint == "fast" or "tier_c" in hint or "budget" in hint:
             return self._pick("gpt-image-1.5", "Tier-C fast/budget routing")
 
-        # 4. Surgical OCR text edit / Touch Edit -> Nano Banana 2.1 (Lovart vertex/anon-bob parity)
-        if is_surgical_edit or "touch_edit" in hint or "text_edit" in hint or "nano_banana" in hint:
+        # 4. Surgical OCR text edit / Touch Edit / Infographic / Callout Tag / Try-On -> Gemini 3.1 Flash Image (verified OpenLux v1beta native!)
+        if is_surgical_edit or any(
+            k in hint for k in ("touch_edit", "text_edit", "infographic", "callout", "tryon", "try_on", "comparison")
+        ):
             return self._pick(
-                "gemini-nano-banana-2.1",
-                "Surgical text / touch edit routed to Nano Banana 2.1 (Lovart vertex/anon-bob parity)",
+                "gemini-3.1-flash-image",
+                f"Archetype '{hint or 'surgical_edit'}' routed to Gemini 3.1 Flash Image (OpenLux v1beta native multi-ref + typography)",
             )
 
-        # 5. Track B native Korean/CJK typography or promo poster -> Nano Banana 2.1
+        # 5. Track B native Korean/CJK typography or promo poster -> Gemini 3.1 Flash Image with GPT-Image fallback
+        if "nano_banana" in hint:
+            return self._pick("gemini-nano-banana-2.1", "Explicit Nano Banana 2.1 tool_hint")
         if typography_mode == "track_b_native" or "native_text" in hint or "promo_poster" in hint:
             return self._pick(
-                "gemini-nano-banana-2.1",
-                "Track B native typography / promo text routed to Nano Banana 2.1 with GPT-Image fallback",
+                "gemini-3.1-flash-image",
+                "Track B native typography / promo text routed to Gemini 3.1 Flash Image (v1beta native) with GPT-Image fallback",
             )
 
         # 6. Zero-source T2I shared_anchor or photoreal studio product lock -> GPT Image 2.5 Sunburst

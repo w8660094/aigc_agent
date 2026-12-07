@@ -338,7 +338,9 @@ class ProgressiveSkillRouter:
                 fact_sheet.category_path, fact_sheet.title_raw
             )
             fallback_primary = cand_primary
-            if score > 0:
+            # Only deterministically pin a Coupang compliance category skill for real e-commerce product packs
+            # (not arbitrary open-ended creative queries where `platform == "custom"`).
+            if score > 0 and fact_sheet.platform != "custom":
                 pinned_primary = cand_primary
 
         schema_json = json.dumps(SkillRoutingDecision.model_json_schema(), ensure_ascii=False)

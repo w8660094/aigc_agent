@@ -153,6 +153,7 @@ class DynamicTaskPlanner:
         model_catalog_summary: Optional[List[Dict[str, Any]]] = None,
         multi_turn_context: str = "",
         allow_ask_human: bool = False,
+        visual_director_guide: str = "",
     ) -> ExecutionPlan:
         schema_json = json.dumps(ExecutionPlan.model_json_schema(), ensure_ascii=False)
         usable_tools = [t for t in allowed_tools if t != "generate_video"]
@@ -193,10 +194,15 @@ class DynamicTaskPlanner:
             "8. Never plan video generation unless explicitly requested.\n"
             "9. If the user prompt quotes exact literal Korean headline/subheadline text, preserve it verbatim in `generate_korean_copy` extra_requirements and in downstream overlay/expected_lines.\n"
             f"{ask_rule}"
-            "11. You may pass optional `tool_hint` in `generate_image` params ('studio_hero', 'anchor_t2i', 'native_text', 'editorial_fast', 'tier_c_fast') so ModelCatalogRouter picks the optimal model.\n\n"
+            "11. You may pass optional `tool_hint` in `generate_image` params ('studio_hero', 'anchor_t2i', 'native_text', 'infographic', 'callout_tag', 'tryon', 'editorial_fast', 'tier_c_fast') so ModelCatalogRouter picks the optimal model.\n"
+            "12. VISUAL DIRECTOR PROMPT COMPILATION: For EVERY `generate_image` task, write a rich 180-350 word director-grade blueprint in `params.prompt` covering: "
+            "(a) exact visual archetype & spatial grid (Try-On framing & physical scale; Callout Tag centered hero + 3-4 non-crossing thin leader lines with anchor dots pointing to exact visible parts; Infographic 2x2 or split grid with clean hairline dividers & icons), "
+            "(b) strict product fidelity & multi-ref role lock, (c) exact quoted text & typography hierarchy, (d) cohesive lighting/palette, and (e) zero fabricated specs. "
+            "Also populate `acceptance_criteria` with 3-4 concrete, archetype-specific visual QA checks for the dynamic VLM Critic!\n\n"
             f"AVAILABLE_TOOLS:\n{tools_block}\n\n"
             f"IMAGE MODEL CATALOG:\n{models_block}\n\n"
-            f"ACTIVE SKILL (COMPOSED):\n{skill_body[:5500]}\n"
+            f"VISUAL DIRECTOR BLUEPRINT GUIDE:\n{visual_director_guide[:3500]}\n\n"
+            f"ACTIVE SKILL (COMPOSED):\n{skill_body[:4500]}\n"
             f"LONG-TERM SEMANTIC MEMORY:\n{chr(10).join('- ' + m for m in semantic_memories) or '- none'}\n"
             f"PAST EPISODIC LESSONS:\n{chr(10).join('- ' + c.lesson_summary for c in episodic_cases.get('negative', [])) or '- none'}\n"
         )

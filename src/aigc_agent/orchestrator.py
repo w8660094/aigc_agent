@@ -243,6 +243,16 @@ class DAGReActOrchestrator:
 
         live_tool_defs = registry.list_tool_definitions(skill_bundle.merged_policy.allowed_tools)
 
+        # Load Visual Director Blueprint Guide so DynamicTaskPlanner compiles rich archetype-specific prompts
+        try:
+            vd_guide = self.skills.read_reference_file(
+                "references/image/prompt-rewrite.md",
+                skill_name=skill_bundle.primary_skill.name,
+                extra_skill_names=[s.name for s in skill_bundle.secondary_skills],
+            )
+        except Exception:
+            vd_guide = ""
+
         # --- Dynamic Decomposition: Complex Prompt -> Multi-Stage DAG ---
         if prebuilt_plan is not None:
             raw_plan = prebuilt_plan
@@ -259,6 +269,7 @@ class DAGReActOrchestrator:
                 model_catalog_summary=self.model_router.describe_for_planner(),
                 multi_turn_context=multi_turn_context,
                 allow_ask_human=allow_ask_human,
+                visual_director_guide=vd_guide,
             )
 
         plan = ensure_mandatory_prereads_in_plan(raw_plan, skill_bundle.merged_policy.mandatory_prereads)
@@ -389,6 +400,9 @@ class DAGReActOrchestrator:
                                 fact_sheet=fact_sheet,
                                 expected_text_ko=expected_text,
                                 vlm_model=self.vlm_model,
+                                task_goal=task.goal,
+                                acceptance_criteria=task.acceptance_criteria,
+                                user_prompt=user_prompt,
                             )
                             if (
                                 task.typography_mode == "track_b_native"

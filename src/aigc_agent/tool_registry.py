@@ -423,10 +423,11 @@ class UnifiedToolRegistry:
                     refs_to_curate.append((p, role))
         else:
             primary = params.get("image_path") or self.source_image_path
-            if primary:
-                p = Path(str(primary))
-                if p.exists():
-                    refs_to_curate.append((p, "product"))
+            p = Path(str(primary)) if primary else None
+            if (p is None or not p.exists()) and self.source_image_path and self.source_image_path.exists():
+                p = self.source_image_path
+            if p is not None and p.exists():
+                refs_to_curate.append((p, "product"))
             for ex in self.extra_reference_images:
                 ep = Path(str(ex.get("path") or ""))
                 if ep.exists():
@@ -522,11 +523,15 @@ class UnifiedToolRegistry:
     async def _tool_generate_image(self, params: Dict[str, Any]) -> Dict[str, Any]:
         async with self.media_sem:
             raw_ref = params.get("reference_image_path")
-            if raw_ref is None and not params.get("force_t2i"):
-                raw_ref = self.source_image_path
-            ref_path: Optional[Path] = Path(str(raw_ref)) if raw_ref else None
-            if ref_path is not None and not ref_path.exists():
-                ref_path = None
+            force_t2i = bool(params.get("force_t2i"))
+            ref_path: Optional[Path] = None
+            if not force_t2i:
+                if raw_ref:
+                    cand = Path(str(raw_ref))
+                    if cand.exists():
+                        ref_path = cand
+                if ref_path is None and self.source_image_path and self.source_image_path.exists():
+                    ref_path = self.source_image_path
 
             # Collect extra style/logo/model reference images if available
             extra_refs: List[Path] = []

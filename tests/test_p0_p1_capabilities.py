@@ -29,10 +29,16 @@ def test_model_catalog_router_and_cost_metering() -> None:
     assert r_anchor.selected_model == "gpt-image-2.5-sunburst"
 
     r_native = router.select_image_model(typography_mode="track_b_native")
-    assert r_native.selected_model == "gemini-nano-banana-2.1"
+    assert r_native.selected_model == "gemini-3.1-flash-image"
 
     r_touch = router.select_image_model(is_surgical_edit=True, tool_hint="touch_edit")
-    assert r_touch.selected_model == "gemini-nano-banana-2.1"
+    assert r_touch.selected_model == "gemini-3.1-flash-image"
+
+    r_info = router.select_image_model(tool_hint="infographic")
+    assert r_info.selected_model == "gemini-3.1-flash-image"
+
+    r_tryon = router.select_image_model(tool_hint="tryon")
+    assert r_tryon.selected_model == "gemini-3.1-flash-image"
 
     r_seedream = router.select_image_model(tool_hint="editorial_fast")
     assert r_seedream.selected_model == "doubao-seedream-5-5-261028"
@@ -228,7 +234,7 @@ def test_zero_source_t2i_shared_anchor_two_stage_dag(tmp_path: Path) -> None:
     # Stage 2 MUST have used Stage-1 anchor path & dynamically routed Seedream 5.5 + Nano Banana 2.1!
     assert len(i2i_calls) == 2
     assert all("anchor_t2i.png" in c["ref"] for c in i2i_calls)
-    assert {c["model"] for c in i2i_calls} == {"doubao-seedream-5-5-261028", "gemini-nano-banana-2.1"}
+    assert {c["model"] for c in i2i_calls} == {"doubao-seedream-5-5-261028", "gemini-3.1-flash-image"}
     assert res["cost_summary"]["image_calls"] == 3
     assert res["cost_summary"]["total_cost_usd"] > 0
 
@@ -421,7 +427,7 @@ def test_p1_multi_turn_thread_ask_human_suspend_resume_and_sse(tmp_path: Path) -
     assert {r["role"] for r in r_resumed["reference_ledger"]} == {"product", "style"}
 
     assert r_turn2["thread_status"] == "completed"
-    assert r_turn2["task_outputs"]["hero_touch_v2"]["model"] == "gemini-nano-banana-2.1"
+    assert r_turn2["task_outputs"]["hero_touch_v2"]["model"] == "gemini-3.1-flash-image"
     # Verify Turn 2 planner received Turn 1's asset_registry + user_override!
     assert "MULTI-TURN THREAD CONTEXT" in seen_multi_turn_prompts[2]
     assert "hero_clean" in seen_multi_turn_prompts[2]

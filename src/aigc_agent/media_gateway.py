@@ -145,6 +145,66 @@ class OpenLuxClient:
         parsed = extract_json_object(res["content"])
         return {"model": res["model"], "data": parsed, "usage": res["usage"]}
 
+    @staticmethod
+    def _is_gemini_native_image_model(model_id: str) -> bool:
+        ml = (model_id or "").lower()
+        return ml.startswith("gemini-") and ("image" in ml or "banana" in ml)
+
+    async def _call_gemini_native_image(
+        self,
+        client: httpx.AsyncClient,
+        model_id: str,
+        prompt: str,
+        out_path: Path,
+        reference_paths: Optional[List[Path]] = None,
+    ) -> Dict[str, Any]:
+        """Call OpenLux Gemini native image endpoint (/v1beta/models/{model}:generateContent).
+
+        Natively supports 0, 1, or N multi-reference images (product + model + style/layout)
+        as inline_data parts with zero OpenAI multipart limitations.
+        """
+        parts: List[Dict[str, Any]] = [{"text": prompt}]
+        refs = list(reference_paths or [])
+        for rp in refs:
+            if not rp.exists():
+                continue
+            # Compress large PNG/JPG cleanly to <=1280px JPEG for fast reliable upload
+            img = Image.open(rp).convert("RGB")
+            img.thumbnail((1280, 1280))
+            buf = io.BytesIO()
+            img.save(buf, format="JPEG", quality=92)
+            b64_ref = base64.b64encode(buf.getvalue()).decode("ascii")
+            parts.append({"inline_data": {"mime_type": "image/jpeg", "data": b64_ref}})
+
+        resp = await client.post(
+            f"{self.base_url}/v1beta/models/{model_id}:generateContent",
+            headers=self._headers(json_content=True),
+            json={
+                "contents": [{"role": "user", "parts": parts}],
+                "generationConfig": {"responseModalities": ["IMAGE"]},
+            },
+        )
+        resp.raise_for_status()
+        body = resp.json()
+        for cand in body.get("candidates") or []:
+            for part in (cand.get("content") or {}).get("parts") or []:
+                inline = part.get("inlineData") or part.get("inline_data")
+                if inline and inline.get("data"):
+                    raw_bytes = base64.b64decode(inline["data"])
+                    # Always normalize saved artifact to PNG when target suffix is .png
+                    if out_path.suffix.lower() == ".png":
+                        Image.open(io.BytesIO(raw_bytes)).convert("RGB").save(out_path, format="PNG")
+                    else:
+                        out_path.write_bytes(raw_bytes)
+                    return {
+                        "model": model_id,
+                        "output_path": str(out_path),
+                        "mode": "t2i" if not refs else ("i2i_multi" if len(refs) > 1 else "i2i"),
+                        "ref_count": len(refs),
+                        "protocol": "gemini_v1beta",
+                    }
+        raise ValueError(f"No inlineData image returned from Gemini native model '{model_id}'")
+
     async def generate_image(
         self,
         prompt: str,
@@ -153,10 +213,10 @@ class OpenLuxClient:
         fallback_models: Optional[List[str]] = None,
         size: str = "1024x1024",
     ) -> Dict[str, Any]:
-        """Pure Text-to-Image (T2I) via OpenLux /v1/images/generations (for zero-source Stage-1 shared_anchor)."""
+        """Pure Text-to-Image (T2I) via OpenLux (/v1/images/generations or Gemini /v1beta native)."""
         primary = model or os.getenv("DEFAULT_IMAGE_MODEL") or "gpt-image-2.5-sunburst"
         candidates = [primary] + [
-            m for m in (fallback_models or ["gpt-image-2.6-sunburst", "gpt-image-1.5"]) if m != primary
+            m for m in (fallback_models or ["gemini-3.1-flash-image", "gpt-image-2.6-sunburst", "gpt-image-1.5"]) if m != primary
         ]
         out_path = Path(output_path).expanduser().resolve()
         out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -165,6 +225,10 @@ class OpenLuxClient:
         async with httpx.AsyncClient(timeout=self.timeout) as client:
             for candidate in candidates:
                 try:
+                    if self._is_gemini_native_image_model(candidate):
+                        return await self._call_gemini_native_image(
+                            client=client, model_id=candidate, prompt=prompt, out_path=out_path, reference_paths=[]
+                        )
                     resp = await client.post(
                         f"{self.base_url}/v1/images/generations",
                         headers=self._headers(json_content=True),
@@ -177,7 +241,6 @@ class OpenLuxClient:
                         },
                     )
                     if resp.status_code >= 400:
-                        # Some models reject explicit response_format; retry minimal payload
                         resp = await client.post(
                             f"{self.base_url}/v1/images/generations",
                             headers=self._headers(json_content=True),
@@ -215,10 +278,10 @@ class OpenLuxClient:
         size: str = "1024x1024",
         extra_reference_image_paths: Optional[List[str | Path]] = None,
     ) -> Dict[str, Any]:
-        """Generate/edit an image anchored on 1..N reference images via OpenLux /v1/images/edits."""
+        """Generate/edit an image anchored on 1..N reference images via OpenLux (/v1/images/edits or Gemini /v1beta)."""
         primary = model or os.getenv("DEFAULT_IMAGE_MODEL") or "gpt-image-2.5-sunburst"
         candidates = [primary] + [
-            m for m in (fallback_models or ["gpt-image-2.6-sunburst", "gpt-image-1.5"]) if m != primary
+            m for m in (fallback_models or ["gemini-3.1-flash-image", "gpt-image-2.6-sunburst", "gpt-image-1.5"]) if m != primary
         ]
         all_refs = [Path(reference_image_path).expanduser().resolve()]
         for ep in extra_reference_image_paths or []:
@@ -235,6 +298,14 @@ class OpenLuxClient:
         async with httpx.AsyncClient(timeout=self.timeout) as client:
             for candidate in candidates:
                 try:
+                    if self._is_gemini_native_image_model(candidate):
+                        return await self._call_gemini_native_image(
+                            client=client,
+                            model_id=candidate,
+                            prompt=prompt,
+                            out_path=out_path,
+                            reference_paths=all_refs,
+                        )
                     if len(all_refs) == 1:
                         files: Any = {"image": (ref_path.name, ref_path.read_bytes(), mime)}
                     else:
@@ -255,7 +326,6 @@ class OpenLuxClient:
                         files=files,
                     )
                     if resp.status_code >= 400 and len(all_refs) > 1:
-                        # Fallback to primary single-file multipart if relay/model doesn't accept image[]
                         resp = await client.post(
                             f"{self.base_url}/v1/images/edits",
                             headers=self._headers(json_content=False),
