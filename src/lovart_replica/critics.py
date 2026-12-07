@@ -1,0 +1,297 @@
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+from .media_gateway import OpenLuxClient, encode_image_data_uri
+from .schemas import CriticIssue, CriticVerdict, EvidenceFactSheet, KoreanAIFieldsOutput
+
+
+HANZI_RE = re.compile(r"[\u4e00-\u9fff]+")
+LATIN_BRAND_TOKEN_RE = re.compile(r"\b[A-Za-z][A-Za-z0-9\-]{1,}\b")
+DIM_WEIGHT_RE = re.compile(r"\b\d+(?:\.\d+)?\s*(?:cm|mm|m|g|kg|ml|L|인치|센치)\b", re.IGNORECASE)
+VOLATILE_NUM_RE = re.compile(r"(?:\d{1,3}(?:,\d{3})+\s*원|\d+%\s*할인|별점\s*\d\.\d|리뷰\s*\d+)")
+# Allowed generic e-commerce Latin tokens in Chinese titles (e.g., SKU/SET/DIY)
+ALLOWED_ZH_LATIN_TOKENS = {"set", "diy", "ins", "uv", "led", "usb", "xl", "xxl", "xs", "ml", "kg"}
+
+
+def verify_korean_text_fields(
+    output: KoreanAIFieldsOutput,
+    fact_sheet: EvidenceFactSheet,
+) -> CriticVerdict:
+    """Deterministic Fact-Grounding & Korean Purity Verifier (Sprint 2 tightened).
+
+    Catches:
+    1. Hanzi contamination in ANY *_ko field (e.g., '原标题의').
+    2. Unverified Korean claim leaks (e.g., '가벼운', '고정력', '사계절', 'ABS').
+    3. Fabricated dimensions/weights when detail_images_found=False.
+    4. Volatile price/discount/rating burned into hero headline/subheadline.
+    5. Invented Latin/English brand transliterations in ai_title_zh when brand is missing (e.g., 'X-BG').
+    """
+    issues: List[CriticIssue] = []
+
+    ko_fields: Dict[str, str] = {
+        "ai_title_ko": output.ai_title_ko,
+        "ai_summary_ko": output.ai_summary_ko,
+        "ai_hero_headline_ko": output.ai_hero_headline_ko,
+        "ai_hero_subheadline_ko": output.ai_hero_subheadline_ko,
+        "ai_video_script_15s_ko.note": output.ai_video_script_15s_ko.note,
+    }
+    for idx, sp in enumerate(output.ai_selling_points_ko):
+        ko_fields[f"ai_selling_points_ko[{idx}]"] = sp
+    for idx, note in enumerate(output.missing_data_guard_notes_ko):
+        ko_fields[f"missing_data_guard_notes_ko[{idx}]"] = note
+    for idx, sc in enumerate(output.ai_video_script_15s_ko.scenes):
+        ko_fields[f"ai_video_script_15s_ko.scenes[{idx}].on_screen_text_ko"] = sc.on_screen_text_ko
+        ko_fields[f"ai_video_script_15s_ko.scenes[{idx}].voiceover_ko"] = sc.voiceover_ko
+
+    # 1. Korean language purity check (zero Hanzi characters in *_ko fields)
+    for field_name, value in ko_fields.items():
+        m = HANZI_RE.search(value)
+        if m:
+            issues.append(
+                CriticIssue(
+                    code="KO_HANZI_CONTAMINATION",
+                    severity="blocker",
+                    field=field_name,
+                    message=f"韩语字段 '{field_name}' 中混入中文字符 '{m.group(0)}'，必须全部使用自然韩语。",
+                    evidence=value[:120],
+                )
+            )
+
+    # 2. Banned unverified Korean terms check
+    banned_terms = fact_sheet.forbidden_claims.banned_ko_terms
+    for field_name, value in ko_fields.items():
+        if field_name.startswith("missing_data_guard_notes_ko") or field_name.endswith(".note"):
+            continue
+        for term in banned_terms:
+            if term and term in value:
+                issues.append(
+                    CriticIssue(
+                        code="UNVERIFIED_CLAIM_LEAK",
+                        severity="blocker",
+                        field=field_name,
+                        message=f"字段 '{field_name}' 包含未在采集数据包中证实的违禁推导词 '{term}'。",
+                        evidence=value[:120],
+                    )
+                )
+
+    # 3. Fabricated dimension/weight numbers when detail images are missing
+    if not fact_sheet.detail_images_found:
+        for field_name, value in ko_fields.items():
+            if field_name.startswith("missing_data_guard_notes_ko") or field_name.endswith(".note"):
+                continue
+            m = DIM_WEIGHT_RE.search(value)
+            if m:
+                issues.append(
+                    CriticIssue(
+                        code="FABRICATED_NUMERIC_SPEC",
+                        severity="blocker",
+                        field=field_name,
+                        message=f"detail_images_found=false 时禁止编造尺寸/克重数值 '{m.group(0)}'。",
+                        evidence=value[:120],
+                    )
+                )
+
+    # 4. Volatile price/rating metrics must never be burned into hero image text
+    for field_name in ("ai_hero_headline_ko", "ai_hero_subheadline_ko"):
+        val = ko_fields[field_name]
+        m = VOLATILE_NUM_RE.search(val)
+        if m:
+            issues.append(
+                CriticIssue(
+                    code="VOLATILE_METRIC_IN_MEDIA_TEXT",
+                    severity="blocker",
+                    field=field_name,
+                    message=f"图片主/副标题 '{field_name}' 禁止写入实时变动的价格/折扣/评分 '{m.group(0)}'。",
+                    evidence=val,
+                )
+            )
+
+    # 5. Invented Latin/English brand transliteration in ai_title_zh when brand is missing
+    if "brand" in fact_sheet.forbidden_claims.missing_fields:
+        known_source = (
+            fact_sheet.title_raw
+            + " "
+            + json.dumps(fact_sheet.attributes, ensure_ascii=False)
+            + " "
+            + json.dumps(fact_sheet.selected_options, ensure_ascii=False)
+        ).lower()
+        for tok in LATIN_BRAND_TOKEN_RE.findall(output.ai_title_zh):
+            if tok.lower() not in ALLOWED_ZH_LATIN_TOKENS and tok.lower() not in known_source:
+                issues.append(
+                    CriticIssue(
+                        code="BRAND_TRANSLITERATION_LEAK",
+                        severity="blocker",
+                        field="ai_title_zh",
+                        message=(
+                            f"brand 缺失时禁止在 ai_title_zh 中擅自音译/编造英文品牌名 '{tok}'，"
+                            "请直接保留原标题韩文词元或省略品牌名。"
+                        ),
+                        evidence=output.ai_title_zh,
+                    )
+                )
+
+    blockers = [i for i in issues if i.severity == "blocker"]
+    passed = len(blockers) == 0
+    score = max(0.0, 1.0 - 0.25 * len(blockers))
+    fix = ""
+    if not passed:
+        fix = "请严格修复以下合规拦截项并重新输出完整 JSON：\n" + "\n".join(
+            f"- [{i.code}] {i.field}: {i.message}" for i in blockers
+        )
+    return CriticVerdict(
+        target="text",
+        passed=passed,
+        score=score,
+        issues=issues,
+        suggested_fix=fix,
+    )
+
+
+def build_semantic_text_edit_prompt(
+    old_text: str, new_text: str, position_description: str
+) -> str:
+    """Replicates Lovart's captured VLM Semantic OCR diff-edit prompt template."""
+    return (
+        f"Based on this image,\n"
+        f"change text {old_text} to {new_text}, Position: {position_description}.\n\n"
+        "Requirements:\n"
+        "- Keep the original font style, color, size, and any effects (shadow, outline, etc.)\n"
+        "- If new text is longer/shorter, scale to fit the original text area\n"
+        "- Do not modify any other part of the image\n"
+    )
+
+
+async def vlm_semantic_ocr(
+    client: OpenLuxClient,
+    image_path: str | Path,
+    vlm_model: Optional[str] = None,
+) -> List[Dict[str, str]]:
+    """Replicates Lovart POST /v1/context/vision/ocr returning semantic position descriptions."""
+    uri = encode_image_data_uri(image_path)
+    prompt = (
+        "Extract every visible text block in this image verbatim (preserving exact Korean/Chinese/English characters) "
+        "along with a clear natural-language position description (e.g., 'top-left, line 1').\n"
+        'Return strict JSON: {"regions": [{"text": str, "position_description": str}]}'
+    )
+    res = await client.chat_json(
+        model=vlm_model,
+        messages=[
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": prompt},
+                    {"type": "image_url", "image_url": {"url": uri}},
+                ],
+            }
+        ],
+    )
+    regions = res["data"].get("regions") or []
+    return [
+        {
+            "text": str(r.get("text") or ""),
+            "position_description": str(r.get("position_description") or "top-left"),
+        }
+        for r in regions
+        if isinstance(r, dict) and r.get("text")
+    ]
+
+
+def _normalize_text(s: str) -> str:
+    return re.sub(r"\s+", "", s).strip().lower()
+
+
+def verify_track_b_ocr_regions(
+    ocr_regions: List[Dict[str, str]],
+    expected_lines: List[str],
+) -> Tuple[bool, List[Dict[str, str]]]:
+    """Compare OCR extracted Korean lines against expected lines.
+
+    Returns (all_matched, diffs) where each diff has {old_text, new_text, position_description}
+    ready to pass directly into build_semantic_text_edit_prompt().
+    """
+    ocr_norm = [_normalize_text(r["text"]) for r in ocr_regions]
+    diffs: List[Dict[str, str]] = []
+    for idx, exp in enumerate(expected_lines):
+        exp_clean = exp.strip()
+        if not exp_clean:
+            continue
+        exp_n = _normalize_text(exp_clean)
+        if any(exp_n == on for on in ocr_norm):
+            continue
+        # Pair against nearest OCR region by index for surgical diff replacement
+        if idx < len(ocr_regions):
+            diffs.append(
+                {
+                    "old_text": ocr_regions[idx]["text"],
+                    "new_text": exp_clean,
+                    "position_description": ocr_regions[idx]["position_description"],
+                }
+            )
+        else:
+            diffs.append(
+                {
+                    "old_text": "(missing text)",
+                    "new_text": exp_clean,
+                    "position_description": f"top-left, line {idx + 1}",
+                }
+            )
+    return len(diffs) == 0, diffs
+
+
+async def vlm_critique_image(
+    client: OpenLuxClient,
+    reference_image_path: str | Path,
+    generated_image_path: str | Path,
+    fact_sheet: EvidenceFactSheet,
+    expected_text_ko: str = "",
+    vlm_model: str | None = None,
+) -> CriticVerdict:
+    """True Multimodal VLM Critic (passes BOTH reference & generated image tensors)."""
+    ref_uri = encode_image_data_uri(reference_image_path)
+    gen_uri = encode_image_data_uri(generated_image_path)
+
+    expected_count = fact_sheet.visual_inventory.item_count if fact_sheet.visual_inventory else None
+    system_prompt = (
+        "You are a strict Korean e-commerce visual QA Critic. Compare Image 1 (original product reference) "
+        "and Image 2 (AI generated e-commerce image). Return strict JSON with keys:\n"
+        '{"passed": bool, "score": float (0..1), "item_count_match": bool, '
+        '"shape_and_finish_preserved": bool, "text_accurate": bool, '
+        '"issues": [{"code": str, "severity": "blocker"|"warning", "field": str, "message": str}], '
+        '"suggested_fix": str}'
+    )
+    user_text = (
+        f"Product: {fact_sheet.title_raw}\n"
+        f"Expected item count: {expected_count}\n"
+        f"Expected Korean text on image (empty means NO text should appear): {json.dumps(expected_text_ko, ensure_ascii=False)}\n"
+        "Verify: (1) exact product count, shape, teeth/details, and matte finish match Image 1; "
+        "(2) if expected text is empty, verify zero stray text/watermarks; "
+        "(3) if expected text is non-empty, verify exact Hangul spelling and zero overlap over the product."
+    )
+
+    res = await client.chat_json(
+        model=vlm_model,
+        messages=[
+            {"role": "system", "content": system_prompt},
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": user_text},
+                    {"type": "image_url", "image_url": {"url": ref_uri}},
+                    {"type": "image_url", "image_url": {"url": gen_uri}},
+                ],
+            },
+        ],
+    )
+    d: Dict[str, Any] = res["data"]
+    issues = [CriticIssue(**i) for i in (d.get("issues") or []) if isinstance(i, dict)]
+    return CriticVerdict(
+        target="image",
+        passed=bool(d.get("passed", False)),
+        score=float(d.get("score", 0.0)),
+        issues=issues,
+        suggested_fix=str(d.get("suggested_fix") or ""),
+    )

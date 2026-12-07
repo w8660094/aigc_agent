@@ -1,0 +1,182 @@
+{
+  "platform": "coupang",
+  "source_url": "https://www.coupang.com/vp/products/6561756988",
+  "product_id": "6561756988",
+  "collected_at": "2026-10-18T16:52:13.788543+00:00",
+  "schema_version": "1.0",
+  "item_id": "14692301164",
+  "vendor_item_id": "82638737242",
+  "sku": "6561756988-14692301164",
+  "sku_type": "page_schema_sku",
+  "seller_sku": null,
+  "title": "엑스비지 무광 집게핀 4종 세트",
+  "brand": null,
+  "model": null,
+  "description": "현재 별점 4.4점, 리뷰 960개를 가진 엑스비지 무광 집게핀 4종 세트! 지금 쿠팡에서 더 저렴하고 다양한 헤어액세서리 제품들을 확인해보세요.",
+  "category_path": [
+    "패션잡화",
+    "시계/쥬얼리",
+    "헤어액세서리",
+    "머리핀/머리끈"
+  ],
+  "breadcrumb_path": [
+    "쿠팡 홈",
+    "패션의류/잡화",
+    "여성패션",
+    "가방/잡화",
+    "헤어액세서리",
+    "헤어액세서리"
+  ],
+  "breadcrumb_links": [
+    {
+      "name": "패션의류/잡화",
+      "url": "https://www.coupang.com/np/categories/564653",
+      "browse_category_id": "564653"
+    },
+    {
+      "name": "여성패션",
+      "url": "https://www.coupang.com/np/categories/186764",
+      "browse_category_id": "186764"
+    },
+    {
+      "name": "가방/잡화",
+      "url": "https://www.coupang.com/np/categories/498828",
+      "browse_category_id": "498828"
+    },
+    {
+      "name": "헤어액세서리",
+      "url": "https://www.coupang.com/np/categories/498874",
+      "browse_category_id": "498874"
+    },
+    {
+      "name": "헤어액세서리",
+      "url": "https://www.coupang.com/np/categories/498875",
+      "browse_category_id": "498875"
+    }
+  ],
+  "category_id": "1876",
+  "attributes": {
+    "출시 연도": "21년도",
+    "계절": "봄",
+    "색상계열": "블랙계열",
+    "소재": "플라스틱",
+    "제조년도": "22년",
+    "쿠팡상품번호": "6561756988 - 14692301164"
+  },
+  "selected_options": {
+    "색상": "블랙"
+  },
+  "price": {
+    "currency": "KRW",
+    "sale": 6800,
+    "original": 19800,
+    "coupon": 5800,
+    "final": 5800,
+    "wow_member": 5800,
+    "non_wow_member": 5800,
+    "discount_percent": 70.0,
+    "conditions": []
+  },
+  "seller": {
+    "id": "A00423944",
+    "name": "집하나",
+    "url": "https://shop.coupang.com/vid/A00423944?source=brandstore_sdp_atf&pid=6561756988&viid=82638737242&platform=p",
+    "rating_percent": null,
+    "rating_count": null
+  },
+  "rating": {
+    "average": 4.4,
+    "count": 960
+  },
+  "availability": {
+    "status": "in_stock",
+    "inventory_reported": null,
+    "max_purchase_quantity": 20
+  },
+  "shipping": {
+    "fee": 2500,
+    "fee_type": "ROCKET",
+    "fee_description": "무료배송(로켓배송 상품 19,800원 이상 구매 시)",
+    "delivery_type": "ROCKET_MERCHANT",
+    "carrier": null,
+    "arrival_message": "내일(화) 10/20 도착 보장 (22시간 7분 내 주문 시 / 서울⋅경기 기준)",
+    "country_of_origin": null
+  },
+  "return_policy": {},
+  "images": [
+    {
+      "url": "https://image.coupangcdn.com/image/vendor_inventory/d46b/623c525ec5ee800b938acd08572c0f41c0fec447606c22b8e01da0f48c20.jpg",
+      "kind": "main",
+      "order": 0,
+      "sources": [
+        "atf.images",
+        "jsonld.image",
+        "meta.og:image",
+        "dom",
+        "options.offer.images"
+      ],
+      "alternate_urls": [
+        "https://thumbnail.coupangcdn.com/thumbnails/remote/492x492ex/image/vendor_inventory/d46b/623c525ec5ee800b938acd08572c0f41c0fec447606c22b8e01da0f48c20.jpg",
+        "https://thumbnail.coupangcdn.com/thumbnails/remote/48x48ex/image/vendor_inventory/d46b/623c525ec5ee800b938acd08572c0f41c0fec447606c22b8e01da0f48c20.jpg",
+        "https://thumbnail.coupangcdn.com/thumbnails/remote/230x230ex/image/vendor_inventory/d46b/623c525ec5ee800b938acd08572c0f41c0fec447606c22b8e01da0f48c20.jpg"
+      ],
+      "variant_ids": [
+        "82638737242"
+      ],
+      "local_path": "images/6561756988/0000-046feadda97fdcc6.jpg",
+      "download_status": "downloaded",
+      "download_error": null
+    }
+  ],
+  "variants": [
+    {
+      "item_id": "14692301164",
+      "vendor_item_id": "82638737242",
+      "name": "엑스비지 무광 집게핀 4종 세트",
+      "attributes": {
+        "색상": "블랙"
+      },
+      "url": "https://www.coupang.com/vp/products/6561756988?itemId=14692301164&vendorItemId=82638737242",
+      "price": 6800,
+      "sold_out": false,
+      "image_urls": [
+        "https://image.coupangcdn.com/image/vendor_inventory/d46b/623c525ec5ee800b938acd08572c0f41c0fec447606c22b8e01da0f48c20.jpg"
+      ],
+      "collected": true
+    }
+  ],
+  "coverage": {
+    "status": "partial",
+    "provider": "firecrawl",
+    "detail_images_found": false,
+    "detail_loading_attempted": false,
+    "detail_load_status": "not_attempted",
+    "variants_discovered": 1,
+    "variants_collected": 1,
+    "all_variants_visited": true,
+    "images_complete": false,
+    "image_scope": "Product images in retrieved public HTML and embedded data; excludes reviews, recommendations, UI assets.",
+    "warnings": [
+      "No detail images were retrieved. They may require browser rendering or the product may have none.",
+      "Image completeness is unverified: hidden variants, unreturned detail content and other sellers may have additional images.",
+      "Firecrawl HTML may omit client-loaded detail content; browser mode can attempt to load it."
+    ],
+    "missing_fields": [
+      "brand",
+      "model",
+      "seller_sku"
+    ]
+  },
+  "evidence": {
+    "html_document_count": 1,
+    "embedded_document_count": 43,
+    "has_atf_data": true,
+    "has_btf_data": false,
+    "offer_identity_verified": true,
+    "has_product_jsonld": true,
+    "price_context": "Public page, selected offer; no authenticated member context.",
+    "disclosure_sections": [],
+    "category_source": "page_atf_leaf_category",
+    "source_file": "source/6561756988-82638737242.html"
+  }
+}
