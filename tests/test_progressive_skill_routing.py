@@ -8,10 +8,10 @@ from typing import Any, Dict, List
 import pytest
 from PIL import Image
 
-from lovart_replica.memory import LongTermMemoryStore
-from lovart_replica.orchestrator import DAGReActOrchestrator
-from lovart_replica.schemas import EvidenceFactSheet, ForbiddenClaims
-from lovart_replica.skill_engine import (
+from aigc_agent.memory import LongTermMemoryStore
+from aigc_agent.orchestrator import DAGReActOrchestrator
+from aigc_agent.schemas import EvidenceFactSheet, ForbiddenClaims
+from aigc_agent.skill_engine import (
     CompiledSkill,
     ProgressiveSkillRouter,
     SkillPolicyGuard,

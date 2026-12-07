@@ -137,7 +137,7 @@ REVIEW_CONSOLE_HTML = """<!DOCTYPE html>
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>Lovart Replica · 轻量 SKU 审校与 Skill 自进化台</title>
+<title>aigc_agent · 轻量 SKU 审校与 Skill 自进化台</title>
 <style>
   :root { --bg: #0f1117; --card: #181b24; --border: #2a2f3e; --text: #e6e9f2; --muted: #939bb0; --accent: #6c8cff; --ok: #2ecc71; --warn: #f39c12; --bad: #e74c3c; }
   * { box-sizing: border-box; }
@@ -171,7 +171,7 @@ REVIEW_CONSOLE_HTML = """<!DOCTYPE html>
 </head>
 <body>
 <header>
-  <h1>Lovart Replica · 韩国电商 SKU 审校与 Skill 自进化台（无画布轻量版）</h1>
+  <h1>aigc_agent · 韩国电商 SKU 审校与 Skill 自进化台（无画布轻量版）</h1>
   <div class="tabs">
     <button class="tab active" onclick="switchTab('all', this)">全部 SKU</button>
     <button class="tab" onclick="switchTab('dlq', this)">待人工审校 (DLQ)</button>
@@ -306,7 +306,7 @@ def create_review_app(
         await evolver.init_schema()
         yield
 
-    app = FastAPI(title="Lovart Replica Review Console", version="0.3.0", lifespan=_lifespan)
+    app = FastAPI(title="aigc_agent Review Console", version="0.3.0", lifespan=_lifespan)
 
     @app.get("/", response_class=HTMLResponse)
     async def index() -> str:

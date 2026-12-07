@@ -9,11 +9,11 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
-from lovart_replica.media_gateway import OpenLuxClient
-from lovart_replica.memory import LongTermMemoryStore, SemanticMemoryItem
-from lovart_replica.runtime import DesignAgentRuntime
-from lovart_replica.schemas import TypographyMode
-from lovart_replica.skill_engine import SkillRegistry
+from aigc_agent.media_gateway import OpenLuxClient
+from aigc_agent.memory import LongTermMemoryStore, SemanticMemoryItem
+from aigc_agent.runtime import DesignAgentRuntime
+from aigc_agent.schemas import TypographyMode
+from aigc_agent.skill_engine import SkillRegistry
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -23,7 +23,7 @@ DEFAULT_PRODUCT_IMG = REPO_ROOT / "tests" / "fixtures" / "coupang_6561756988_mai
 
 async def main() -> None:
     load_dotenv(REPO_ROOT / ".env")
-    parser = argparse.ArgumentParser(description="Run Lovart Replica on a Korean Coupang Product Pack")
+    parser = argparse.ArgumentParser(description="Run aigc_agent on a Korean Coupang Product Pack")
     parser.add_argument("--product-json", type=Path, default=DEFAULT_PRODUCT_JSON)
     parser.add_argument("--main-image", type=Path, default=DEFAULT_PRODUCT_IMG)
     parser.add_argument("--mode", choices=["track_a_vector", "track_b_native"], default="track_a_vector")

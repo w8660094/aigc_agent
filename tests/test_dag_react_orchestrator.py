@@ -8,16 +8,16 @@ from typing import Any, Dict, List
 import pytest
 from PIL import Image
 
-from lovart_replica.memory import LongTermMemoryStore
-from lovart_replica.orchestrator import DAGReActOrchestrator
-from lovart_replica.planner import (
+from aigc_agent.memory import LongTermMemoryStore
+from aigc_agent.orchestrator import DAGReActOrchestrator
+from aigc_agent.planner import (
     ExecutionPlan,
     PlanTask,
     ensure_mandatory_prereads_in_plan,
     topological_layers,
 )
-from lovart_replica.skill_engine import SkillRegistry
-from lovart_replica.tool_registry import resolve_template_refs
+from aigc_agent.skill_engine import SkillRegistry
+from aigc_agent.tool_registry import resolve_template_refs
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]

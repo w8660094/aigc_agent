@@ -1,4 +1,4 @@
-# Lovart Replica — Headless Multimodal Design Agent Engine
+# aigc_agent — Headless Multimodal Design Agent Engine
 
 去画布、纯无头、质量优先的自研多模态设计 Agent 引擎（原生 Python 异步状态机 + 动态复杂 Prompt 拆解 DAG + 受控 ReAct 自主策略切换 + 4 层长短期记忆与 L4 Skill 自进化 + 双轨韩语排版 + 轻量 Web 审校台），首发面向韩国 Coupang `korea-ecommerce-product-pack-v1` 数据包生产 **AI 商品文字字段 + AI 商品图**（可选扩展视频）。
 
@@ -15,7 +15,7 @@
 
 ## 核心文档
 - [AIGC_Design_Agent_Architecture_Report.md](docs/AIGC_Design_Agent_Architecture_Report.md) — Lovart 2.0 逆向调研与多模态设计 Agent 架构深度研究报告
-- [Lovart_Replica_Framework_Blueprint.md](docs/Lovart_Replica_Framework_Blueprint.md) — `lovart-replica` 无头自研框架设计蓝图 v3.0
+- [AIGC_Agent_Framework_Blueprint.md](docs/AIGC_Agent_Framework_Blueprint.md) — `aigc_agent` 无头自研框架设计蓝图 v3.0
 
 ## 快速开始
 

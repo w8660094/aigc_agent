@@ -8,14 +8,14 @@ from pathlib import Path
 from fastapi.testclient import TestClient
 from PIL import Image
 
-from lovart_replica.batch_runner import AsyncBatchRunner, discover_product_packs
-from lovart_replica.coupang_pack import load_coupang_product_pack
-from lovart_replica.critics import verify_korean_text_fields
-from lovart_replica.memory import LongTermMemoryStore
-from lovart_replica.review_console import create_review_app
-from lovart_replica.schemas import KoreanAIFieldsOutput, VideoScene, VideoScript15s
-from lovart_replica.skill_engine import SkillRegistry
-from lovart_replica.skill_evolver import SkillSelfEvolver
+from aigc_agent.batch_runner import AsyncBatchRunner, discover_product_packs
+from aigc_agent.coupang_pack import load_coupang_product_pack
+from aigc_agent.critics import verify_korean_text_fields
+from aigc_agent.memory import LongTermMemoryStore
+from aigc_agent.review_console import create_review_app
+from aigc_agent.schemas import KoreanAIFieldsOutput, VideoScene, VideoScript15s
+from aigc_agent.skill_engine import SkillRegistry
+from aigc_agent.skill_evolver import SkillSelfEvolver
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]

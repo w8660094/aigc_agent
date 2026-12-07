@@ -9,12 +9,12 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
-from lovart_replica.batch_runner import AsyncBatchRunner, discover_product_packs
-from lovart_replica.media_gateway import OpenLuxClient
-from lovart_replica.memory import LongTermMemoryStore
-from lovart_replica.runtime import DesignAgentRuntime
-from lovart_replica.schemas import TypographyMode
-from lovart_replica.skill_engine import SkillRegistry
+from aigc_agent.batch_runner import AsyncBatchRunner, discover_product_packs
+from aigc_agent.media_gateway import OpenLuxClient
+from aigc_agent.memory import LongTermMemoryStore
+from aigc_agent.runtime import DesignAgentRuntime
+from aigc_agent.schemas import TypographyMode
+from aigc_agent.skill_engine import SkillRegistry
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]

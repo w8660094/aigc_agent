@@ -9,10 +9,10 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
-from lovart_replica.media_gateway import OpenLuxClient
-from lovart_replica.memory import LongTermMemoryStore, SemanticMemoryItem
-from lovart_replica.orchestrator import DAGReActOrchestrator
-from lovart_replica.skill_engine import SkillRegistry
+from aigc_agent.media_gateway import OpenLuxClient
+from aigc_agent.memory import LongTermMemoryStore, SemanticMemoryItem
+from aigc_agent.orchestrator import DAGReActOrchestrator
+from aigc_agent.skill_engine import SkillRegistry
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]

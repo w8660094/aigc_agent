@@ -9,18 +9,18 @@ from unittest.mock import AsyncMock
 import pytest
 from PIL import Image, ImageDraw
 
-from lovart_replica.batch_runner import AsyncBatchRunner, BatchSKUItem
-from lovart_replica.coupang_pack import load_coupang_product_pack
-from lovart_replica.critics import (
+from aigc_agent.batch_runner import AsyncBatchRunner, BatchSKUItem
+from aigc_agent.coupang_pack import load_coupang_product_pack
+from aigc_agent.critics import (
     build_semantic_text_edit_prompt,
     verify_korean_text_fields,
     verify_track_b_ocr_regions,
 )
-from lovart_replica.memory import EpisodicCase, LongTermMemoryStore, SemanticMemoryItem, WorkingMemory
-from lovart_replica.schemas import KoreanAIFieldsOutput, TypographyMode, VideoScene, VideoScript15s
-from lovart_replica.skill_engine import SkillPolicyGuard, SkillRegistry, ToolPolicyViolation
-from lovart_replica.vector_layout import render_korean_vector_overlay
-from lovart_replica.video_critic import (
+from aigc_agent.memory import EpisodicCase, LongTermMemoryStore, SemanticMemoryItem, WorkingMemory
+from aigc_agent.schemas import KoreanAIFieldsOutput, TypographyMode, VideoScene, VideoScript15s
+from aigc_agent.skill_engine import SkillPolicyGuard, SkillRegistry, ToolPolicyViolation
+from aigc_agent.vector_layout import render_korean_vector_overlay
+from aigc_agent.video_critic import (
     compute_frame_drift_metrics,
     extract_5frame_contact_sheet,
     get_ffmpeg_binary,
