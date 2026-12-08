@@ -10,7 +10,6 @@ from .auto_judge import AutoJudgeEngine
 from .coupang_pack import load_coupang_product_pack
 from .critics import verify_korean_text_fields, verify_track_b_ocr_regions, vlm_critique_image, vlm_semantic_ocr
 from .harness_genome import HarnessArchive, HarnessGenome
-from .judge_rsi import JudgeArchive, JudgeGenome
 from .media_gateway import ComfyUIWorkflowExecutor, OpenLuxClient, SmallModelExecutor
 from .memory import EpisodicCase, LongTermMemoryStore, WorkingMemory
 from .model_router import CostAccumulator, ModelCatalogRouter, QualityTier
@@ -79,8 +78,6 @@ class DAGReActOrchestrator:
         tool_registrar: Optional[Callable[[UnifiedToolRegistry], None]] = None,
         harness_genome: Optional[HarnessGenome] = None,
         harness_archive: Optional[HarnessArchive] = None,
-        judge_genome: Optional[JudgeGenome] = None,
-        judge_archive: Optional[JudgeArchive] = None,
         judge_registrar: Optional[Callable[[AutoJudgeEngine], None]] = None,
     ) -> None:
         self.client = client
@@ -112,12 +109,7 @@ class DAGReActOrchestrator:
         self.skill_router = ProgressiveSkillRouter(skill_registry, client, llm_model=llm_model)
         self.planner = DynamicTaskPlanner(client, llm_model=llm_model)
         self.react_decider = ReActDecisionAgent(client, llm_model=llm_model)
-        self.auto_judge = AutoJudgeEngine(
-            client,
-            vlm_model=vlm_model,
-            judge_genome=judge_genome,
-            judge_archive=judge_archive,
-        )
+        self.auto_judge = AutoJudgeEngine(client, vlm_model=vlm_model)
         if judge_registrar is not None:
             judge_registrar(self.auto_judge)
 

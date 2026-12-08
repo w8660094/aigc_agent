@@ -91,7 +91,6 @@ class JudgeExecutionContext:
         user_prompt: str = "",
         client: Any = None,
         vlm_model: Optional[str] = None,
-        judge_genome: Any = None,
     ) -> None:
         self.reference_image_path = Path(reference_image_path).expanduser().resolve()
         self.generated_image_path = Path(generated_image_path).expanduser().resolve()
@@ -106,7 +105,6 @@ class JudgeExecutionContext:
         self.user_prompt = user_prompt
         self.client = client
         self.vlm_model = vlm_model
-        self.judge_genome = judge_genome
         self.shared: Dict[str, Any] = {}
 
 
@@ -186,39 +184,13 @@ class JudgeOperatorRegistry:
     def immutable_operator_ids(self) -> List[str]:
         return sorted(s.operator_id for s in self._specs.values() if s.immutable)
 
-    def _effective_spec(self, spec: JudgeOperatorSpec, judge_genome: Any) -> JudgeOperatorSpec:
-        """Apply mutable JudgeGenome overrides while strictly protecting `immutable=True` operators."""
-        if judge_genome is None:
-            return spec
-        overrides = getattr(judge_genome, "operator_overrides", None) or {}
-        ov = overrides.get(spec.operator_id)
-        if not isinstance(ov, dict):
-            return spec
-        eff = spec.model_copy(deep=True)
-        if spec.immutable:
-            # Immutable safety/compliance operators can NEVER be disabled or loosened by Judge RSI!
-            if "fail_score_cap" in ov:
-                eff.fail_score_cap = min(spec.fail_score_cap, float(ov["fail_score_cap"]))
-            return eff
-        if "enabled" in ov:
-            eff.enabled = bool(ov["enabled"])
-        if "weight" in ov:
-            eff.weight = max(0.0, min(10.0, float(ov["weight"])))
-        if "fail_score_cap" in ov:
-            eff.fail_score_cap = max(0.0, min(1.0, float(ov["fail_score_cap"])))
-        return eff
-
     async def run_pipeline(
         self,
         ctx: JudgeExecutionContext,
         pass_score_threshold: float = 0.78,
     ) -> JudgePipelineResult:
         """Execute applicable operators in cost-tiered order with hard-veto short-circuiting & weighted fusion."""
-        judge_genome = ctx.judge_genome
-        if judge_genome is not None and hasattr(judge_genome, "pass_score_threshold"):
-            pass_score_threshold = float(judge_genome.pass_score_threshold)
-
-        ordered_specs = self.list_operators(archetype=ctx.archetype, include_disabled=True)
+        ordered_specs = self.list_operators(archetype=ctx.archetype, include_disabled=False)
         outputs: List[JudgeOperatorOutput] = []
         all_issues: List[CriticIssue] = []
         vetoed_by: List[str] = []
@@ -230,10 +202,7 @@ class JudgeOperatorRegistry:
         score_cap = 1.0
         any_scorer_failed = False
 
-        for raw_spec in ordered_specs:
-            spec = self._effective_spec(raw_spec, judge_genome)
-            if not spec.enabled:
-                continue
+        for spec in ordered_specs:
             handler = self._handlers[spec.operator_id]
             res_or_coro = handler(ctx)
             out: JudgeOperatorOutput = (

@@ -10,7 +10,6 @@ from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from .harness_genome import HarnessArchive
-from .judge_rsi import JudgeArchive, JudgeCalibrationSample
 from .memory import LongTermMemoryStore
 from .orchestrator import ThreadOrchestrator
 from .session import ThreadSessionStore
@@ -31,10 +30,6 @@ class HumanReviewUpdateRequest(BaseModel):
     evolve_pattern_key: Optional[str] = Field(
         default=None,
         description="Optional recurring issue key to report to L4 Skill Self-Evolver (e.g. HUMAN_BANNED_TERM:최고급)",
-    )
-    judge_feedback_split: str = Field(
-        default="train",
-        description="Split ('train'|'holdout') when recording human-vs-AutoJudge disagreement samples.",
     )
 
 
@@ -368,15 +363,12 @@ def create_review_app(
     threads_root: Optional[Path] = None,
     thread_orchestrator: Optional[ThreadOrchestrator] = None,
     harness_archive_root: Optional[Path] = None,
-    judge_archive_root: Optional[Path] = None,
 ) -> FastAPI:
     registry = SkillRegistry(skills_root)
     memory_store = LongTermMemoryStore(db_path)
     evolver = SkillSelfEvolver(db_path, registry)
     harness_archive = HarnessArchive(harness_archive_root or (db_path.parent / "harness_archive"))
     harness_archive.ensure_baseline()
-    judge_archive = JudgeArchive(judge_archive_root or (db_path.parent / "judge_archive"))
-    judge_archive.ensure_baseline()
     session_store = (
         thread_orchestrator.store
         if thread_orchestrator is not None
@@ -446,51 +438,13 @@ def create_review_app(
             if val is not None:
                 text_obj[field] = val
 
-        prev_needs_review = bool(payload.get("needs_human_review", False))
         if req.mark_approved:
             payload["needs_human_review"] = False
-            payload["human_reviewed"] = True
-        else:
-            payload["needs_human_review"] = True
             payload["human_reviewed"] = True
         if req.review_note:
             payload["review_note"] = req.review_note
 
         target_file.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-
-        # Automatically capture Human vs Auto-Judge disagreements as Judge RSI Calibration Samples!
-        judge_sample_recorded: Optional[str] = None
-        auto_judge_passed = not prev_needs_review
-        if auto_judge_passed != bool(req.mark_approved):
-            source_kind = "review_console_fp" if (auto_judge_passed and not req.mark_approved) else "review_console_fn"
-            img_candidate = ""
-            arch_candidate = "hero_multi_item"
-            for _tid, out in (payload.get("task_outputs") or {}).items():
-                if isinstance(out, dict) and out.get("path"):
-                    img_candidate = str(out["path"])
-                    arch_candidate = str(out.get("judge_archetype") or arch_candidate)
-                    break
-            ref_candidate = ""
-            for ref in payload.get("reference_ledger") or []:
-                if isinstance(ref, dict) and ref.get("local_path"):
-                    ref_candidate = str(ref["local_path"])
-                    break
-            if img_candidate:
-                sample = judge_archive.record_calibration_sample(
-                    JudgeCalibrationSample(
-                        sample_id=f"rc_{run_id}_{source_kind}",
-                        split="holdout" if req.judge_feedback_split == "holdout" else "train",
-                        archetype=arch_candidate,
-                        reference_image_path=ref_candidate or img_candidate,
-                        generated_image_path=img_candidate,
-                        task_goal=str(payload.get("user_prompt") or ""),
-                        gt_pass=bool(req.mark_approved),
-                        gt_tier=4 if req.mark_approved else 2,
-                        human_note=req.review_note or f"Human review override ({source_kind}) on {run_id}",
-                        source=source_kind,  # type: ignore[arg-type]
-                    )
-                )
-                judge_sample_recorded = sample.sample_id
 
         signal_count = 0
         if req.evolve_pattern_key:
@@ -503,12 +457,7 @@ def create_review_app(
                 sku_key=sku_key,
             )
 
-        return {
-            "status": "saved",
-            "run_id": run_id,
-            "evolve_signal_count": signal_count,
-            "judge_calibration_sample_id": judge_sample_recorded,
-        }
+        return {"status": "saved", "run_id": run_id, "evolve_signal_count": signal_count}
 
     @app.post("/api/skus/{run_id}/vector-rerender")
     async def vector_rerender(run_id: str, req: VectorRerenderRequest) -> Dict[str, Any]:
@@ -651,45 +600,5 @@ def create_review_app(
             return {"status": "rolled_back", "active_genome": g.model_dump(), "active_bindings": harness_archive.get_bindings()}
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
-
-    # --- Judge RSI Archive & Human Calibration Governance APIs ---
-    @app.get("/api/judge/genomes")
-    async def list_judge_genomes(status: Optional[str] = None) -> Dict[str, Any]:
-        genomes = judge_archive.list_genomes(status=status)  # type: ignore[arg-type]
-        active = judge_archive.get_active_genome()
-        return {
-            "total": len(genomes),
-            "active_judge_genome_id": active.judge_genome_id,
-            "genomes": [g.model_dump() for g in genomes],
-        }
-
-    @app.post("/api/judge/genomes/{judge_genome_id}/approve")
-    async def approve_judge_genome(judge_genome_id: str) -> Dict[str, Any]:
-        try:
-            g = judge_archive.approve_genome(judge_genome_id)
-            return {"status": "approved", "judge_genome": g.model_dump()}
-        except (KeyError, ValueError) as exc:
-            raise HTTPException(status_code=400, detail=str(exc))
-
-    @app.post("/api/judge/genomes/{judge_genome_id}/reject")
-    async def reject_judge_genome(judge_genome_id: str, reason: str = "") -> Dict[str, Any]:
-        try:
-            g = judge_archive.reject_genome(judge_genome_id, reason=reason)
-            return {"status": "rejected", "judge_genome": g.model_dump()}
-        except KeyError as exc:
-            raise HTTPException(status_code=404, detail=str(exc))
-
-    @app.post("/api/judge/rollback")
-    async def rollback_judge_genome() -> Dict[str, Any]:
-        try:
-            g = judge_archive.rollback_genome()
-            return {"status": "rolled_back", "active_judge_genome": g.model_dump()}
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc))
-
-    @app.get("/api/judge/calibration-samples")
-    async def list_judge_calibration_samples(split: Optional[str] = None) -> Dict[str, Any]:
-        samples = judge_archive.list_calibration_samples(split=split)  # type: ignore[arg-type]
-        return {"total": len(samples), "samples": [s.model_dump() for s in samples]}
 
     return app

@@ -33,7 +33,7 @@ cp .env.example .env  # 填入 OPENLUX_API_KEY
 python3 -m venv .venv
 .venv/bin/pip install --no-build-isolation --no-deps -e .
 
-# 1. 运行全部 42 项单元测试（零 API 消耗）
+# 1. 运行全部 40 项单元测试（零 API 消耗）
 .venv/bin/pytest -v
 
 # 2. 单条复杂 Prompt 动态拆解为多步并行 DAG + 自动验证与自主 ReAct 修复（纯图文，不生成视频）
@@ -45,10 +45,9 @@ python3 -m venv .venv
 # 4. 新基模上线一键低成本快速适配（能力指纹 -> Pareto 路由重算 -> 减法卸载过时拐杖 + Pairwise AB/BA 盲测仲裁）
 .venv/bin/python scripts/adapt_new_model.py --candidate-model gpt-image-2.6-sunburst --max-budget-usd 1.50
 
-# 5. 多模型 × 多图型大规模 RSI 基准测试、混合 AutoJudgeEngine 校准与 Judge RSI 自进化
+# 5. 多模型 × 多图型大规模 RSI 基准测试 & 混合 AutoJudgeEngine 校准验证
 .venv/bin/python scripts/calibrate_auto_judge.py
 .venv/bin/python scripts/run_multimodel_rsi_benchmark.py
-.venv/bin/python scripts/run_judge_rsi.py --seed-gold
 
 # 5. 离线 GEPA 轨迹去噪 + Meta-Harness RSI 提案与正向 Workflow Skill 蒸馏
 .venv/bin/python scripts/run_rsi_cycle.py --propose-additive --min-failures 2 --min-positive 2

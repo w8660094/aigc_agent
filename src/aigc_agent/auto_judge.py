@@ -24,7 +24,6 @@ from .judge_operators import (
     JudgeOperatorRegistry,
     JudgeOperatorSpec,
 )
-from .judge_rsi import JudgeArchive, JudgeGenome
 from .media_gateway import OpenLuxClient, encode_image_data_uri
 from .schemas import CriticIssue, CriticVerdict, EvidenceFactSheet
 
@@ -153,7 +152,6 @@ class AutoJudgeResult(BaseModel):
     filtered_hallucinated_issues: List[str] = Field(default_factory=list)
     suggested_fix: str = ""
     judge_model: str = ""
-    judge_genome_id: Optional[str] = None
     vetoed_by: List[str] = Field(default_factory=list)
     short_circuited_by: Optional[str] = None
     operator_outputs: List[JudgeOperatorOutput] = Field(default_factory=list)
@@ -350,12 +348,12 @@ def _spearman_corr(xs: List[float], ys: List[float]) -> float:
 
 
 class AutoJudgeEngine:
-    """Production Pluggable Hybrid Auto-Judge built on JudgeOperatorRegistry + JudgeGenome.
+    """Production Pluggable Hybrid Auto-Judge built on JudgeOperatorRegistry.
 
     Built-in cost-tiered operators (L0 -> L1 -> L2):
     1. `op_integrity_and_ar` (L0 hard_veto, immutable, short-circuits on corrupt image)
     2. `op_ocr_compliance_firewall` (L2 hard_veto, immutable, authoritative OCR + compliance regex)
-    3. `op_vlm_rubric_and_cove` (L2 weighted_scorer, mutable via JudgeGenome rules/weights/CoVe)
+    3. `op_vlm_rubric_and_cove` (L2 weighted_scorer, archetype-weighted 5-dim rubric + CoVe callout check)
 
     Supports runtime hot-plugging of arbitrary custom operators (`register_operator`, `register_hard_veto`)
     such as NSFW veto, CLIP/DINOv2 product similarity, FaceID lock, or custom business rules, plus
@@ -367,14 +365,10 @@ class AutoJudgeEngine:
         client: OpenLuxClient,
         vlm_model: Optional[str] = None,
         registry: Optional[JudgeOperatorRegistry] = None,
-        judge_genome: Optional[JudgeGenome] = None,
-        judge_archive: Optional[JudgeArchive] = None,
     ) -> None:
         self.client = client
         self.vlm_model = vlm_model
         self.registry = registry or JudgeOperatorRegistry()
-        self._pinned_judge_genome = judge_genome
-        self.judge_archive = judge_archive
         self._ocr_cache: Dict[str, List[Dict[str, str]]] = {}
         if not self.registry.list_operators(include_disabled=True):
             self._register_builtin_operators()
@@ -439,7 +433,7 @@ class AutoJudgeEngine:
         self.registry.register_operator(
             JudgeOperatorSpec(
                 operator_id="op_vlm_rubric_and_cove",
-                description="Archetype-specialized 5-dim Rubric VLM scorer + Callout CoVe spatial verifier + JudgeGenome checklist rules.",
+                description="Archetype-specialized 5-dim Rubric VLM scorer + Callout CoVe spatial verifier.",
                 role="weighted_scorer",
                 cost_tier="L2_vlm",
                 weight=1.0,
@@ -576,7 +570,6 @@ class AutoJudgeEngine:
 
     async def _op_vlm_rubric_and_cove(self, ctx: JudgeExecutionContext) -> JudgeOperatorOutput:
         det: DeterministicImageChecks = ctx.shared.setdefault("deterministic", DeterministicImageChecks())
-        jgen: Optional[JudgeGenome] = ctx.judge_genome
         ref_uri = encode_image_data_uri(ctx.reference_image_path, max_dim=1024, as_jpeg=True, jpeg_quality=88)
         gen_uri = encode_image_data_uri(ctx.generated_image_path, max_dim=1024, as_jpeg=True, jpeg_quality=88)
         expected_count = ctx.fact_sheet.visual_inventory.item_count if ctx.fact_sheet.visual_inventory else None
@@ -586,17 +579,6 @@ class AutoJudgeEngine:
             or "- Faithful subject & clean commercial composition"
         )
 
-        # Inject mutable JudgeGenome archetype-scoped checklist rules (from Judge RSI!)
-        extra_judge_rules_md = ""
-        if jgen is not None:
-            active_rules = jgen.active_rules_for(ctx.archetype)
-            if active_rules:
-                extra_judge_rules_md = (
-                    "\nEVOLVED JUDGE CALIBRATION RULES (strictly apply for this archetype):\n"
-                    + "\n".join(f"- [{r.rule_id}] {r.content.strip()}" for r in active_rules)
-                    + "\n"
-                )
-
         ocr_note = (
             f"DETERMINISTIC OCR STATUS: already verified ocr_ok={det.ocr_ok}, compliance_violations={len(det.compliance_issues)}. "
             "If ocr_ok=True and compliance_violations=0, DO NOT emit false TEXT_MISMATCH blockers; focus strictly on VISUAL geometry, anchor-dot contrast/placement, layout, and contamination!"
@@ -604,8 +586,7 @@ class AutoJudgeEngine:
             else "No deterministic OCR pre-check ran; inspect visible text carefully if text was requested or forbidden."
         )
 
-        enable_cove = True if jgen is None else bool(jgen.enable_cove_callout_check)
-        use_cove = (ctx.archetype == "callout_tag") and enable_cove
+        use_cove = ctx.archetype == "callout_tag"
         callout_schema_ext = (
             ', "callout_checks": [{"label": str, "dot_at_text_end_instead_of_product": bool, '
             '"dot_touches_product_surface": bool, "dot_high_contrast": bool, "distinct_target": bool}]'
@@ -630,7 +611,6 @@ class AutoJudgeEngine:
             "  1 = Severe defect (missing item, wrong product, major distortion) (FAIL)\n"
             "  0 = Unusable\n\n"
             f"{checklist}\n"
-            f"{extra_judge_rules_md}"
             f"{callout_verify_rule}\n"
             f"{ocr_note}\n\n"
             "Return STRICT JSON:\n"
@@ -748,11 +728,10 @@ class AutoJudgeEngine:
         ctx.shared["rubric"] = rubric
         ctx.shared["filtered_hallucinations"] = filtered_hallucinations
 
-        custom_weights = jgen.archetype_weights if jgen is not None else None
         score = (
             legacy_score
             if legacy_score is not None
-            else compute_weighted_rubric_score(rubric, ctx.archetype, custom_weights=custom_weights)
+            else compute_weighted_rubric_score(rubric, ctx.archetype)
         )
         has_vlm_blocker = any(i.severity == "blocker" for i in vlm_issues)
         rubric_hard_fail = (
@@ -788,15 +767,6 @@ class AutoJudgeEngine:
             metadata={"rubric": rubric.model_dump(), "use_cove": use_cove},
         )
 
-    def _resolve_active_genome(self, explicit_genome: Optional[JudgeGenome]) -> Optional[JudgeGenome]:
-        if explicit_genome is not None:
-            return explicit_genome
-        if self._pinned_judge_genome is not None:
-            return self._pinned_judge_genome
-        if self.judge_archive is not None:
-            return self.judge_archive.get_active_genome()
-        return None
-
     async def evaluate_image(
         self,
         reference_image_path: str | Path,
@@ -810,9 +780,7 @@ class AutoJudgeEngine:
         task_goal: str = "",
         acceptance_criteria: Optional[List[str]] = None,
         user_prompt: str = "",
-        judge_genome: Optional[JudgeGenome] = None,
     ) -> AutoJudgeResult:
-        active_jgen = self._resolve_active_genome(judge_genome)
         ctx = JudgeExecutionContext(
             reference_image_path=Path(reference_image_path),
             generated_image_path=Path(generated_image_path),
@@ -827,7 +795,6 @@ class AutoJudgeEngine:
             user_prompt=user_prompt,
             client=self.client,
             vlm_model=self.vlm_model,
-            judge_genome=active_jgen,
         )
         pipe = await self.registry.run_pipeline(ctx)
         det: DeterministicImageChecks = ctx.shared.get("deterministic") or DeterministicImageChecks()
@@ -848,7 +815,6 @@ class AutoJudgeEngine:
             filtered_hallucinated_issues=list(ctx.shared.get("filtered_hallucinations") or []),
             suggested_fix=pipe.suggested_fix,
             judge_model=str(ctx.shared.get("judge_model") or ""),
-            judge_genome_id=active_jgen.judge_genome_id if active_jgen else None,
             vetoed_by=pipe.vetoed_by,
             short_circuited_by=pipe.short_circuited_by,
             operator_outputs=pipe.operator_outputs,

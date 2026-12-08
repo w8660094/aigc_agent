@@ -10,7 +10,6 @@ __pycache__/
 .DS_Store
 data/outputs/
 data/harness_archive/
-data/judge_archive/
 data/*.db
 *.sqlite
 *.sqlite3
