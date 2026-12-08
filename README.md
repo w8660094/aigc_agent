@@ -1,83 +1,171 @@
-# aigc_agent — Headless Multimodal Design Agent Engine
+# `aigc_agent`
 
-去画布、纯无头、质量优先的自研多模态设计 Agent 引擎（原生 Python 异步状态机 + 动态复杂 Prompt 拆解 DAG + 受控 ReAct 自主策略切换 + 4 层长短期记忆与 L4 Skill 自进化 + 双轨韩语排版 + 轻量 Web 审校台），首发面向韩国 Coupang `korea-ecommerce-product-pack-v1` 数据包生产 **AI 商品文字字段 + AI 商品图**（可选扩展视频）。
+面向跨境电商（Coupang）场景的无头多模态内容生产与自动化质检 Agent 引擎。支持以声明式业务 SOP 统一驱动 **文本（`title` / `usp` / `product_summary` / `review_summary`）、图像、视频** 的并行 DAG 编排、受控 ReAct 自愈、成本分层自动评估（Auto-Judge）以及低成本底模升级适配。
 
-## 核心能力（已实现并实测对标 Lovart 2.0）
-- **渐进式 LLM Skill 路由 + 多 Skill 最小权限组合（`ProgressiveSkillRouter` + `compose_skills`）**：
-  - 4 大主品类 Skill（`kind: category`，合规锚点确定性锁定）：`kr-coupang-hair-accessories`、`kr-coupang-beauty`（MFDS 禁词）、`kr-coupang-fashion`、`kr-coupang-home-living`。
-  - 2 大可叠加 Overlay Skill（`kind: campaign | style`）：`kr-promo-campaign-poster`、`kr-minimal-editorial-lookbook`。
-  - 最小权限组合：`allowed_tools` 取 `restrict` 交集，合规黑名单与必读预检取并集，并发与重试上限取最小值。
-- **P0 核心引擎能力**：
-  - 动态插件化工具注册中心（`UnifiedToolRegistry.register_tool` / `register_comfy_workflow` / `register_small_model_tool`）。
-  - 多模型能力目录动态路由与单步成本计量（`ModelCatalogRouter` + `CostAccumulator`）。
-  - 无源图两阶段纯 T2I `shared_anchor` DAG（Stage-1 `/v1/images/generations` → Stage-2 并行 I2I）与多参考图分角色绑定（`product`/`style`/`logo`/`model`）。
-- **P1 多轮交互与实时可观测性**：
-  - 持久化多轮会话状态机（`ThreadOrchestrator` + `ThreadSessionStore` + 跨轮 `one_id` 资产索引）。
-  - 结构化 `ask_human` 挂起与人工答复恢复（Suspend & Resume）+ 无头 `touch_edit` 局部微调。
-  - 实时 SSE 事件总线（`SessionEventBus`）与 FastAPI `/api/threads*` + `/api/threads/{thread_id}/events` 接口。
-- **RSI 递归自我提升 Harness & 基模升级低成本快速适配**：
-  - **可进化基因库 + DGM 经验 Pareto 档案（`harness_genome.py`）**：严格分层“不可变工程不变量”与“可拆卸外骨骼（`CrutchModule(prunable=True)` + `ControlKnobs`）”，按 `(model_key ↔ genome_id)` 成对绑定，模型回退时自动恢复对应最优支架。
-  - **三层成本门控黄金探针评测集（`eval_suite.py`）**：L0 确定性零成本门禁（\$0）+ L2 6 项高区分度视觉能力探针（全图文零视频、硬预算熔断），自动产出 `ModelCapabilityFingerprint`。
-  - **数据驱动 Pareto 路由矩阵 + 基模升级减法裁剪（`model_upgrade_adapter.py`）**：新基模上线后通过 `scripts/adapt_new_model.py` 自动完成“能力画像 → 零代码路由切换 → Leave-One-Crutch-Out 减法卸载过时拐杖”，单次完整适配 `< $1.50` / `< 5 分钟`。
-  - **GEPA 噪声过滤 + Meta-Harness RSI 提案器（`rsi_proposer.py`）**：`scripts/run_rsi_cycle.py` 自动剔除 503/超时等基建噪声、聚类高频失败与正向高分轨迹（蒸馏可复用 Workflow Skill），候选基因经 L0 门禁后进入 Web 审校台人工审批/一键回滚（`/api/harness/*`）。
+---
 
-## 核心文档
-- [ARCHITECTURE.md](docs/ARCHITECTURE.md) — **当前最新系统全景架构图**（含 4 张 GitHub 原生 Mermaid 架构/流水线/时序图与全模块代码索引）
-- [AIGC_Design_Agent_Architecture_Report.md](docs/AIGC_Design_Agent_Architecture_Report.md) — Lovart 2.0 逆向调研与多模态设计 Agent 架构深度研究报告
-- [AIGC_Agent_Framework_Blueprint.md](docs/AIGC_Agent_Framework_Blueprint.md) — `aigc_agent` 无头自研框架设计蓝图 v3.0
-- [Harness_RSI_and_Model_Upgrade_Architecture.md](docs/Harness_RSI_and_Model_Upgrade_Architecture.md) — 递归自我提升 Harness（RSI）与基模升级低成本快速适配架构设计
+## 系统架构概览
 
-## 快速开始
+```mermaid
+flowchart LR
+    Pack["Coupang 商品包<br/>product.json + reviews"] --> Orch
+    SOP["人工业务 SOP 文档"] --> Comp["SOPCompiler"] --> Skill["SKILL.md<br/>(生成规范 + 评估契约)"] --> Orch
+
+    subgraph Core["编排与执行内核"]
+        Orch["DAGReActOrchestrator<br/>+ AsyncBatchRunner (预算熔断/续跑)"]
+        Tools["UnifiedToolRegistry<br/>preprocess_reviews / generate_text_artifact<br/>generate_image / generate_video / vector_overlay"]
+        Genome["HarnessGenome<br/>+ ModelCatalogRouter"]
+        Genome --> Orch <--> Tools
+    end
+
+    subgraph Judges["三模态分层可插拔 Auto-Judge (L0 -> L1 -> L2 -> L3)"]
+        TJ["TextAutoJudgeEngine"]
+        IJ["AutoJudgeEngine (Image)"]
+        VJ["VideoAutoJudgeEngine"]
+    end
+
+    Orch <--> TJ
+    Orch <--> IJ
+    Orch <--> VJ
+```
+
+完整分层架构图、三模态 Judge 流水线、多模态 SOP 闭环与代码模块索引请参阅 **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)**。
+
+---
+
+## 核心特性
+
+### 1. 声明式业务 SOP 统一契约（Single Source of Truth）
+- **生成与质检同源**：通过单份 `SKILL.md` 同时定义生成指令（Markdown Body）、工具权限沙箱（`extended.tool_policy`）及结构化多模态评估规范（`extended.evaluation_policy`，覆盖 `text_tasks`、`visual_archetypes`、`video_archetypes`）。
+- **离线 SOP 编译器**：`SOPCompiler`（`scripts/import_sop.py`）将人工编写的业务 SOP 文档自动编译为可落盘的 `SKILL.md` 并执行双向 Schema 校验，同时显式标注无法纯声明式表达、需工程侧接入自定义算子的规则（`unmappable_rules`）。
+- **渐进式路由与最小权限组合**：`ProgressiveSkillRouter` 按品类锁定合规锚点并按需叠加活动/风格 Skill；`compose_skills()` 自动对多 Skill 执行权限交集与最严合规并集。
+
+### 2. 多模态动态 DAG 编排与受控 ReAct 自愈
+- **统一工具注册中心（`UnifiedToolRegistry`）**：内置 Coupang 评论清洗/去重/PII 脱敏/主题聚类工具 `preprocess_reviews`、通用 SOP 文本生成 `generate_text_artifact`、参考图清点 `curate_references`、文生图/图生图 `generate_image`、局部精修 `touch_edit`、避让前景矢量韩文排版 `render_vector_overlay`、语义 OCR 局部改字 `semantic_ocr_text_edit` 及 I2V 静音视频生成 `generate_video`（自动 `ffmpeg -an` 剥离音轨），支持扩展 ComfyUI 与小模型微服务。
+- **拓扑并行与有界自愈**：`DAGReActOrchestrator` 按依赖分层并行执行任务；质检未通过时由 `ReActDecisionAgent` 在重试上限内自主选择 `refine_prompt`、`surgical_edit`、`switch_strategy_to_vector`、`switch_model` 或转入人工复核队列（DLQ）。
+- **多模型动态路由与记账**：`ModelCatalogRouter` 结合能力指纹与 Pareto 路由覆盖，覆盖文本、图像与 I2V 视频模型（Seedance 2.5 / Wan 2.6 I2V），由 `CostAccumulator` 实时计量单步成本。
+
+### 3. 三模态可插拔分层 Auto-Judge（Immutable Judge）
+文本、图像、视频三大评估引擎采用统一的角色分类（`hard_veto` / `weighted_scorer` / `advisory` / `tiebreaker`）与成本分层短路机制（低层一票否决命中即刻短路，不消耗后续大模型调用）：
+
+| 模态引擎 | L0 确定性硬否决（\$0） | L1 轻量算子包（`l1_judge_operators.py`） | L2 大模型语义裁判 | L3 消偏盲评 |
+| :--- | :--- | :--- | :--- | :--- |
+| **文本** (`TextAutoJudgeEngine`) | 字数/条数、语种纯度、违禁词/正则、PII、源事实数字核验、USP Jaccard 去重 | O(N) Aho-Corasick 合规词库、字符 n-gram 语义去重、`review_summary` 高频负面覆盖守卫 | 5 维加权 Rubric + SOP 语义硬红线 | AB/BA 交换位置消偏 `pairwise_compare_texts` |
+| **图像** (`AutoJudgeEngine`) | 文件完整性、分辨率、像素方差、严格画幅比例 | 过曝纯白/欠曝纯黑 CV 守卫、SmallModel NSFW 与水印拦截 | OCR 逐字合规防火墙 + 5 维 Rubric + Callout CoVe 空间核验 | AB/BA 交换位置消偏 `pairwise_compare_images` |
+| **视频** (`VideoAutoJudgeEngine`) | FFmpeg 探针、时长上下限、画幅比例、静音音轨强制核验 | 5 帧 Contact Sheet 抽帧、静止卡顿帧检测、帧间漂移（结构余弦 / DINOv2） | 参考图 vs 1×5 时序拼图 5 维 Rubric + SOP 红线 | — |
+
+> **设计原则**：Auto-Judge 仅由人工工程设计与离线黄金集校准（`calibrate_auto_judge.py` / `calibrate_text_auto_judge.py`），不参与 RSI 自我修改，避免 Reward Hacking。
+
+### 4. Harness 演进与底模低成本升级适配
+- **不可变内核 + 可剪枝外骨骼（`HarnessGenome`）**：区分不可变安全不变量与可卸载 `CrutchModule`（按图型 `applies_to_archetypes` 隔离防跨图污染），按 `(model_key ↔ genome_id)` 成对归档，支持热加载与一键回滚。
+- **新模型一键适配（`adapt_new_model.py`）**：基于 L0 零成本门禁与 6 项视觉黄金探针自动生成 `ModelCapabilityFingerprint`，零代码重算 Pareto 路由矩阵，并通过 Leave-One-Crutch-Out 消融 + AB/BA 盲评自动卸载新模型不再需要的过时提示词补丁。
+- **离线轨迹聚类与技能沉淀**：`rsi_proposer.py` 过滤基础设施噪声并提出作用域隔离的 Harness 改进候选，同时支持将高频复现规律沉淀至 `SKILL.md`。
+
+### 5. 高并发批处理与预算熔断
+- `AsyncBatchRunner`（`scripts/run_batch.py`）基于 `DAGReActOrchestrator` 运行多 SKU Coupang 批次，内置并发信号量、已通过 SKU 断点续跑（`skipped_passed`）以及硬美元预算熔断器（`--max-budget-usd`，触发后剩余任务标记 `skipped_budget_cap`）。
+
+---
+
+## 目录结构
+
+```text
+aigc_agent/
+├── docs/                        # 系统架构图与技术设计文档
+│   └── ARCHITECTURE.md          # 系统全景架构图（Mermaid）与代码模块索引
+├── skills/                      # 声明式品类 / 活动 / 风格 SKILL.md 与核心参考文档
+├── src/aigc_agent/
+│   ├── coupang_pack.py          # Coupang 商品包与评论解析（EvidenceFactSheet）
+│   ├── sop_spec.py              # 多模态 SOP 评估契约（Text / Image / Video）
+│   ├── sop_compiler.py          # 人工 SOP 文档 -> SKILL.md 离线编译器
+│   ├── skill_engine.py          # 渐进式 Skill 路由、组合与权限沙箱
+│   ├── orchestrator.py          # DAGReActOrchestrator 与多轮会话编排
+│   ├── planner.py               # 动态任务规划、拓扑分层与 ReAct 决策器
+│   ├── tool_registry.py         # 多模态内置工具与插件注册中心
+│   ├── model_router.py          # 文本 / 图像 / 视频多模型路由与成本记账
+│   ├── media_gateway.py         # OpenLux 多模态网关与 ComfyUI / SmallModel 执行器
+│   ├── text_auto_judge.py       # 文本 Auto-Judge 与 AB/BA Pairwise 裁判
+│   ├── auto_judge.py            # 图像 Auto-Judge（OCR 防火墙 / Rubric / CoVe / Pairwise）
+│   ├── video_auto_judge.py      # 视频 Auto-Judge（FFmpeg 静音探针 / 5 帧漂移 / VLM Rubric）
+│   ├── judge_operators.py       # 视觉可插拔算子注册与分层短路引擎
+│   ├── l1_judge_operators.py    # 文本与视觉 L1 轻量算子包
+│   ├── batch_runner.py          # 多 SKU 异步批处理、断点续跑与预算熔断
+│   ├── harness_genome.py        # Harness 基因库、DGM Pareto 档案与模型绑定
+│   ├── eval_suite.py            # 视觉黄金探针与能力指纹评测
+│   ├── text_eval_suite.py       # Coupang 文本黄金校准评测集
+│   ├── model_upgrade_adapter.py # 新底模适配与 Leave-One-Crutch-Out 剪枝
+│   ├── rsi_proposer.py          # GEPA 轨迹去噪与 Harness 演进提案器
+│   └── memory.py                # SQLite 四层记忆存储
+├── scripts/                     # 命令行入口（批处理、SOP 编译、校准、模型适配等）
+└── tests/                       # 50 项离线单元测试与端到端回归测试
+```
+
+---
+
+## 环境安装
+
+要求 Python `>= 3.9`：
 
 ```bash
-cp .env.example .env  # 填入 OPENLUX_API_KEY
+cp .env.example .env  # 配置 OPENLUX_API_KEY 及默认模型
 python3 -m venv .venv
-.venv/bin/pip install --no-build-isolation --no-deps -e .
+.venv/bin/pip install --no-build-isolation --no-deps -e ".[dev]"
+```
 
-# 1. 运行全部 40 项单元测试（零 API 消耗）
+---
+
+## 常用命令
+
+### 1. 运行全量单元测试（零外部 API 消耗）
+```bash
 .venv/bin/pytest -v
+```
 
-# 2. 单条复杂 Prompt 动态拆解为多步并行 DAG + 自动验证与自主 ReAct 修复（纯图文，不生成视频）
+### 2. 编译业务 SOP 为声明式 `SKILL.md`
+```bash
+.venv/bin/python scripts/import_sop.py \
+  --sop-file path/to/business_sop.md \
+  --skill-name sop-my-category \
+  --skills-root skills
+```
+
+### 3. 单商品多模态执行与多 SKU 批量生产
+```bash
+# 单条复杂需求动态 DAG 执行
 .venv/bin/python scripts/run_complex_prompt.py
 
-# 3. 多 SKU 跨类目批量运行（支持并发信号量、已通过断点跳过与 DLQ 路由）
-.venv/bin/python scripts/run_batch.py --packs-root /path/to/coupang_by_category --mode track_a_vector --with-images --concurrency 4
-
-# 4. 新基模上线一键低成本快速适配（能力指纹 -> Pareto 路由重算 -> 减法卸载过时拐杖 + Pairwise AB/BA 盲测仲裁）
-.venv/bin/python scripts/adapt_new_model.py --candidate-model gpt-image-2.6-sunburst --max-budget-usd 1.50
-
-# 5. 多模型 × 多图型大规模 RSI 基准测试 & 混合 AutoJudgeEngine 校准验证
-.venv/bin/python scripts/calibrate_auto_judge.py
-.venv/bin/python scripts/run_multimodel_rsi_benchmark.py
-
-# 5. 离线 GEPA 轨迹去噪 + Meta-Harness RSI 提案与正向 Workflow Skill 蒸馏
-.venv/bin/python scripts/run_rsi_cycle.py --propose-additive --min-failures 2 --min-positive 2
-
-# 6. L4 离线 Skill 自进化 CLI（扫描累计 >=3 个 SKU 复现模式 -> 生成 SKILL.md Diff -> 审批发布）
-.venv/bin/python scripts/run_skill_evolve.py scan --min-samples 3
-.venv/bin/python scripts/run_skill_evolve.py list
-
-# 7. 启动无画布轻量 Web 审校、Harness 基因治理与 L4 Skill 审批台（http://127.0.0.1:8787）
-.venv/bin/python scripts/run_review_console.py --port 8787
+# 多 SKU Coupang 批处理（启用 L1 算子 + 断点续跑 + 硬预算熔断）
+.venv/bin/python scripts/run_batch.py \
+  --packs-root /path/to/coupang_packs \
+  --output-root data/batch_outputs \
+  --concurrency 4 \
+  --max-budget-usd 5.0
 ```
 
-## Business SOP Adaptation (Text + Image Unified Contract)
-
-Every business vertical can define **both generation standards and evaluation standards** in a single `SKILL.md` (`extended.evaluation_policy` + Markdown body), governing both **text deliverables** (`title`, `usp`, `product_summary`, `review_summary`, etc.) and **visual archetypes** (`hero_multi_item`, `callout_tag`, `infographic`, `tryon`, etc.):
-
-- **SOP Spec (`src/aigc_agent/sop_spec.py`)**: `SOPEvaluationPolicy` (`TextTaskEvalSpec` + `VisualEvalSpec`) with least-privilege / strictest-union merging across multi-skill compositions (`compose_skills`).
-- **Text Auto-Judge (`src/aigc_agent/text_auto_judge.py`)**: Pluggable cost-tiered `TextJudgeOperatorRegistry` + `TextAutoJudgeEngine` (`L0` $0 deterministic hard-veto short-circuit for length/items/language/banned terms/PII/grounded numbers/USP Jaccard dedup -> custom `L1` operators -> `L2` 5-dim semantic Rubric + SOP semantic hard vetoes).
-- **Image Auto-Judge (`src/aigc_agent/auto_judge.py` & `judge_operators.py`)**: Pluggable cost-tiered `JudgeOperatorRegistry` honoring `VisualEvalSpec` (`required_aspect_ratio`, `visual_hard_vetoes`, `rubric_criteria`, `rubric_weights`, `pass_score_threshold`).
-- **Offline SOP Compiler (`scripts/import_sop.py`)**: Compiles human-authored SOP Markdown/text docs into drop-in `SKILL.md` bundles with round-trip schema validation and explicit reporting of `unmappable_rules` requiring custom Judge operators:
-
+### 4. Auto-Judge 离线黄金集校准
 ```bash
-.venv/bin/python scripts/import_sop.py --sop-file path/to/business_sop.md --skill-name sop-my-category
+# 图像 Auto-Judge 校准（15 张人工核验样本）
+.venv/bin/python scripts/calibrate_auto_judge.py
+
+# 文本 Auto-Judge + L1 算子校准（12 组 Coupang 文本样本）
+.venv/bin/python scripts/calibrate_text_auto_judge.py --with-l1
 ```
 
-## L1 Judge Operators, Coupang Review Tool, Video Pipeline & Batch Budget Guard
+### 5. 底模升级适配与 Harness 离线演进
+```bash
+# 新底模能力画像、Pareto 路由更新与过时拐杖剪枝
+.venv/bin/python scripts/adapt_new_model.py \
+  --candidate-model gpt-image-2.6-sunburst \
+  --max-budget-usd 1.50
 
-- **Coupang Review Tool (`preprocess_reviews`)**: Built-in `UnifiedToolRegistry` deterministic tool that cleans, deduplicates, PII-redacts, clusters themes, and balances positive/negative Coupang reviews from `EvidenceFactSheet.raw_reviews`.
-- **L1 Lightweight Judge Operators (`src/aigc_agent/l1_judge_operators.py`)**: O(N) Aho-Corasick Coupang compliance lexicon veto, semantic char-ngram/embedding USP dedup, `review_summary` recurring negative-theme coverage veto, and visual L1 exposure & NSFW/watermark guards.
-- **Text Calibration & Pairwise Judge (`scripts/calibrate_text_auto_judge.py`)**: Calibrates `TextAutoJudgeEngine` (+ L1 operators) against Coupang gold cases (`title`, `usp`, `product_summary`, `review_summary`), plus AB/BA debiased `pairwise_compare_texts()`.
-- **Full Video Pipeline (`src/aigc_agent/video_auto_judge.py`, `generate_video`)**: I2V routing (Seedance 2.5 / Wan 2.6 I2V) with automatic `ffmpeg` audio stripping (`-an`), L0 probe/silent hard-veto, L1 5-frame motion/DINOv2 drift guard, and L2 5-dim VLM Temporal Rubric driven by `SOPEvaluationPolicy.video_archetypes`.
-- **Orchestrator Batch Runner (`scripts/run_batch.py`)**: Runs multi-SKU Coupang batches on `DAGReActOrchestrator` with checkpoint resume and hard `--max-budget-usd` circuit breaker.
+# 离线 GEPA 轨迹聚类与 Harness 演进提案
+.venv/bin/python scripts/run_rsi_cycle.py --propose-additive --min-failures 2 --min-positive 2
+```
+
+---
+
+## 相关文档
+
+- [系统全景架构图（docs/ARCHITECTURE.md）](docs/ARCHITECTURE.md)
+- [Harness 演进与底模升级适配设计（docs/Harness_RSI_and_Model_Upgrade_Architecture.md）](docs/Harness_RSI_and_Model_Upgrade_Architecture.md)
+- [无头多模态框架设计蓝图（docs/AIGC_Agent_Framework_Blueprint.md）](docs/AIGC_Agent_Framework_Blueprint.md)
+- [多模态设计 Agent 架构调研报告（docs/AIGC_Design_Agent_Architecture_Report.md）](docs/AIGC_Design_Agent_Architecture_Report.md)
