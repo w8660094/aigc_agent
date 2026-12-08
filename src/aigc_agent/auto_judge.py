@@ -26,6 +26,7 @@ from .judge_operators import (
 )
 from .media_gateway import OpenLuxClient, encode_image_data_uri
 from .schemas import CriticIssue, CriticVerdict, EvidenceFactSheet
+from .sop_spec import VisualEvalSpec
 
 
 ArchetypeName = str
@@ -574,8 +575,20 @@ class AutoJudgeEngine:
         gen_uri = encode_image_data_uri(ctx.generated_image_path, max_dim=1024, as_jpeg=True, jpeg_quality=88)
         expected_count = ctx.fact_sheet.visual_inventory.item_count if ctx.fact_sheet.visual_inventory else None
         checklist = ARCHETYPE_CHECKLISTS.get(ctx.archetype, ARCHETYPE_CHECKLISTS["hero_multi_item"])
+        criteria_list = list(ctx.acceptance_criteria)
+        sop_veto_block = ""
+        if ctx.sop_visual_spec is not None:
+            for c in ctx.sop_visual_spec.rubric_criteria:
+                if c and c not in criteria_list:
+                    criteria_list.append(c)
+            if ctx.sop_visual_spec.visual_hard_vetoes:
+                sop_veto_block = (
+                    "\nBUSINESS SOP VISUAL HARD VETOES (if ANY is violated, emit a blocker issue and score `archetype_execution` or `cleanliness_and_zero_contamination` <= 2):\n"
+                    + "\n".join(f"- {v}" for v in ctx.sop_visual_spec.visual_hard_vetoes)
+                    + "\n"
+                )
         criteria_block = (
-            "\n".join(f"- {c}" for c in ctx.acceptance_criteria)
+            "\n".join(f"- {c}" for c in criteria_list)
             or "- Faithful subject & clean commercial composition"
         )
 
@@ -611,6 +624,7 @@ class AutoJudgeEngine:
             "  1 = Severe defect (missing item, wrong product, major distortion) (FAIL)\n"
             "  0 = Unusable\n\n"
             f"{checklist}\n"
+            f"{sop_veto_block}"
             f"{callout_verify_rule}\n"
             f"{ocr_note}\n\n"
             "Return STRICT JSON:\n"
@@ -728,10 +742,18 @@ class AutoJudgeEngine:
         ctx.shared["rubric"] = rubric
         ctx.shared["filtered_hallucinations"] = filtered_hallucinations
 
+        sop_custom_weights: Optional[Dict[str, Dict[str, float]]] = None
+        if (
+            ctx.sop_visual_spec is not None
+            and ctx.sop_visual_spec.rubric_weights
+            and abs(sum(ctx.sop_visual_spec.rubric_weights.values()) - 1.0) <= 0.05
+        ):
+            sop_custom_weights = {ctx.archetype: ctx.sop_visual_spec.rubric_weights}
+
         score = (
             legacy_score
             if legacy_score is not None
-            else compute_weighted_rubric_score(rubric, ctx.archetype)
+            else compute_weighted_rubric_score(rubric, ctx.archetype, custom_weights=sop_custom_weights)
         )
         has_vlm_blocker = any(i.severity == "blocker" for i in vlm_issues)
         rubric_hard_fail = (
@@ -773,20 +795,27 @@ class AutoJudgeEngine:
         generated_image_path: str | Path,
         fact_sheet: EvidenceFactSheet,
         archetype: str = "default",
-        expected_aspect_ratio: str = "1:1",
+        expected_aspect_ratio: Optional[str] = None,
         expected_lines: Optional[List[str]] = None,
         forbid_text: bool = False,
         run_ocr_gate: bool = True,
         task_goal: str = "",
         acceptance_criteria: Optional[List[str]] = None,
         user_prompt: str = "",
+        sop_visual_spec: Optional[VisualEvalSpec] = None,
     ) -> AutoJudgeResult:
+        eff_ar = (
+            expected_aspect_ratio
+            or (sop_visual_spec.required_aspect_ratio if sop_visual_spec and sop_visual_spec.required_aspect_ratio else None)
+            or "1:1"
+        )
+        pass_threshold = sop_visual_spec.pass_score_threshold if sop_visual_spec else 0.78
         ctx = JudgeExecutionContext(
             reference_image_path=Path(reference_image_path),
             generated_image_path=Path(generated_image_path),
             fact_sheet=fact_sheet,
             archetype=archetype,
-            expected_aspect_ratio=expected_aspect_ratio,
+            expected_aspect_ratio=eff_ar,
             expected_lines=expected_lines,
             forbid_text=forbid_text,
             run_ocr_gate=run_ocr_gate,
@@ -795,8 +824,9 @@ class AutoJudgeEngine:
             user_prompt=user_prompt,
             client=self.client,
             vlm_model=self.vlm_model,
+            sop_visual_spec=sop_visual_spec,
         )
-        pipe = await self.registry.run_pipeline(ctx)
+        pipe = await self.registry.run_pipeline(ctx, pass_score_threshold=pass_threshold)
         det: DeterministicImageChecks = ctx.shared.get("deterministic") or DeterministicImageChecks()
         rubric: RubricScores = ctx.shared.get("rubric") or RubricScores(
             subject_fidelity=0,

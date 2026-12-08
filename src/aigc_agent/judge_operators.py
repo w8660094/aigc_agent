@@ -7,6 +7,7 @@ from typing import Any, Callable, Coroutine, Dict, List, Literal, Optional, Unio
 from pydantic import BaseModel, Field
 
 from .schemas import CriticIssue, EvidenceFactSheet
+from .sop_spec import VisualEvalSpec
 
 
 JudgeRole = Literal["hard_veto", "weighted_scorer", "advisory", "tiebreaker"]
@@ -91,6 +92,7 @@ class JudgeExecutionContext:
         user_prompt: str = "",
         client: Any = None,
         vlm_model: Optional[str] = None,
+        sop_visual_spec: Optional[VisualEvalSpec] = None,
     ) -> None:
         self.reference_image_path = Path(reference_image_path).expanduser().resolve()
         self.generated_image_path = Path(generated_image_path).expanduser().resolve()
@@ -105,6 +107,7 @@ class JudgeExecutionContext:
         self.user_prompt = user_prompt
         self.client = client
         self.vlm_model = vlm_model
+        self.sop_visual_spec = sop_visual_spec
         self.shared: Dict[str, Any] = {}
 
 

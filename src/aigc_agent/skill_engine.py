@@ -9,6 +9,7 @@ import yaml
 from pydantic import BaseModel, Field
 
 from .schemas import EvidenceFactSheet
+from .sop_spec import SOPEvaluationPolicy, TextTaskEvalSpec, merge_evaluation_policies, merge_text_specs
 
 
 SkillKind = Literal["category", "campaign", "style", "workflow"]
@@ -35,6 +36,7 @@ class CompiledSkill(BaseModel):
     default_typography_mode: str = "track_a_vector"
     category_banned_ko_terms: List[str] = Field(default_factory=list)
     tool_policy: ToolPolicy = Field(default_factory=ToolPolicy)
+    evaluation_policy: SOPEvaluationPolicy = Field(default_factory=SOPEvaluationPolicy)
     markdown_body: str
     source_path: str
     manifest_hash: str
@@ -65,8 +67,13 @@ class ComposedSkillBundle(BaseModel):
     routing_decision: SkillRoutingDecision
     merged_policy: ToolPolicy
     merged_banned_ko_terms: List[str] = Field(default_factory=list)
+    merged_evaluation_policy: SOPEvaluationPolicy = Field(default_factory=SOPEvaluationPolicy)
     composed_markdown: str
     manifest_hash: str
+
+    @property
+    def evaluation_policy(self) -> SOPEvaluationPolicy:
+        return self.merged_evaluation_policy
 
     @property
     def name(self) -> str:
@@ -155,6 +162,14 @@ def compose_skills(
             if term and term not in merged_banned:
                 merged_banned.append(term)
 
+    # 4b. Unified Multimodal SOP Evaluation Policy: strictest-union merge across all active skills
+    merged_eval_policy = merge_evaluation_policies([s.evaluation_policy for s in all_skills])
+    if merged_banned:
+        base_global_text = merged_eval_policy.text_tasks.get("*") or TextTaskEvalSpec()
+        merged_eval_policy.text_tasks["*"] = merge_text_specs(
+            base_global_text, TextTaskEvalSpec(banned_terms=merged_banned)
+        )
+
     # 5. Composed Markdown instructions with explicit priority hierarchy
     sections = [
         "## 多 Skill 组合优先级（Conflict Resolution）\n"
@@ -193,6 +208,7 @@ def compose_skills(
             max_auto_corrections=max_corr,
         ),
         merged_banned_ko_terms=merged_banned,
+        merged_evaluation_policy=merged_eval_policy,
         composed_markdown=composed_md,
         manifest_hash=composed_hash,
     )
@@ -216,6 +232,12 @@ class SkillRegistry:
             extended = meta.get("extended") or {}
             policy_raw = extended.get("tool_policy") or {}
             policy = ToolPolicy(**policy_raw)
+            eval_pol_raw = extended.get("evaluation_policy")
+            eval_policy = (
+                SOPEvaluationPolicy.model_validate(eval_pol_raw)
+                if isinstance(eval_pol_raw, dict) and eval_pol_raw
+                else SOPEvaluationPolicy()
+            )
             digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()
             skill = CompiledSkill(
                 name=str(meta.get("name") or skill_md.parent.name),
@@ -231,6 +253,7 @@ class SkillRegistry:
                 ),
                 category_banned_ko_terms=list(extended.get("category_banned_ko_terms") or []),
                 tool_policy=policy,
+                evaluation_policy=eval_policy,
                 markdown_body=body,
                 source_path=str(skill_md),
                 manifest_hash=digest,

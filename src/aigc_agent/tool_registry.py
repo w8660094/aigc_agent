@@ -179,6 +179,20 @@ class UnifiedToolRegistry:
             ),
             (
                 ToolDefinition(
+                    name="generate_text_artifact",
+                    description="Generate an SOP-governed text deliverable (title, usp, product_summary, review_summary, or custom) strictly adhering to active Skill evaluation_policy.",
+                    executor_type=ToolExecutorType.CLOUD_API,
+                    parameters_schema={
+                        "task_type": "str ('title'|'usp'|'product_summary'|'review_summary'|custom)",
+                        "output_format": "optional 'string'|'list' (defaults to 'list' for usp, 'string' otherwise)",
+                        "raw_reviews": "optional list[str] (required for review_summary)",
+                        "extra_requirements": "optional str",
+                    },
+                ),
+                self._tool_generate_text_artifact,
+            ),
+            (
+                ToolDefinition(
                     name="generate_image",
                     description="Generate an image via pure T2I (for zero-source Stage-1 shared_anchor) or 1..N reference I2I with dynamic ModelCatalogRouter.",
                     executor_type=ToolExecutorType.CLOUD_API,
@@ -526,6 +540,110 @@ class UnifiedToolRegistry:
         self.wm.artifacts["copy_fields"] = {"one_id": node.one_id, "headline": parsed.ai_hero_headline_ko}
         self.wm.add_message("tool", f"generate_korean_copy -> title='{parsed.ai_title_ko}'")
         return out
+
+    async def _tool_generate_text_artifact(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        """Generate an SOP-governed text deliverable (title, usp, product_summary, review_summary, or custom)."""
+        task_type = str(params.get("task_type") or "product_summary").strip()
+        output_format = str(params.get("output_format") or ("list" if task_type == "usp" else "string")).strip().lower()
+        raw_reviews: List[str] = [str(r) for r in (params.get("raw_reviews") or []) if str(r).strip()]
+        extra_req = str(params.get("extra_requirements") or "")
+        critic_feedback = str(params.get("critic_feedback") or "")
+        task_id = str(params.get("_task_id") or f"text_{task_type}")
+
+        eval_pol = getattr(self.policy.skill, "evaluation_policy", None)
+        sop_spec = eval_pol.resolve_text_spec(task_type) if eval_pol is not None else None
+
+        sop_rules_lines: List[str] = []
+        if sop_spec is not None:
+            if sop_spec.required_language != "any":
+                sop_rules_lines.append(f"- Required language: {sop_spec.required_language} (100% pure, zero mixed-script leaks)")
+            if sop_spec.min_items is not None or sop_spec.max_items is not None:
+                sop_rules_lines.append(f"- Item count: min={sop_spec.min_items}, max={sop_spec.max_items}")
+            if sop_spec.min_chars is not None or sop_spec.max_chars is not None:
+                sop_rules_lines.append(f"- Character bounds ({'per item' if output_format == 'list' else 'total'}): min={sop_spec.min_chars}, max={sop_spec.max_chars}")
+            if sop_spec.banned_terms:
+                sop_rules_lines.append(f"- BANNED terms (NEVER use): {sop_spec.banned_terms}")
+            if sop_spec.required_keywords:
+                sop_rules_lines.append(f"- REQUIRED keywords (MUST include): {sop_spec.required_keywords}")
+            if sop_spec.forbid_unverified_numbers:
+                sop_rules_lines.append("- ZERO unverified numbers/prices/percentages/dimensions unless explicitly grounded in Source Facts or Raw Reviews.")
+            if sop_spec.forbid_pii:
+                sop_rules_lines.append("- ZERO PII (never output phone numbers, emails, usernames, or addresses).")
+            if sop_spec.max_item_overlap_ratio is not None and output_format == "list":
+                sop_rules_lines.append("- Every bullet/USP MUST highlight a completely distinct selling angle with minimal word overlap.")
+            for v in sop_spec.semantic_hard_vetoes:
+                sop_rules_lines.append(f"- HARD VETO RULE: {v}")
+            for c in sop_spec.rubric_criteria:
+                sop_rules_lines.append(f"- QUALITY STANDARD: {c}")
+
+        mem_block = "\n".join(f"- {m}" for m in self.semantic_memories) or "- (none)"
+        schema_hint = (
+            '{"content": ["item 1", "item 2", ...]}'
+            if output_format == "list"
+            else '{"content": "final string deliverable"}'
+        )
+        sys_prompt = (
+            f"You are a senior e-commerce content strategist generating a `{task_type}` deliverable strictly governed by a Business SOP.\n"
+            "Obey EVERY deterministic bound, fact-grounding rule, and hard veto below.\n\n"
+            f"=== SOP RULES FOR `{task_type}` ===\n"
+            + ("\n".join(sop_rules_lines) or "- Stay 100% grounded in verified facts; zero hallucinated claims.")
+            + f"\n\n=== ACTIVE SKILL SOP BODY ===\n{self.policy.skill.markdown_body}\n\n"
+            + f"=== SEMANTIC MEMORY ===\n{mem_block}\n\n"
+            + f"Return STRICT JSON matching: {schema_hint}"
+        )
+        reviews_block = (
+            f"\nRAW CUSTOMER REVIEWS ({len(raw_reviews)}):\n" + "\n".join(f"- {r}" for r in raw_reviews[:40])
+            if raw_reviews
+            else ""
+        )
+        user_prompt = (
+            f"{self.wm.build_pinned_guard_context()}\n"
+            f"{reviews_block}\n"
+            f"Additional Requirements: {extra_req}\n"
+        )
+        if critic_feedback:
+            user_prompt += f"\n=== MANDATORY REVISION FROM AUTO-JUDGE ===\n{critic_feedback}\n"
+
+        res = await self.client.chat_json(
+            model=params.get("model") or self.llm_model,
+            messages=[
+                {"role": "system", "content": sys_prompt},
+                {"role": "user", "content": user_prompt},
+            ],
+            temperature=0.15,
+        )
+        cost = self.costs.record_llm(f"generate_text_{task_type}", res["model"], res.get("usage") or {}, self.model_router)
+        content = res["data"].get("content")
+        if output_format == "list" and isinstance(content, str):
+            content = [line.lstrip("-•* ").strip() for line in content.splitlines() if line.strip()]
+
+        artifact_path = self.output_dir / f"text_{task_id}.json"
+        artifact_path.write_text(
+            json.dumps({"task_type": task_type, "content": content}, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+        node = LineageNode(
+            sku_key=self.wm.fact_sheet.product_key,
+            kind="text_json",
+            operation_type=f"generate_text_{task_type}",
+            tool_id="generate_text_artifact",
+            model_id=res["model"],
+            parent_one_ids=[self.source_one_id],
+            ancestor_one_ids=[self.source_one_id],
+            step=self._next_step(),
+            artifact_path=str(artifact_path),
+        )
+        self.lineage.append(node)
+        self.wm.artifacts[task_id] = {"one_id": node.one_id, "task_type": task_type, "path": str(artifact_path)}
+        self.wm.add_message("tool", f"generate_text_artifact({task_type}) -> {str(content)[:80]}")
+        return {
+            "one_id": node.one_id,
+            "task_type": task_type,
+            "content": content,
+            "artifact_path": str(artifact_path),
+            "model": res["model"],
+            "cost_usd": round(cost, 6),
+        }
 
     async def _tool_generate_image(self, params: Dict[str, Any]) -> Dict[str, Any]:
         async with self.media_sem:

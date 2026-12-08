@@ -8,6 +8,7 @@ from typing import Any, Callable, Dict, List, Optional
 
 from .auto_judge import AutoJudgeEngine
 from .coupang_pack import load_coupang_product_pack
+from .text_auto_judge import TextAutoJudgeEngine
 from .critics import verify_korean_text_fields, verify_track_b_ocr_regions, vlm_critique_image, vlm_semantic_ocr
 from .harness_genome import HarnessArchive, HarnessGenome
 from .media_gateway import ComfyUIWorkflowExecutor, OpenLuxClient, SmallModelExecutor
@@ -79,6 +80,7 @@ class DAGReActOrchestrator:
         harness_genome: Optional[HarnessGenome] = None,
         harness_archive: Optional[HarnessArchive] = None,
         judge_registrar: Optional[Callable[[AutoJudgeEngine], None]] = None,
+        text_judge_registrar: Optional[Callable[[TextAutoJudgeEngine], None]] = None,
     ) -> None:
         self.client = client
         self.skills = skill_registry
@@ -112,6 +114,9 @@ class DAGReActOrchestrator:
         self.auto_judge = AutoJudgeEngine(client, vlm_model=vlm_model)
         if judge_registrar is not None:
             judge_registrar(self.auto_judge)
+        self.text_auto_judge = TextAutoJudgeEngine(client, llm_model=llm_model)
+        if text_judge_registrar is not None:
+            text_judge_registrar(self.text_auto_judge)
 
     @staticmethod
     def _infer_task_archetype(task: PlanTask, params: Dict[str, Any]) -> str:
@@ -436,6 +441,23 @@ class DAGReActOrchestrator:
                     )
                     verdict = verify_korean_text_fields(parsed, fact_sheet)
 
+                elif cur_tool == "generate_text_artifact":
+                    text_task_type = str(result.get("task_type") or cur_params.get("task_type") or "product_summary")
+                    sop_text_spec = skill_bundle.merged_evaluation_policy.resolve_text_spec(text_task_type)
+                    t_judge_res = await self.text_auto_judge.evaluate_text(
+                        task_type=text_task_type,
+                        generated_output=result.get("content") or "",
+                        source_facts=fact_sheet.model_dump(),
+                        sop_spec=sop_text_spec,
+                        raw_reviews=list(cur_params.get("raw_reviews") or []),
+                        task_goal=task.goal,
+                        user_prompt=user_prompt,
+                    )
+                    result["text_judge_vetoed_by"] = t_judge_res.vetoed_by
+                    if t_judge_res.rubric is not None:
+                        result["text_judge_rubric"] = t_judge_res.rubric.model_dump()
+                    verdict = t_judge_res.to_critic_verdict()
+
                 elif cur_tool in (
                     "generate_image",
                     "edit_image",
@@ -473,6 +495,7 @@ class DAGReActOrchestrator:
                             )
                         else:
                             archetype = self._infer_task_archetype(task, cur_params)
+                            sop_visual_spec = skill_bundle.merged_evaluation_policy.resolve_visual_spec(archetype)
                             should_ocr = (
                                 enable_track_b_ocr_gate
                                 and cur_tool != "render_vector_overlay"
@@ -483,13 +506,18 @@ class DAGReActOrchestrator:
                                 generated_image_path=img_path,
                                 fact_sheet=fact_sheet,
                                 archetype=archetype,
-                                expected_aspect_ratio=str(cur_params.get("aspect_ratio") or effective_default_ar),
+                                expected_aspect_ratio=(
+                                    str(cur_params["aspect_ratio"])
+                                    if cur_params.get("aspect_ratio")
+                                    else (sop_visual_spec.required_aspect_ratio or effective_default_ar)
+                                ),
                                 expected_lines=exp_lines,
                                 forbid_text=False,
                                 run_ocr_gate=should_ocr,
                                 task_goal=task.goal,
                                 acceptance_criteria=task.acceptance_criteria,
                                 user_prompt=user_prompt,
+                                sop_visual_spec=sop_visual_spec,
                             )
                             if judge_res.deterministic.ocr_checked:
                                 result["ocr_regions"] = judge_res.deterministic.ocr_regions
@@ -559,7 +587,7 @@ class DAGReActOrchestrator:
                     needs_human_review = True
                     break
 
-                if cur_tool == "generate_korean_copy":
+                if cur_tool in ("generate_korean_copy", "generate_text_artifact"):
                     cur_params["critic_feedback"] = verdict.suggested_fix
                 elif decision.action == "surgical_edit" and result.get("path"):
                     cur_tool = "semantic_ocr_text_edit"

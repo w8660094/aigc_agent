@@ -59,3 +59,16 @@ python3 -m venv .venv
 # 7. 启动无画布轻量 Web 审校、Harness 基因治理与 L4 Skill 审批台（http://127.0.0.1:8787）
 .venv/bin/python scripts/run_review_console.py --port 8787
 ```
+
+## Business SOP Adaptation (Text + Image Unified Contract)
+
+Every business vertical can define **both generation standards and evaluation standards** in a single `SKILL.md` (`extended.evaluation_policy` + Markdown body), governing both **text deliverables** (`title`, `usp`, `product_summary`, `review_summary`, etc.) and **visual archetypes** (`hero_multi_item`, `callout_tag`, `infographic`, `tryon`, etc.):
+
+- **SOP Spec (`src/aigc_agent/sop_spec.py`)**: `SOPEvaluationPolicy` (`TextTaskEvalSpec` + `VisualEvalSpec`) with least-privilege / strictest-union merging across multi-skill compositions (`compose_skills`).
+- **Text Auto-Judge (`src/aigc_agent/text_auto_judge.py`)**: Pluggable cost-tiered `TextJudgeOperatorRegistry` + `TextAutoJudgeEngine` (`L0` $0 deterministic hard-veto short-circuit for length/items/language/banned terms/PII/grounded numbers/USP Jaccard dedup -> custom `L1` operators -> `L2` 5-dim semantic Rubric + SOP semantic hard vetoes).
+- **Image Auto-Judge (`src/aigc_agent/auto_judge.py` & `judge_operators.py`)**: Pluggable cost-tiered `JudgeOperatorRegistry` honoring `VisualEvalSpec` (`required_aspect_ratio`, `visual_hard_vetoes`, `rubric_criteria`, `rubric_weights`, `pass_score_threshold`).
+- **Offline SOP Compiler (`scripts/import_sop.py`)**: Compiles human-authored SOP Markdown/text docs into drop-in `SKILL.md` bundles with round-trip schema validation and explicit reporting of `unmappable_rules` requiring custom Judge operators:
+
+```bash
+.venv/bin/python scripts/import_sop.py --sop-file path/to/business_sop.md --skill-name sop-my-category
+```
