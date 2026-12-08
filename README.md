@@ -22,6 +22,7 @@
   - **GEPA 噪声过滤 + Meta-Harness RSI 提案器（`rsi_proposer.py`）**：`scripts/run_rsi_cycle.py` 自动剔除 503/超时等基建噪声、聚类高频失败与正向高分轨迹（蒸馏可复用 Workflow Skill），候选基因经 L0 门禁后进入 Web 审校台人工审批/一键回滚（`/api/harness/*`）。
 
 ## 核心文档
+- [ARCHITECTURE.md](docs/ARCHITECTURE.md) — **当前最新系统全景架构图**（含 4 张 GitHub 原生 Mermaid 架构/流水线/时序图与全模块代码索引）
 - [AIGC_Design_Agent_Architecture_Report.md](docs/AIGC_Design_Agent_Architecture_Report.md) — Lovart 2.0 逆向调研与多模态设计 Agent 架构深度研究报告
 - [AIGC_Agent_Framework_Blueprint.md](docs/AIGC_Agent_Framework_Blueprint.md) — `aigc_agent` 无头自研框架设计蓝图 v3.0
 - [Harness_RSI_and_Model_Upgrade_Architecture.md](docs/Harness_RSI_and_Model_Upgrade_Architecture.md) — 递归自我提升 Harness（RSI）与基模升级低成本快速适配架构设计
