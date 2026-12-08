@@ -16,6 +16,15 @@ from .critics import (
     verify_track_b_ocr_regions,
     vlm_semantic_ocr,
 )
+from .judge_operators import (
+    JudgeCostTier,
+    JudgeExecutionContext,
+    JudgeOperatorHandler,
+    JudgeOperatorOutput,
+    JudgeOperatorRegistry,
+    JudgeOperatorSpec,
+)
+from .judge_rsi import JudgeArchive, JudgeGenome
 from .media_gateway import OpenLuxClient, encode_image_data_uri
 from .schemas import CriticIssue, CriticVerdict, EvidenceFactSheet
 
@@ -133,7 +142,7 @@ class DeterministicImageChecks(BaseModel):
 
 
 class AutoJudgeResult(BaseModel):
-    """Structured output of the Hybrid Deterministic + Rubric VLM AutoJudgeEngine."""
+    """Structured output of the Pluggable Hybrid AutoJudgeEngine."""
 
     archetype: str
     passed: bool
@@ -144,6 +153,10 @@ class AutoJudgeResult(BaseModel):
     filtered_hallucinated_issues: List[str] = Field(default_factory=list)
     suggested_fix: str = ""
     judge_model: str = ""
+    judge_genome_id: Optional[str] = None
+    vetoed_by: List[str] = Field(default_factory=list)
+    short_circuited_by: Optional[str] = None
+    operator_outputs: List[JudgeOperatorOutput] = Field(default_factory=list)
 
     def to_critic_verdict(self) -> CriticVerdict:
         return CriticVerdict(
@@ -289,14 +302,18 @@ def check_ocr_visual_compliance(
     return issues
 
 
-def compute_weighted_rubric_score(rubric: RubricScores, archetype: str) -> float:
-    weights = ARCHETYPE_WEIGHTS.get(archetype, ARCHETYPE_WEIGHTS["default"])
+def compute_weighted_rubric_score(
+    rubric: RubricScores,
+    archetype: str,
+    custom_weights: Optional[Dict[str, Dict[str, float]]] = None,
+) -> float:
+    weights = (custom_weights or {}).get(archetype) or ARCHETYPE_WEIGHTS.get(archetype, ARCHETYPE_WEIGHTS["default"])
     total = (
-        rubric.subject_fidelity * weights["subject_fidelity"]
-        + rubric.archetype_execution * weights["archetype_execution"]
-        + rubric.layout_and_composition * weights["layout_and_composition"]
-        + rubric.cleanliness_and_zero_contamination * weights["cleanliness_and_zero_contamination"]
-        + rubric.commercial_polish * weights["commercial_polish"]
+        rubric.subject_fidelity * weights.get("subject_fidelity", 0.25)
+        + rubric.archetype_execution * weights.get("archetype_execution", 0.25)
+        + rubric.layout_and_composition * weights.get("layout_and_composition", 0.20)
+        + rubric.cleanliness_and_zero_contamination * weights.get("cleanliness_and_zero_contamination", 0.20)
+        + rubric.commercial_polish * weights.get("commercial_polish", 0.10)
     )
     return round(total / 5.0, 4)
 
@@ -333,51 +350,119 @@ def _spearman_corr(xs: List[float], ys: List[float]) -> float:
 
 
 class AutoJudgeEngine:
-    """Production Hybrid Auto-Judge combining:
-    1. Deterministic Integrity + Aspect Ratio + OCR Verbatim & Compliance Firewall
-    2. Archetype-Specialized 5-Dimension Rubric VLM Judge (deterministic weighted score)
-    3. Hallucinated Text-Mismatch Blocker Filter (trusts deterministic OCR over VLM OCR)
-    4. Position-Bias-Debiased Pairwise A/B Tournament Judge (AB + BA swap consistency)
+    """Production Pluggable Hybrid Auto-Judge built on JudgeOperatorRegistry + JudgeGenome.
+
+    Built-in cost-tiered operators (L0 -> L1 -> L2):
+    1. `op_integrity_and_ar` (L0 hard_veto, immutable, short-circuits on corrupt image)
+    2. `op_ocr_compliance_firewall` (L2 hard_veto, immutable, authoritative OCR + compliance regex)
+    3. `op_vlm_rubric_and_cove` (L2 weighted_scorer, mutable via JudgeGenome rules/weights/CoVe)
+
+    Supports runtime hot-plugging of arbitrary custom operators (`register_operator`, `register_hard_veto`)
+    such as NSFW veto, CLIP/DINOv2 product similarity, FaceID lock, or custom business rules, plus
+    position-bias-debiased Pairwise A/B Tournament Judging (`pairwise_compare_images`).
     """
 
     def __init__(
         self,
         client: OpenLuxClient,
         vlm_model: Optional[str] = None,
+        registry: Optional[JudgeOperatorRegistry] = None,
+        judge_genome: Optional[JudgeGenome] = None,
+        judge_archive: Optional[JudgeArchive] = None,
     ) -> None:
         self.client = client
         self.vlm_model = vlm_model
+        self.registry = registry or JudgeOperatorRegistry()
+        self._pinned_judge_genome = judge_genome
+        self.judge_archive = judge_archive
+        self._ocr_cache: Dict[str, List[Dict[str, str]]] = {}
+        if not self.registry.list_operators(include_disabled=True):
+            self._register_builtin_operators()
 
-    async def evaluate_image(
+    def register_operator(self, spec: JudgeOperatorSpec, handler: JudgeOperatorHandler) -> None:
+        """Register any custom Judge operator (hard_veto, weighted_scorer, advisory, or tiebreaker)."""
+        self.registry.register_operator(spec, handler)
+
+    def register_hard_veto(
         self,
-        reference_image_path: str | Path,
-        generated_image_path: str | Path,
-        fact_sheet: EvidenceFactSheet,
-        archetype: str = "default",
-        expected_aspect_ratio: str = "1:1",
-        expected_lines: Optional[List[str]] = None,
-        forbid_text: bool = False,
-        run_ocr_gate: bool = True,
-        task_goal: str = "",
-        acceptance_criteria: Optional[List[str]] = None,
-        user_prompt: str = "",
-    ) -> AutoJudgeResult:
-        gen_path = Path(generated_image_path).expanduser().resolve()
-        ref_path = Path(reference_image_path).expanduser().resolve()
-        exp_lines = [s.strip() for s in (expected_lines or []) if s and s.strip()]
+        operator_id: str,
+        handler: JudgeOperatorHandler,
+        *,
+        description: str = "",
+        cost_tier: JudgeCostTier = "L0_deterministic",
+        applies_to_archetypes: Optional[List[str]] = None,
+        fail_score_cap: float = 0.0,
+        short_circuit: bool = True,
+        immutable: bool = False,
+        est_cost_usd: float = 0.0,
+    ) -> None:
+        """Register a one-vote-veto operator (e.g., NSFW, copyright logo, face ID, SKU count lock)."""
+        self.registry.register_hard_veto(
+            operator_id,
+            handler,
+            description=description,
+            cost_tier=cost_tier,
+            applies_to_archetypes=applies_to_archetypes,
+            fail_score_cap=fail_score_cap,
+            short_circuit=short_circuit,
+            immutable=immutable,
+            est_cost_usd=est_cost_usd,
+        )
 
-        # --- Layer A: Deterministic Integrity, Aspect Ratio & OCR Compliance Firewall ---
-        ar_ok, w, h, var_ok = check_aspect_ratio_strict(gen_path, expected_aspect_ratio)
+    def _register_builtin_operators(self) -> None:
+        self.registry.register_operator(
+            JudgeOperatorSpec(
+                operator_id="op_integrity_and_ar",
+                description="Deterministic file integrity, resolution, pixel variance & strict aspect-ratio hard veto.",
+                role="hard_veto",
+                cost_tier="L0_deterministic",
+                fail_score_cap=0.60,
+                short_circuit=False,  # Short-circuits dynamically only when file is corrupt/unreadable
+                immutable=True,
+                est_cost_usd=0.0,
+            ),
+            self._op_integrity_and_ar,
+        )
+        self.registry.register_operator(
+            JudgeOperatorSpec(
+                operator_id="op_ocr_compliance_firewall",
+                description="Authoritative OCR verbatim check + deterministic visual copy compliance firewall (price/cm/Hanzi/banned terms).",
+                role="hard_veto",
+                cost_tier="L2_vlm",
+                fail_score_cap=0.50,
+                short_circuit=False,
+                immutable=True,
+                est_cost_usd=0.002,
+            ),
+            self._op_ocr_compliance_firewall,
+        )
+        self.registry.register_operator(
+            JudgeOperatorSpec(
+                operator_id="op_vlm_rubric_and_cove",
+                description="Archetype-specialized 5-dim Rubric VLM scorer + Callout CoVe spatial verifier + JudgeGenome checklist rules.",
+                role="weighted_scorer",
+                cost_tier="L2_vlm",
+                weight=1.0,
+                fail_score_cap=0.72,
+                immutable=False,
+                est_cost_usd=0.004,
+            ),
+            self._op_vlm_rubric_and_cove,
+        )
+
+    async def _op_integrity_and_ar(self, ctx: JudgeExecutionContext) -> JudgeOperatorOutput:
+        ar_ok, w, h, var_ok = check_aspect_ratio_strict(ctx.generated_image_path, ctx.expected_aspect_ratio)
         det = DeterministicImageChecks(
-            file_ok=gen_path.exists() and w >= 256 and h >= 256,
+            file_ok=ctx.generated_image_path.exists() and w >= 256 and h >= 256,
             width=w,
             height=h,
             aspect_ratio_ok=ar_ok,
             pixel_variance_ok=var_ok,
         )
-        all_issues: List[CriticIssue] = []
+        ctx.shared["deterministic"] = det
+        issues: List[CriticIssue] = []
         if not det.file_ok:
-            all_issues.append(
+            issues.append(
                 CriticIssue(
                     code="CORRUPT_OR_BLANK_IMAGE",
                     severity="blocker",
@@ -385,8 +470,18 @@ class AutoJudgeEngine:
                     message=f"Generated image invalid or unreadable (size={w}x{h}).",
                 )
             )
-        elif not det.pixel_variance_ok:
-            all_issues.append(
+            return JudgeOperatorOutput(
+                operator_id="op_integrity_and_ar",
+                role="hard_veto",
+                cost_tier="L0_deterministic",
+                passed=False,
+                veto_triggered=True,
+                fail_score_cap=0.0,
+                short_circuit_triggered=True,
+                issues=issues,
+            )
+        if not det.pixel_variance_ok:
+            issues.append(
                 CriticIssue(
                     code="LOW_PIXEL_VARIANCE",
                     severity="warning",
@@ -395,46 +490,112 @@ class AutoJudgeEngine:
                 )
             )
         if not ar_ok:
-            all_issues.append(
+            issues.append(
                 CriticIssue(
                     code="ASPECT_RATIO_MISMATCH",
                     severity="blocker",
                     field="aspect_ratio",
-                    message=f"Expected aspect ratio {expected_aspect_ratio}, got {w}x{h}.",
+                    message=f"Expected aspect ratio {ctx.expected_aspect_ratio}, got {w}x{h}.",
                 )
             )
-
-        if run_ocr_gate and det.file_ok and (exp_lines or forbid_text):
-            regions = await vlm_semantic_ocr(self.client, gen_path, vlm_model=self.vlm_model)
-            det.ocr_checked = True
-            det.ocr_regions = regions
-            if exp_lines:
-                ocr_ok, diffs = verify_track_b_ocr_regions(regions, exp_lines)
-                det.ocr_ok = ocr_ok
-                det.ocr_diffs = diffs
-                if not ocr_ok:
-                    missing = [d["new_text"] for d in diffs if d.get("old_text") == "(missing text)"]
-                    code = "MISSING_TEXT" if len(missing) == len(exp_lines) else "OCR_TEXT_MISMATCH"
-                    all_issues.append(
-                        CriticIssue(
-                            code=code,
-                            severity="blocker",
-                            field="ocr_text",
-                            message=f"Deterministic OCR mismatch against expected lines: {diffs[:3]}",
-                        )
-                    )
-            comp_issues = check_ocr_visual_compliance(
-                regions, fact_sheet, expected_lines=exp_lines, forbid_text=forbid_text
+            return JudgeOperatorOutput(
+                operator_id="op_integrity_and_ar",
+                role="hard_veto",
+                cost_tier="L0_deterministic",
+                passed=False,
+                veto_triggered=True,
+                fail_score_cap=0.60,
+                issues=issues,
             )
-            det.compliance_issues = comp_issues
-            all_issues.extend(comp_issues)
+        return JudgeOperatorOutput(
+            operator_id="op_integrity_and_ar",
+            role="hard_veto",
+            cost_tier="L0_deterministic",
+            passed=True,
+            issues=issues,
+        )
 
-        # --- Layer B: Archetype-Specialized 5-Dimension Rubric VLM Judge ---
-        ref_uri = encode_image_data_uri(ref_path, max_dim=1024, as_jpeg=True, jpeg_quality=88)
-        gen_uri = encode_image_data_uri(gen_path, max_dim=1024, as_jpeg=True, jpeg_quality=88)
-        expected_count = fact_sheet.visual_inventory.item_count if fact_sheet.visual_inventory else None
-        checklist = ARCHETYPE_CHECKLISTS.get(archetype, ARCHETYPE_CHECKLISTS["hero_multi_item"])
-        criteria_block = "\n".join(f"- {c}" for c in (acceptance_criteria or [])) or "- Faithful subject & clean commercial composition"
+    async def _op_ocr_compliance_firewall(self, ctx: JudgeExecutionContext) -> JudgeOperatorOutput:
+        det: DeterministicImageChecks = ctx.shared.setdefault("deterministic", DeterministicImageChecks())
+        if not (ctx.run_ocr_gate and det.file_ok and (ctx.expected_lines or ctx.forbid_text)):
+            return JudgeOperatorOutput(
+                operator_id="op_ocr_compliance_firewall",
+                role="hard_veto",
+                cost_tier="L2_vlm",
+                passed=True,
+            )
+
+        cache_key = f"{ctx.generated_image_path}:{ctx.generated_image_path.stat().st_mtime_ns}"
+        if cache_key in self._ocr_cache:
+            regions = list(self._ocr_cache[cache_key])
+        else:
+            regions = await vlm_semantic_ocr(ctx.client, ctx.generated_image_path, vlm_model=ctx.vlm_model)
+            self._ocr_cache[cache_key] = list(regions)
+        det.ocr_checked = True
+        det.ocr_regions = regions
+        issues: List[CriticIssue] = []
+
+        if ctx.expected_lines:
+            ocr_ok, diffs = verify_track_b_ocr_regions(regions, ctx.expected_lines)
+            det.ocr_ok = ocr_ok
+            det.ocr_diffs = diffs
+            if not ocr_ok:
+                missing = [d["new_text"] for d in diffs if d.get("old_text") == "(missing text)"]
+                code = "MISSING_TEXT" if len(missing) == len(ctx.expected_lines) else "OCR_TEXT_MISMATCH"
+                issues.append(
+                    CriticIssue(
+                        code=code,
+                        severity="blocker",
+                        field="ocr_text",
+                        message=f"Deterministic OCR mismatch against expected lines: {diffs[:3]}",
+                    )
+                )
+
+        comp_issues = check_ocr_visual_compliance(
+            regions, ctx.fact_sheet, expected_lines=ctx.expected_lines, forbid_text=ctx.forbid_text
+        )
+        det.compliance_issues = comp_issues
+        issues.extend(comp_issues)
+
+        veto = bool(comp_issues) or (det.ocr_ok is False)
+        cap: Optional[float] = None
+        if comp_issues:
+            cap = 0.35
+        elif det.ocr_ok is False:
+            cap = 0.50
+
+        return JudgeOperatorOutput(
+            operator_id="op_ocr_compliance_firewall",
+            role="hard_veto",
+            cost_tier="L2_vlm",
+            passed=not veto,
+            veto_triggered=veto,
+            fail_score_cap=cap,
+            issues=issues,
+        )
+
+    async def _op_vlm_rubric_and_cove(self, ctx: JudgeExecutionContext) -> JudgeOperatorOutput:
+        det: DeterministicImageChecks = ctx.shared.setdefault("deterministic", DeterministicImageChecks())
+        jgen: Optional[JudgeGenome] = ctx.judge_genome
+        ref_uri = encode_image_data_uri(ctx.reference_image_path, max_dim=1024, as_jpeg=True, jpeg_quality=88)
+        gen_uri = encode_image_data_uri(ctx.generated_image_path, max_dim=1024, as_jpeg=True, jpeg_quality=88)
+        expected_count = ctx.fact_sheet.visual_inventory.item_count if ctx.fact_sheet.visual_inventory else None
+        checklist = ARCHETYPE_CHECKLISTS.get(ctx.archetype, ARCHETYPE_CHECKLISTS["hero_multi_item"])
+        criteria_block = (
+            "\n".join(f"- {c}" for c in ctx.acceptance_criteria)
+            or "- Faithful subject & clean commercial composition"
+        )
+
+        # Inject mutable JudgeGenome archetype-scoped checklist rules (from Judge RSI!)
+        extra_judge_rules_md = ""
+        if jgen is not None:
+            active_rules = jgen.active_rules_for(ctx.archetype)
+            if active_rules:
+                extra_judge_rules_md = (
+                    "\nEVOLVED JUDGE CALIBRATION RULES (strictly apply for this archetype):\n"
+                    + "\n".join(f"- [{r.rule_id}] {r.content.strip()}" for r in active_rules)
+                    + "\n"
+                )
 
         ocr_note = (
             f"DETERMINISTIC OCR STATUS: already verified ocr_ok={det.ocr_ok}, compliance_violations={len(det.compliance_issues)}. "
@@ -443,17 +604,19 @@ class AutoJudgeEngine:
             else "No deterministic OCR pre-check ran; inspect visible text carefully if text was requested or forbidden."
         )
 
+        enable_cove = True if jgen is None else bool(jgen.enable_cove_callout_check)
+        use_cove = (ctx.archetype == "callout_tag") and enable_cove
         callout_schema_ext = (
             ', "callout_checks": [{"label": str, "dot_at_text_end_instead_of_product": bool, '
             '"dot_touches_product_surface": bool, "dot_high_contrast": bool, "distinct_target": bool}]'
-            if archetype == "callout_tag"
+            if use_cove
             else ""
         )
         callout_verify_rule = (
             "\nFOR CALLOUT TAG DIAGRAMS: First inspect EVERY individual callout leader line one by one and fill `callout_checks` strictly! "
             "If a dot is drawn near the text label instead of ON the product, or if the line ends in empty background space even 10px away from the clip edge, "
             "you MUST set `dot_touches_product_surface: false` and `archetype_execution <= 2`.\n"
-            if archetype == "callout_tag"
+            if use_cove
             else ""
         )
 
@@ -467,6 +630,7 @@ class AutoJudgeEngine:
             "  1 = Severe defect (missing item, wrong product, major distortion) (FAIL)\n"
             "  0 = Unusable\n\n"
             f"{checklist}\n"
+            f"{extra_judge_rules_md}"
             f"{callout_verify_rule}\n"
             f"{ocr_note}\n\n"
             "Return STRICT JSON:\n"
@@ -477,16 +641,16 @@ class AutoJudgeEngine:
             '"suggested_fix": str}'
         )
         user_text = (
-            f"ARCHETYPE: {archetype}\n"
-            f"USER REQUEST: {user_prompt[:350]}\n"
-            f"TASK GOAL: {task_goal or 'High-fidelity commercial e-commerce design'}\n"
+            f"ARCHETYPE: {ctx.archetype}\n"
+            f"USER REQUEST: {ctx.user_prompt[:350]}\n"
+            f"TASK GOAL: {ctx.task_goal or 'High-fidelity commercial e-commerce design'}\n"
             f"ACCEPTANCE CRITERIA:\n{criteria_block}\n"
-            f"Reference Product: {fact_sheet.title_raw} (expected item count if multi-item: {expected_count})\n"
-            f"Expected Text Lines: {json.dumps(exp_lines, ensure_ascii=False)} (forbid_text={forbid_text})\n"
+            f"Reference Product: {ctx.fact_sheet.title_raw} (expected item count if multi-item: {expected_count})\n"
+            f"Expected Text Lines: {json.dumps(ctx.expected_lines, ensure_ascii=False)} (forbid_text={ctx.forbid_text})\n"
         )
 
-        res = await self.client.chat_json(
-            model=self.vlm_model,
+        res = await ctx.client.chat_json(
+            model=ctx.vlm_model,
             messages=[
                 {"role": "system", "content": sys_prompt},
                 {
@@ -501,6 +665,7 @@ class AutoJudgeEngine:
             temperature=0.0,
         )
         d = res["data"]
+        ctx.shared["judge_model"] = str(res.get("model") or "")
         r_raw = d.get("rubric")
         if isinstance(r_raw, dict) and r_raw:
             rubric = RubricScores(
@@ -514,8 +679,8 @@ class AutoJudgeEngine:
             )
             legacy_score: Optional[float] = None
         else:
-            # Backward-compatible fallback for legacy/mocked critic responses returning flat {passed, score}
             legacy_score = float(d.get("score", 0.0))
+            ctx.shared["used_legacy_mock_score"] = True
             lvl = max(0, min(5, int(round(legacy_score * 5.0))))
             rubric = RubricScores(
                 subject_fidelity=lvl,
@@ -525,7 +690,6 @@ class AutoJudgeEngine:
                 commercial_polish=lvl,
             )
 
-        # Filter hallucinated VLM text-mismatch blockers when deterministic OCR already verified 100% verbatim compliance!
         filtered_hallucinations: List[str] = []
         vlm_issues: List[CriticIssue] = []
         for raw_iss in d.get("issues") or []:
@@ -545,7 +709,7 @@ class AutoJudgeEngine:
             vlm_issues.append(iss)
 
         # Chain-of-Verification (CoVe) deterministic spatial check for Callout Tag Diagrams
-        if archetype == "callout_tag" and isinstance(d.get("callout_checks"), list):
+        if use_cove and isinstance(d.get("callout_checks"), list):
             for cc in d["callout_checks"]:
                 if not isinstance(cc, dict):
                     continue
@@ -580,10 +744,16 @@ class AutoJudgeEngine:
                             message=f"CoVe noted softer anchor dot contrast on '{lbl}' (still on product surface).",
                         )
                     )
-        all_issues.extend(vlm_issues)
 
-        # --- Deterministic Weighted Score & Hard-Gate Fusion ---
-        score = legacy_score if legacy_score is not None else compute_weighted_rubric_score(rubric, archetype)
+        ctx.shared["rubric"] = rubric
+        ctx.shared["filtered_hallucinations"] = filtered_hallucinations
+
+        custom_weights = jgen.archetype_weights if jgen is not None else None
+        score = (
+            legacy_score
+            if legacy_score is not None
+            else compute_weighted_rubric_score(rubric, ctx.archetype, custom_weights=custom_weights)
+        )
         has_vlm_blocker = any(i.severity == "blocker" for i in vlm_issues)
         rubric_hard_fail = (
             False
@@ -595,40 +765,93 @@ class AutoJudgeEngine:
             )
         )
         legacy_passed = bool(d.get("passed", True)) if legacy_score is not None else True
+        blank_fail = (legacy_score is None) and (not det.pixel_variance_ok)
 
-        if det.compliance_issues:
-            score = min(score, 0.35)
-        if not det.file_ok or (legacy_score is None and not det.pixel_variance_ok):
+        passed = (not has_vlm_blocker) and (not rubric_hard_fail) and legacy_passed and (not blank_fail)
+        fail_cap: Optional[float] = None
+        if blank_fail:
             score = 0.0
-        if not det.aspect_ratio_ok:
-            score = min(score, 0.60)
-        if det.ocr_ok is False:
-            score = min(score, 0.50)
-        if rubric_hard_fail or has_vlm_blocker:
+            fail_cap = 0.0
+        elif not passed:
             score = min(score, 0.72)
+            fail_cap = 0.72
 
-        passed = (
-            det.file_ok
-            and (det.pixel_variance_ok or legacy_score is not None)
-            and det.aspect_ratio_ok
-            and (det.ocr_ok is not False)
-            and (not det.compliance_issues)
-            and (not rubric_hard_fail)
-            and (not has_vlm_blocker)
-            and legacy_passed
-            and (score >= 0.78 if legacy_score is None else score >= 0.70)
-        )
-
-        return AutoJudgeResult(
-            archetype=archetype,
+        return JudgeOperatorOutput(
+            operator_id="op_vlm_rubric_and_cove",
+            role="weighted_scorer",
+            cost_tier="L2_vlm",
             passed=passed,
             score=round(score, 4),
+            fail_score_cap=fail_cap,
+            issues=vlm_issues,
+            suggested_fix=str(d.get("suggested_fix") or ""),
+            metadata={"rubric": rubric.model_dump(), "use_cove": use_cove},
+        )
+
+    def _resolve_active_genome(self, explicit_genome: Optional[JudgeGenome]) -> Optional[JudgeGenome]:
+        if explicit_genome is not None:
+            return explicit_genome
+        if self._pinned_judge_genome is not None:
+            return self._pinned_judge_genome
+        if self.judge_archive is not None:
+            return self.judge_archive.get_active_genome()
+        return None
+
+    async def evaluate_image(
+        self,
+        reference_image_path: str | Path,
+        generated_image_path: str | Path,
+        fact_sheet: EvidenceFactSheet,
+        archetype: str = "default",
+        expected_aspect_ratio: str = "1:1",
+        expected_lines: Optional[List[str]] = None,
+        forbid_text: bool = False,
+        run_ocr_gate: bool = True,
+        task_goal: str = "",
+        acceptance_criteria: Optional[List[str]] = None,
+        user_prompt: str = "",
+        judge_genome: Optional[JudgeGenome] = None,
+    ) -> AutoJudgeResult:
+        active_jgen = self._resolve_active_genome(judge_genome)
+        ctx = JudgeExecutionContext(
+            reference_image_path=Path(reference_image_path),
+            generated_image_path=Path(generated_image_path),
+            fact_sheet=fact_sheet,
+            archetype=archetype,
+            expected_aspect_ratio=expected_aspect_ratio,
+            expected_lines=expected_lines,
+            forbid_text=forbid_text,
+            run_ocr_gate=run_ocr_gate,
+            task_goal=task_goal,
+            acceptance_criteria=acceptance_criteria,
+            user_prompt=user_prompt,
+            client=self.client,
+            vlm_model=self.vlm_model,
+            judge_genome=active_jgen,
+        )
+        pipe = await self.registry.run_pipeline(ctx)
+        det: DeterministicImageChecks = ctx.shared.get("deterministic") or DeterministicImageChecks()
+        rubric: RubricScores = ctx.shared.get("rubric") or RubricScores(
+            subject_fidelity=0,
+            archetype_execution=0,
+            layout_and_composition=0,
+            cleanliness_and_zero_contamination=0,
+            commercial_polish=0,
+        )
+        return AutoJudgeResult(
+            archetype=archetype,
+            passed=pipe.passed,
+            score=pipe.score,
             rubric=rubric,
             deterministic=det,
-            issues=all_issues,
-            filtered_hallucinated_issues=filtered_hallucinations,
-            suggested_fix=str(d.get("suggested_fix") or ""),
-            judge_model=str(res.get("model") or ""),
+            issues=pipe.issues,
+            filtered_hallucinated_issues=list(ctx.shared.get("filtered_hallucinations") or []),
+            suggested_fix=pipe.suggested_fix,
+            judge_model=str(ctx.shared.get("judge_model") or ""),
+            judge_genome_id=active_jgen.judge_genome_id if active_jgen else None,
+            vetoed_by=pipe.vetoed_by,
+            short_circuited_by=pipe.short_circuited_by,
+            operator_outputs=pipe.operator_outputs,
         )
 
     async def pairwise_compare_images(

@@ -131,20 +131,24 @@ class OpenLuxClient:
                 }
                 if response_json:
                     payload["response_format"] = {"type": "json_object"}
-                try:
-                    resp = await client.post(
-                        f"{self.base_url}/v1/chat/completions",
-                        headers=self._headers(json_content=True),
-                        json=payload,
-                    )
-                    resp.raise_for_status()
-                    data = resp.json()
-                    content = data["choices"][0]["message"]["content"]
-                    return {"model": candidate, "content": content, "usage": data.get("usage", {})}
-                except Exception as exc:
-                    last_err = exc
-                    continue
-        raise RuntimeError(f"All OpenLux chat models failed: {last_err}")
+                for attempt in range(2):
+                    try:
+                        resp = await client.post(
+                            f"{self.base_url}/v1/chat/completions",
+                            headers=self._headers(json_content=True),
+                            json=payload,
+                        )
+                        resp.raise_for_status()
+                        data = resp.json()
+                        content = data["choices"][0]["message"]["content"]
+                        return {"model": candidate, "content": content, "usage": data.get("usage", {})}
+                    except Exception as exc:
+                        last_err = exc
+                        if attempt == 0 and isinstance(exc, (httpx.ReadTimeout, httpx.ConnectTimeout, httpx.RemoteProtocolError)):
+                            await asyncio.sleep(1.0)
+                            continue
+                        break
+        raise RuntimeError(f"All OpenLux chat models failed: {type(last_err).__name__}: {last_err}")
 
     async def chat_json(
         self,
