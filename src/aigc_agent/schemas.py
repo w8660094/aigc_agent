@@ -62,6 +62,7 @@ class EvidenceFactSheet(BaseModel):
     social_proof_snapshot: Dict[str, Any] = Field(default_factory=dict)
     coverage_status: str = "partial"
     detail_images_found: bool = False
+    raw_reviews: List[str] = Field(default_factory=list)
     visual_inventory: Optional[VisualInventory] = None
     forbidden_claims: ForbiddenClaims = Field(default_factory=ForbiddenClaims)
 

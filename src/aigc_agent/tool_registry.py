@@ -24,7 +24,9 @@ from .schemas import (
 )
 from .session import AskHumanRequest, ClarificationQuestion
 from .skill_engine import SkillPolicyGuard, SkillRegistry
+from .text_auto_judge import PII_EMAIL_RE, PII_PHONE_RE
 from .vector_layout import render_korean_vector_overlay
+from .video_critic import strip_audio_track
 
 
 REF_TOKEN_RE = re.compile(r"\{\{([a-zA-Z0-9_]+)\.([a-zA-Z0-9_]+)\}\}")
@@ -170,6 +172,18 @@ class UnifiedToolRegistry:
             ),
             (
                 ToolDefinition(
+                    name="preprocess_reviews",
+                    description="Clean, deduplicate, PII-redact, cluster themes, and balance positive/negative Coupang customer reviews before generating review_summary or USP.",
+                    executor_type=ToolExecutorType.LOCAL_DETERMINISTIC,
+                    parameters_schema={
+                        "raw_reviews": "optional list[str] (defaults to EvidenceFactSheet.raw_reviews)",
+                        "max_representative": "optional int (default 30)",
+                    },
+                ),
+                self._tool_preprocess_reviews,
+            ),
+            (
+                ToolDefinition(
                     name="generate_korean_copy",
                     description="Generate zero-hallucination structured Korean e-commerce copy JSON (title, summary, bullets, headline).",
                     executor_type=ToolExecutorType.CLOUD_API,
@@ -252,6 +266,23 @@ class UnifiedToolRegistry:
                     default_model_hint="text_edit",
                 ),
                 self._tool_semantic_ocr_text_edit,
+            ),
+            (
+                ToolDefinition(
+                    name="generate_video",
+                    description="Generate an I2V product motion video from a reference/hero frame via Seedance 2.5 / Wan 2.6 I2V, with automatic silent audio stripping for Coupang autoplay.",
+                    executor_type=ToolExecutorType.CLOUD_API,
+                    parameters_schema={
+                        "prompt": "str",
+                        "start_frame_path": "optional str (defaults to source/hero image)",
+                        "duration_sec": "optional int (default 5)",
+                        "size": "optional str (default '720p')",
+                        "silent": "optional bool (default True — strips audio track via ffmpeg)",
+                        "tool_hint": "optional str ('product_loop'|'hero_motion'|'tryon_motion'|'wan'|'fast')",
+                    },
+                    is_media=True,
+                ),
+                self._tool_generate_video,
             ),
             (
                 ToolDefinition(
@@ -545,8 +576,18 @@ class UnifiedToolRegistry:
         """Generate an SOP-governed text deliverable (title, usp, product_summary, review_summary, or custom)."""
         task_type = str(params.get("task_type") or "product_summary").strip()
         output_format = str(params.get("output_format") or ("list" if task_type == "usp" else "string")).strip().lower()
-        raw_reviews: List[str] = [str(r) for r in (params.get("raw_reviews") or []) if str(r).strip()]
+        prep_art = self.wm.artifacts.get("preprocessed_reviews") or {}
+        raw_reviews_src = (
+            params.get("raw_reviews")
+            or prep_art.get("representative_reviews")
+            or self.wm.fact_sheet.raw_reviews
+            or []
+        )
+        raw_reviews: List[str] = [str(r) for r in raw_reviews_src if str(r).strip()]
+        review_digest_str = str(params.get("review_digest") or prep_art.get("review_digest") or "")
         extra_req = str(params.get("extra_requirements") or "")
+        if review_digest_str and task_type in ("review_summary", "usp"):
+            extra_req = (f"{extra_req}\nPREPROCESSED REVIEW STATS: {review_digest_str}").strip()
         critic_feedback = str(params.get("critic_feedback") or "")
         task_id = str(params.get("_task_id") or f"text_{task_type}")
 
@@ -998,3 +1039,180 @@ class UnifiedToolRegistry:
             questions=questions,
         )
         return {"status": "awaiting_human", "ask_human_request": req.model_dump()}
+
+    async def _tool_preprocess_reviews(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        """Built-in deterministic Coupang review cleaning, deduplication, PII redaction & theme bucketing tool."""
+        raw_input = params.get("raw_reviews") or self.wm.fact_sheet.raw_reviews or []
+        max_rep = max(4, int(params.get("max_representative") or 30))
+
+        pos_cues = ("좋아", "만족", "예쁘", "깔끔", "고급", "추천", "마음에 들", "편해", "잘 쓰", "실용")
+        neg_cues = ("아쉽", "늦", "지연", "느렸", "불량", "파손", "부러", "작아", "불편", "별로", "실망", "허술")
+        theme_rules = {
+            "design_color": ("색상", "컬러", "디자인", "예쁘", "깔끔", "무광", "고급"),
+            "set_variety_usage": ("구성", "다양", "세트", "데일리", "실용", "모양", "쉐입"),
+            "shipping_delivery": ("배송", "지연", "늦", "느렸", "발송", "도착"),
+            "packaging": ("포장", "박스", "파손", "찌그러"),
+            "durability_quality": ("불량", "부러", "마감", "스크래치", "기스", "튼튼", "소재"),
+            "size_fit": ("크기", "사이즈", "작", "크"),
+        }
+        rating_re = re.compile(r"\[(\d(?:\.\d)?)\s*★?\]")
+
+        seen_norm: set[str] = set()
+        cleaned: List[str] = []
+        pii_redacted = 0
+        pos_list: List[str] = []
+        neg_list: List[str] = []
+        neu_list: List[str] = []
+        theme_counts: Dict[str, int] = {k: 0 for k in theme_rules}
+        neg_theme_counts: Dict[str, int] = {k: 0 for k in theme_rules}
+
+        for item in raw_input:
+            txt = str(item or "").strip()
+            if len(txt) < 4:
+                continue
+            redacted = PII_PHONE_RE.sub("[REDACTED_PHONE]", txt)
+            redacted = PII_EMAIL_RE.sub("[REDACTED_EMAIL]", redacted)
+            if redacted != txt:
+                pii_redacted += 1
+            norm_key = re.sub(r"\s+", "", redacted.lower())
+            if norm_key in seen_norm:
+                continue
+            seen_norm.add(norm_key)
+            cleaned.append(redacted)
+
+            low = redacted.lower()
+            m_star = rating_re.search(redacted)
+            star_val = float(m_star.group(1)) if m_star else None
+            has_neg = any(k in low for k in neg_cues) or (star_val is not None and star_val <= 3.0)
+            has_pos = any(k in low for k in pos_cues) or (star_val is not None and star_val >= 4.0)
+
+            for tname, kws in theme_rules.items():
+                if any(k in low for k in kws):
+                    theme_counts[tname] += 1
+                    if has_neg:
+                        neg_theme_counts[tname] += 1
+
+            if has_neg:
+                neg_list.append(redacted)
+            elif has_pos:
+                pos_list.append(redacted)
+            else:
+                neu_list.append(redacted)
+
+        # Balanced representative selection: reserve up to 40% slots for negative/mixed reviews so recurring complaints are never lost!
+        neg_quota = min(len(neg_list), max(2, int(max_rep * 0.4)))
+        pos_quota = min(len(pos_list), max_rep - neg_quota)
+        rem_quota = max(0, max_rep - neg_quota - pos_quota)
+        representative = neg_list[:neg_quota] + pos_list[:pos_quota] + neu_list[:rem_quota]
+        if len(representative) < max_rep:
+            extra = [r for r in cleaned if r not in representative]
+            representative.extend(extra[: max_rep - len(representative)])
+
+        active_themes = {k: v for k, v in theme_counts.items() if v > 0}
+        active_neg_themes = {k: v for k, v in neg_theme_counts.items() if v > 0}
+        digest = (
+            f"total_raw={len(raw_input)}, deduped={len(cleaned)}, pii_redacted={pii_redacted}, "
+            f"positive={len(pos_list)}, negative_or_mixed={len(neg_list)}, neutral={len(neu_list)}, "
+            f"themes={active_themes}, negative_themes={active_neg_themes}"
+        )
+        out = {
+            "total_raw": len(raw_input),
+            "deduped_count": len(cleaned),
+            "pii_redacted_count": pii_redacted,
+            "positive_count": len(pos_list),
+            "negative_or_mixed_count": len(neg_list),
+            "neutral_count": len(neu_list),
+            "theme_counts": active_themes,
+            "negative_theme_counts": active_neg_themes,
+            "representative_reviews": representative,
+            "review_digest": digest,
+            "cost_usd": 0.0,
+        }
+        self.wm.artifacts["preprocessed_reviews"] = out
+        self.wm.add_message("tool", f"preprocess_reviews -> {digest}")
+        return out
+
+    async def _tool_generate_video(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        """Generate an I2V product motion video with automatic silent audio stripping for Coupang autoplay."""
+        async with self.media_sem:
+            raw_start = (
+                params.get("start_frame_path")
+                or params.get("reference_image_path")
+                or params.get("image_path")
+                or self.source_image_path
+            )
+            if not raw_start:
+                raise ValueError("generate_video requires a start_frame_path or source_image_path (strictly I2V).")
+            start_frame = Path(str(raw_start)).expanduser().resolve()
+            if not start_frame.exists():
+                raise FileNotFoundError(f"Start frame not found for generate_video: {start_frame}")
+
+            task_id = str(params.get("_task_id") or "video")
+            attempt = int(params.get("_attempt") or 1)
+            suffix = "" if attempt == 1 else f"_try{attempt}"
+            video_dir = self.output_dir / "ai_videos"
+            video_dir.mkdir(parents=True, exist_ok=True)
+            raw_mp4 = video_dir / f"{task_id}{suffix}_raw.mp4"
+            final_mp4 = video_dir / f"{task_id}{suffix}_silent.mp4"
+
+            prompt = str(params.get("prompt") or "")
+            duration_sec = int(params.get("duration_sec") or 5)
+            size = str(params.get("size") or "720p")
+            silent = bool(params.get("silent", True))
+            route = self.model_router.select_video_model(
+                tool_hint=str(params.get("tool_hint") or ""),
+                quality_tier=self.quality_tier,
+                explicit_model=params.get("model"),
+            )
+            gen_res = await self.client.generate_video_with_fallback(
+                prompt=prompt,
+                start_frame_path=start_frame,
+                output_path=raw_mp4,
+                primary_model=route.selected_model,
+                start_frame_url=params.get("start_frame_url"),
+                duration_sec=duration_sec,
+                size=size,
+            )
+            actual_path = Path(gen_res.get("output_path") or raw_mp4)
+            if silent and actual_path.exists():
+                strip_audio_track(actual_path, final_mp4)
+                delivered_path = final_mp4
+            else:
+                delivered_path = actual_path
+
+            cost = self.costs.record_video(task_id, gen_res["model"], self.model_router)
+            parent_id = str(params.get("_parent_one_id") or self.source_one_id)
+            node = LineageNode(
+                sku_key=self.wm.fact_sheet.product_key,
+                kind="video",
+                operation_type="generate_video",
+                tool_id="generate_video",
+                model_id=gen_res["model"],
+                parent_one_ids=[parent_id],
+                ancestor_one_ids=[self.source_one_id] if parent_id == self.source_one_id else [self.source_one_id, parent_id],
+                step=self._next_step(),
+                artifact_path=str(delivered_path),
+                prompt_hash=_hash_str(prompt),
+                input_args={
+                    "task_id": task_id,
+                    "start_frame_path": str(start_frame),
+                    "duration_sec": duration_sec,
+                    "silent": silent,
+                    "route_reason": route.route_reason,
+                    "cost_usd": round(cost, 6),
+                },
+            )
+            self.lineage.append(node)
+            self.wm.artifacts[task_id] = {"one_id": node.one_id, "path": str(delivered_path), "model": gen_res["model"]}
+            self.wm.add_message("tool", f"generate_video({task_id}) -> {delivered_path.name} via {gen_res['model']}")
+            return {
+                "one_id": node.one_id,
+                "path": str(delivered_path),
+                "raw_path": str(actual_path),
+                "model": gen_res["model"],
+                "duration_sec": duration_sec,
+                "silent": silent,
+                "route_reason": route.route_reason,
+                "cost_usd": round(cost, 6),
+                "prompt": prompt,
+            }

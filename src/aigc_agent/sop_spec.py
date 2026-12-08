@@ -44,6 +44,27 @@ class VisualEvalSpec(BaseModel):
     pass_score_threshold: float = Field(default=0.78, ge=0.50, le=0.95)
 
 
+class VideoEvalSpec(BaseModel):
+    """Declarative business SOP evaluation rules for a video deliverable (product_loop, hero_motion, tryon_motion, etc.)."""
+
+    min_duration_sec: Optional[float] = 2.0
+    max_duration_sec: Optional[float] = 15.0
+    require_silent: bool = True
+    required_aspect_ratio: Optional[str] = None
+    min_motion_delta: float = Field(
+        default=0.0,
+        ge=0.0,
+        le=1.0,
+        description="Minimum normalized inter-frame pixel delta required to catch frozen static videos (0 disables).",
+    )
+    drift_threshold: float = Field(default=0.78, ge=0.0, le=1.0)
+    required_operators: List[str] = Field(default_factory=list)
+    video_hard_vetoes: List[str] = Field(default_factory=list)
+    rubric_criteria: List[str] = Field(default_factory=list)
+    rubric_weights: Dict[str, float] = Field(default_factory=dict)
+    pass_score_threshold: float = Field(default=0.78, ge=0.50, le=0.95)
+
+
 def _union_str(a: List[str], b: List[str]) -> List[str]:
     out = list(a)
     for x in b:
@@ -104,16 +125,39 @@ def merge_visual_specs(base: VisualEvalSpec, overlay: VisualEvalSpec) -> VisualE
     )
 
 
+def merge_video_specs(base: VideoEvalSpec, overlay: VideoEvalSpec) -> VideoEvalSpec:
+    """Least-privilege / strictest-union merge of two VideoEvalSpecs."""
+    min_durs = [v for v in (base.min_duration_sec, overlay.min_duration_sec) if v is not None]
+    max_durs = [v for v in (base.max_duration_sec, overlay.max_duration_sec) if v is not None]
+    weights = dict(base.rubric_weights)
+    weights.update(overlay.rubric_weights)
+    return VideoEvalSpec(
+        min_duration_sec=max(min_durs) if min_durs else None,
+        max_duration_sec=min(max_durs) if max_durs else None,
+        require_silent=base.require_silent or overlay.require_silent,
+        required_aspect_ratio=overlay.required_aspect_ratio or base.required_aspect_ratio,
+        min_motion_delta=max(base.min_motion_delta, overlay.min_motion_delta),
+        drift_threshold=max(base.drift_threshold, overlay.drift_threshold),
+        required_operators=_union_str(base.required_operators, overlay.required_operators),
+        video_hard_vetoes=_union_str(base.video_hard_vetoes, overlay.video_hard_vetoes),
+        rubric_criteria=_union_str(base.rubric_criteria, overlay.rubric_criteria),
+        rubric_weights=weights,
+        pass_score_threshold=max(base.pass_score_threshold, overlay.pass_score_threshold),
+    )
+
+
 class SOPEvaluationPolicy(BaseModel):
     """Unified Multimodal SOP Evaluation Contract embedded in SKILL.md (`extended.evaluation_policy`).
 
-    Allows a single business SOP Skill to govern BOTH:
+    Allows a single business SOP Skill to govern:
     - Text deliverables (`title`, `usp`, `product_summary`, `review_summary`, or `*` global)
     - Visual deliverables (`callout_tag`, `infographic`, `hero_multi_item`, `tryon`, or `*` global)
+    - Video deliverables (`product_loop`, `hero_motion`, `tryon_motion`, or `*` global)
     """
 
     text_tasks: Dict[str, TextTaskEvalSpec] = Field(default_factory=dict)
     visual_archetypes: Dict[str, VisualEvalSpec] = Field(default_factory=dict)
+    video_archetypes: Dict[str, VideoEvalSpec] = Field(default_factory=dict)
 
     def resolve_text_spec(self, task_type: str) -> TextTaskEvalSpec:
         global_spec = self.text_tasks.get("*") or TextTaskEvalSpec()
@@ -125,14 +169,22 @@ class SOPEvaluationPolicy(BaseModel):
         specific = self.visual_archetypes.get(archetype)
         return merge_visual_specs(global_spec, specific) if specific else global_spec
 
+    def resolve_video_spec(self, archetype: str) -> VideoEvalSpec:
+        global_spec = self.video_archetypes.get("*") or VideoEvalSpec()
+        specific = self.video_archetypes.get(archetype)
+        return merge_video_specs(global_spec, specific) if specific else global_spec
+
 
 def merge_evaluation_policies(policies: List[SOPEvaluationPolicy]) -> SOPEvaluationPolicy:
     """Merge multiple Skill SOPEvaluationPolicies (e.g. primary category SOP + campaign overlay SOP)."""
     merged_text: Dict[str, TextTaskEvalSpec] = {}
     merged_visual: Dict[str, VisualEvalSpec] = {}
+    merged_video: Dict[str, VideoEvalSpec] = {}
     for pol in policies:
         for tkey, tspec in pol.text_tasks.items():
             merged_text[tkey] = merge_text_specs(merged_text[tkey], tspec) if tkey in merged_text else tspec.model_copy(deep=True)
         for vkey, vspec in pol.visual_archetypes.items():
             merged_visual[vkey] = merge_visual_specs(merged_visual[vkey], vspec) if vkey in merged_visual else vspec.model_copy(deep=True)
-    return SOPEvaluationPolicy(text_tasks=merged_text, visual_archetypes=merged_visual)
+        for vid_key, vid_spec in pol.video_archetypes.items():
+            merged_video[vid_key] = merge_video_specs(merged_video[vid_key], vid_spec) if vid_key in merged_video else vid_spec.model_copy(deep=True)
+    return SOPEvaluationPolicy(text_tasks=merged_text, visual_archetypes=merged_visual, video_archetypes=merged_video)

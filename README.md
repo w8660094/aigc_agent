@@ -72,3 +72,11 @@ Every business vertical can define **both generation standards and evaluation st
 ```bash
 .venv/bin/python scripts/import_sop.py --sop-file path/to/business_sop.md --skill-name sop-my-category
 ```
+
+## L1 Judge Operators, Coupang Review Tool, Video Pipeline & Batch Budget Guard
+
+- **Coupang Review Tool (`preprocess_reviews`)**: Built-in `UnifiedToolRegistry` deterministic tool that cleans, deduplicates, PII-redacts, clusters themes, and balances positive/negative Coupang reviews from `EvidenceFactSheet.raw_reviews`.
+- **L1 Lightweight Judge Operators (`src/aigc_agent/l1_judge_operators.py`)**: O(N) Aho-Corasick Coupang compliance lexicon veto, semantic char-ngram/embedding USP dedup, `review_summary` recurring negative-theme coverage veto, and visual L1 exposure & NSFW/watermark guards.
+- **Text Calibration & Pairwise Judge (`scripts/calibrate_text_auto_judge.py`)**: Calibrates `TextAutoJudgeEngine` (+ L1 operators) against Coupang gold cases (`title`, `usp`, `product_summary`, `review_summary`), plus AB/BA debiased `pairwise_compare_texts()`.
+- **Full Video Pipeline (`src/aigc_agent/video_auto_judge.py`, `generate_video`)**: I2V routing (Seedance 2.5 / Wan 2.6 I2V) with automatic `ffmpeg` audio stripping (`-an`), L0 probe/silent hard-veto, L1 5-frame motion/DINOv2 drift guard, and L2 5-dim VLM Temporal Rubric driven by `SOPEvaluationPolicy.video_archetypes`.
+- **Orchestrator Batch Runner (`scripts/run_batch.py`)**: Runs multi-SKU Coupang batches on `DAGReActOrchestrator` with checkpoint resume and hard `--max-budget-usd` circuit breaker.

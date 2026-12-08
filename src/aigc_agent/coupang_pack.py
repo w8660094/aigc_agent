@@ -89,6 +89,17 @@ def load_coupang_product_pack(
             f"Main product image not found for {product_key}. Pass explicit main_image_path."
         )
 
+    # Optional Coupang customer reviews parsed cleanly into raw_reviews for `preprocess_reviews` & `review_summary`
+    raw_reviews: List[str] = []
+    for rv in raw.get("reviews") or []:
+        if isinstance(rv, str) and rv.strip():
+            raw_reviews.append(rv.strip())
+        elif isinstance(rv, dict):
+            txt = str(rv.get("content") or rv.get("text") or rv.get("body") or rv.get("comment") or "").strip()
+            rating = rv.get("rating") or rv.get("stars")
+            if txt:
+                raw_reviews.append(f"[{rating}★] {txt}" if rating is not None else txt)
+
     seller = raw.get("seller") or {}
     fact_sheet = EvidenceFactSheet(
         product_key=product_key,
@@ -104,6 +115,7 @@ def load_coupang_product_pack(
         social_proof_snapshot=raw.get("rating") or {},
         coverage_status=str(coverage.get("status") or "partial"),
         detail_images_found=detail_images_found,
+        raw_reviews=raw_reviews,
         forbidden_claims=ForbiddenClaims(
             missing_fields=missing_fields,
             banned_inferences=banned_inferences,

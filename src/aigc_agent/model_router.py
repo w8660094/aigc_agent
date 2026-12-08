@@ -35,6 +35,7 @@ class CostAccumulator(BaseModel):
     total_prompt_tokens: int = 0
     total_completion_tokens: int = 0
     image_calls: int = 0
+    video_calls: int = 0
     llm_calls: int = 0
     breakdown: List[Dict[str, Any]] = Field(default_factory=list)
 
@@ -77,6 +78,27 @@ class CostAccumulator(BaseModel):
         self.breakdown.append(
             {
                 "kind": "image",
+                "phase": phase,
+                "model": model_id,
+                "count": count,
+                "cost_usd": round(cost, 6),
+            }
+        )
+        return cost
+
+    def record_video(
+        self,
+        phase: str,
+        model_id: str,
+        router: "ModelCatalogRouter",
+        count: int = 1,
+    ) -> float:
+        cost = router.estimate_video_cost(model_id, count=count)
+        self.video_calls += count
+        self.total_cost_usd = round(self.total_cost_usd + cost, 6)
+        self.breakdown.append(
+            {
+                "kind": "video",
                 "phase": phase,
                 "model": model_id,
                 "count": count,
@@ -150,6 +172,34 @@ DEFAULT_OPENLUX_CATALOG: List[ModelCapabilityEntry] = [
         effort="fast",
         est_unit_cost_usd=0.025,
         fallback_models=["gpt-image-2.5-sunburst"],
+    ),
+    # --- I2V Video Generation Models ---
+    ModelCapabilityEntry(
+        model_id="doubao-seedance-2-5-flash-261115",
+        family="seedance",
+        modalities=["i2v"],
+        strengths=["product_loop", "fast_i2v", "ecommerce_autoplay"],
+        effort="fast",
+        est_unit_cost_usd=0.18,
+        fallback_models=["doubao-seedance-2-5-260628", "wan2.6-i2v"],
+    ),
+    ModelCapabilityEntry(
+        model_id="doubao-seedance-2-5-260628",
+        family="seedance",
+        modalities=["i2v"],
+        strengths=["product_loop", "hero_motion", "high_fidelity_i2v"],
+        effort="high",
+        est_unit_cost_usd=0.30,
+        fallback_models=["doubao-seedance-2-5-flash-261115", "wan2.6-i2v"],
+    ),
+    ModelCapabilityEntry(
+        model_id="wan2.6-i2v",
+        family="wan",
+        modalities=["i2v"],
+        strengths=["product_loop", "tryon_motion", "smooth_camera"],
+        effort="medium",
+        est_unit_cost_usd=0.22,
+        fallback_models=["doubao-seedance-2-5-flash-261115"],
     ),
     # --- LLM / VLM Models ---
     ModelCapabilityEntry(
@@ -408,7 +458,35 @@ class ModelCatalogRouter:
             + completion_tokens * entry.completion_price_per_1m
         ) / 1_000_000.0
 
+    def select_video_model(
+        self,
+        tool_hint: str = "",
+        quality_tier: QualityTier = "quality",
+        explicit_model: Optional[str] = None,
+    ) -> ModelRouteDecision:
+        if explicit_model:
+            entry = self._catalog.get(explicit_model)
+            return ModelRouteDecision(
+                selected_model=explicit_model,
+                fallback_models=list(entry.fallback_models) if entry else ["doubao-seedance-2-5-flash-261115", "wan2.6-i2v"],
+                route_reason=f"Explicit video model override: {explicit_model}",
+                est_unit_cost_usd=entry.est_unit_cost_usd if entry else 0.20,
+            )
+        hint = (tool_hint or "").lower().strip()
+        if "wan" in hint:
+            return self._pick("wan2.6-i2v", "Explicit Wan I2V hint")
+        if quality_tier == "fast" or "fast" in hint or "flash" in hint:
+            return self._pick("doubao-seedance-2-5-flash-261115", "Fast/budget I2V routed to Seedance 2.5 Flash")
+        if "hero_motion" in hint or "high_fidelity" in hint:
+            return self._pick("doubao-seedance-2-5-260628", "High-fidelity I2V routed to Seedance 2.5")
+        return self._pick("doubao-seedance-2-5-flash-261115", "Default Coupang autoplay I2V routed to Seedance 2.5 Flash")
+
     def estimate_image_cost(self, model_id: str, count: int = 1) -> float:
         entry = self._catalog.get(model_id)
         unit = entry.est_unit_cost_usd if entry else 0.05
+        return unit * count
+
+    def estimate_video_cost(self, model_id: str, count: int = 1) -> float:
+        entry = self._catalog.get(model_id)
+        unit = entry.est_unit_cost_usd if entry else 0.20
         return unit * count

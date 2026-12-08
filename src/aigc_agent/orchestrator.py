@@ -9,6 +9,7 @@ from typing import Any, Callable, Dict, List, Optional
 from .auto_judge import AutoJudgeEngine
 from .coupang_pack import load_coupang_product_pack
 from .text_auto_judge import TextAutoJudgeEngine
+from .video_auto_judge import VideoAutoJudgeEngine
 from .critics import verify_korean_text_fields, verify_track_b_ocr_regions, vlm_critique_image, vlm_semantic_ocr
 from .harness_genome import HarnessArchive, HarnessGenome
 from .media_gateway import ComfyUIWorkflowExecutor, OpenLuxClient, SmallModelExecutor
@@ -81,6 +82,7 @@ class DAGReActOrchestrator:
         harness_archive: Optional[HarnessArchive] = None,
         judge_registrar: Optional[Callable[[AutoJudgeEngine], None]] = None,
         text_judge_registrar: Optional[Callable[[TextAutoJudgeEngine], None]] = None,
+        video_judge_registrar: Optional[Callable[[VideoAutoJudgeEngine], None]] = None,
     ) -> None:
         self.client = client
         self.skills = skill_registry
@@ -117,6 +119,11 @@ class DAGReActOrchestrator:
         self.text_auto_judge = TextAutoJudgeEngine(client, llm_model=llm_model)
         if text_judge_registrar is not None:
             text_judge_registrar(self.text_auto_judge)
+        self.video_auto_judge = VideoAutoJudgeEngine(
+            client, vlm_model=vlm_model, small_model_executor=small_model_executor
+        )
+        if video_judge_registrar is not None:
+            video_judge_registrar(self.video_auto_judge)
 
     @staticmethod
     def _infer_task_archetype(task: PlanTask, params: Dict[str, Any]) -> str:
@@ -444,12 +451,19 @@ class DAGReActOrchestrator:
                 elif cur_tool == "generate_text_artifact":
                     text_task_type = str(result.get("task_type") or cur_params.get("task_type") or "product_summary")
                     sop_text_spec = skill_bundle.merged_evaluation_policy.resolve_text_spec(text_task_type)
+                    prep_art = wm.artifacts.get("preprocessed_reviews") or {}
+                    eff_reviews = list(
+                        cur_params.get("raw_reviews")
+                        or prep_art.get("representative_reviews")
+                        or fact_sheet.raw_reviews
+                        or []
+                    )
                     t_judge_res = await self.text_auto_judge.evaluate_text(
                         task_type=text_task_type,
                         generated_output=result.get("content") or "",
                         source_facts=fact_sheet.model_dump(),
                         sop_spec=sop_text_spec,
-                        raw_reviews=list(cur_params.get("raw_reviews") or []),
+                        raw_reviews=eff_reviews,
                         task_goal=task.goal,
                         user_prompt=user_prompt,
                     )
@@ -457,6 +471,34 @@ class DAGReActOrchestrator:
                     if t_judge_res.rubric is not None:
                         result["text_judge_rubric"] = t_judge_res.rubric.model_dump()
                     verdict = t_judge_res.to_critic_verdict()
+
+                elif cur_tool == "generate_video":
+                    vid_path = result.get("path")
+                    vid_ref = anchor_img_path or (
+                        Path(str(cur_params.get("start_frame_path")))
+                        if cur_params.get("start_frame_path")
+                        else None
+                    )
+                    if vid_path and vid_ref and vid_ref.exists():
+                        vid_arch = str(cur_params.get("tool_hint") or "product_loop")
+                        sop_vid_spec = skill_bundle.merged_evaluation_policy.resolve_video_spec(vid_arch)
+                        v_judge_res = await self.video_auto_judge.evaluate_video(
+                            reference_image_path=vid_ref,
+                            video_path=vid_path,
+                            fact_sheet=fact_sheet,
+                            archetype=vid_arch,
+                            sop_video_spec=sop_vid_spec,
+                            work_dir=out_root / "ai_videos" / f"{task.task_id}_qa_try{attempt}",
+                            task_goal=task.goal,
+                            user_prompt=user_prompt,
+                        )
+                        result["video_probe"] = v_judge_res.probe.model_dump()
+                        result["video_contact_sheet_path"] = v_judge_res.contact_sheet_path
+                        result["video_drift_metrics"] = v_judge_res.drift_metrics
+                        result["video_judge_vetoed_by"] = v_judge_res.vetoed_by
+                        if v_judge_res.rubric is not None:
+                            result["video_judge_rubric"] = v_judge_res.rubric.model_dump()
+                        verdict = v_judge_res.to_critic_verdict()
 
                 elif cur_tool in (
                     "generate_image",
@@ -570,7 +612,11 @@ class DAGReActOrchestrator:
                     verdict=verdict,
                     working_memory=wm,
                     remaining_retries=remaining,
-                    available_fallback_models=self.fallback_image_models,
+                    available_fallback_models=(
+                        ["doubao-seedance-2-5-260628", "wan2.6-i2v", "doubao-seedance-2-5-flash-261115"]
+                        if cur_tool == "generate_video"
+                        else self.fallback_image_models
+                    ),
                 )
                 log_event(
                     f"react_repair_{task.task_id}",
@@ -665,6 +711,7 @@ class DAGReActOrchestrator:
                 "elapsed_sec": elapsed_sec,
                 "total_cost_usd": costs.total_cost_usd,
                 "image_calls": costs.image_calls,
+                "video_calls": costs.video_calls,
                 "llm_calls": costs.llm_calls,
                 "total_prompt_tokens": costs.total_prompt_tokens,
                 "total_completion_tokens": costs.total_completion_tokens,

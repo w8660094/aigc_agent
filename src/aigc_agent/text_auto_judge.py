@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import inspect
 import json
 import re
@@ -7,6 +8,7 @@ from typing import Any, Callable, Coroutine, Dict, List, Literal, Optional, Set,
 
 from pydantic import BaseModel, Field
 
+from .auto_judge import PairwiseJudgeResult
 from .critics import DIM_WEIGHT_RE, HANZI_RE, VOLATILE_NUM_RE
 from .judge_operators import COST_TIER_ORDER, JudgeCostTier, JudgeOperatorOutput, JudgeRole
 from .media_gateway import OpenLuxClient
@@ -764,3 +766,87 @@ class TextAutoJudgeEngine:
             llm_model=self.llm_model,
         )
         return await self.registry.run_pipeline(ctx)
+
+    async def pairwise_compare_texts(
+        self,
+        task_type: str,
+        candidate_a: Union[str, List[str], Dict[str, Any]],
+        candidate_b: Union[str, List[str], Dict[str, Any]],
+        source_facts: Union[str, Dict[str, Any]],
+        sop_spec: Optional[TextTaskEvalSpec] = None,
+        raw_reviews: Optional[List[str]] = None,
+        task_goal: str = "",
+    ) -> PairwiseJudgeResult:
+        """Position-Bias-Debiased Pairwise Blind A/B Text Judge (runs [A, B] and swapped [B, A] in parallel)."""
+        if self.client is None:
+            raise ValueError("OpenLuxClient is required for pairwise_compare_texts.")
+        spec = sop_spec or TextTaskEvalSpec()
+        checklist = TEXT_TASK_CHECKLISTS.get(task_type, TEXT_TASK_CHECKLISTS["product_summary"])
+        vetoes_md = (
+            "\nSOP HARD VETOES:\n" + "\n".join(f"- {v}" for v in spec.semantic_hard_vetoes)
+            if spec.semantic_hard_vetoes
+            else ""
+        )
+        sys_prompt = (
+            "You are an impartial blind A/B E-Commerce Copy Judge.\n"
+            "Inspect Candidate LEFT and Candidate RIGHT independently against the verified facts, raw reviews, and SOP.\n"
+            "A candidate with ZERO factual hallucinations, ZERO banned words, and ZERO omitted recurring negative reviews MUST beat one with ANY defect.\n"
+            f"{checklist}{vetoes_md}\n"
+            'Return STRICT JSON: {"left_defects": [str], "right_defects": [str], "winner": "LEFT"|"RIGHT"|"TIE", "confidence": float, "reasoning": str}'
+        )
+        facts_str = (
+            json.dumps(source_facts, ensure_ascii=False)
+            if isinstance(source_facts, dict)
+            else str(source_facts)
+        )
+        reviews_md = (
+            "\nRAW REVIEWS:\n" + "\n".join(f"- {r}" for r in (raw_reviews or [])[:25])
+            if raw_reviews
+            else ""
+        )
+
+        async def _single(left: Any, right: Any) -> Dict[str, Any]:
+            user_msg = (
+                f"TASK TYPE: {task_type}\nGOAL: {task_goal}\n"
+                f"VERIFIED FACTS: {facts_str[:2500]}{reviews_md}\n\n"
+                f"CANDIDATE LEFT:\n{json.dumps(left, ensure_ascii=False, indent=2)}\n\n"
+                f"CANDIDATE RIGHT:\n{json.dumps(right, ensure_ascii=False, indent=2)}\n"
+            )
+            return await self.client.chat_json(
+                model=self.llm_model,
+                messages=[
+                    {"role": "system", "content": sys_prompt},
+                    {"role": "user", "content": user_msg},
+                ],
+                temperature=0.0,
+            )
+
+        res_ab, res_ba = await asyncio.gather(_single(candidate_a, candidate_b), _single(candidate_b, candidate_a))
+
+        def _map_ab(raw: str) -> Literal["A", "B", "tie"]:
+            u = (raw or "").strip().upper()
+            return "A" if u == "LEFT" else ("B" if u == "RIGHT" else "tie")
+
+        def _map_ba(raw: str) -> Literal["A", "B", "tie"]:
+            u = (raw or "").strip().upper()
+            return "B" if u == "LEFT" else ("A" if u == "RIGHT" else "tie")
+
+        c_ab = _map_ab(str(res_ab["data"].get("winner", "TIE")))
+        c_ba = _map_ba(str(res_ba["data"].get("winner", "TIE")))
+        consistent = c_ab == c_ba
+        winner: Literal["A", "B", "tie"] = c_ab if consistent else "tie"
+        conf = (
+            round((float(res_ab["data"].get("confidence", 0.7)) + float(res_ba["data"].get("confidence", 0.7))) / 2.0, 3)
+            if consistent
+            else 0.0
+        )
+        return PairwiseJudgeResult(
+            winner=winner,
+            position_consistent=consistent,
+            pass_ab_choice=c_ab,
+            pass_ba_mapped_choice=c_ba,
+            confidence=conf,
+            reasoning_ab=str(res_ab["data"].get("reasoning") or ""),
+            reasoning_ba=str(res_ba["data"].get("reasoning") or ""),
+            judge_model=str(res_ab.get("model") or ""),
+        )

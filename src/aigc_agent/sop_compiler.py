@@ -16,9 +16,11 @@ from .sop_spec import SOPEvaluationPolicy, TextTaskEvalSpec, VisualEvalSpec
 DEFAULT_SOP_TOOLS: List[str] = [
     "read_skill_file",
     "curate_references",
+    "preprocess_reviews",
     "generate_korean_copy",
     "generate_text_artifact",
     "generate_image",
+    "generate_video",
     "edit_image",
     "touch_edit",
     "render_vector_overlay",
@@ -136,6 +138,8 @@ class SOPCompiler:
             "     * Map soft quality guidelines into `rubric_criteria` and optionally `rubric_weights` (summing to 1.0 over keys: fact_grounding, sop_adherence, distinctiveness_and_info_density, tone_and_fluency, conciseness_and_clarity).\n"
             "   - `visual_archetypes`: keyed by visual archetype (`*` for global image rules, `hero_multi_item`, `callout_tag`, `infographic`, `tryon`, `multi_ref_story`).\n"
             "     * Map `required_aspect_ratio`, `visual_hard_vetoes`, `rubric_criteria`, `rubric_weights`, `pass_score_threshold`.\n"
+            "   - `video_archetypes`: keyed by video archetype (`*`, `product_loop`, `hero_motion`, `tryon_motion`) if the SOP mentions video standards.\n"
+            "     * Map `min_duration_sec`, `max_duration_sec`, `require_silent`, `required_aspect_ratio`, `video_hard_vetoes`, `rubric_criteria`, `pass_score_threshold`.\n"
             "3. `unmappable_rules`: list any rule that requires external APIs / custom CV models / database lookup (e.g. 'check SKU inventory DB', 'verify brand logo Pantone Delta-E < 2.0').\n"
             "4. Preserve exact numbers, banned terms, and language from the SOP without inventing rules not present in the source.\n"
             f"Return STRICT JSON matching schema:\n{schema_json}"
