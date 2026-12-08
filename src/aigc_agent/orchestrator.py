@@ -6,6 +6,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
+from .auto_judge import AutoJudgeEngine
 from .coupang_pack import load_coupang_product_pack
 from .critics import verify_korean_text_fields, verify_track_b_ocr_regions, vlm_critique_image, vlm_semantic_ocr
 from .harness_genome import HarnessArchive, HarnessGenome
@@ -107,6 +108,29 @@ class DAGReActOrchestrator:
         self.skill_router = ProgressiveSkillRouter(skill_registry, client, llm_model=llm_model)
         self.planner = DynamicTaskPlanner(client, llm_model=llm_model)
         self.react_decider = ReActDecisionAgent(client, llm_model=llm_model)
+        self.auto_judge = AutoJudgeEngine(client, vlm_model=vlm_model)
+
+    @staticmethod
+    def _infer_task_archetype(task: PlanTask, params: Dict[str, Any]) -> str:
+        hint = " ".join(
+            [
+                str(params.get("tool_hint") or ""),
+                str(task.task_id or ""),
+                str(task.title or ""),
+                str(task.goal or ""),
+            ]
+        ).lower()
+        if any(k in hint for k in ("callout", "画线", "tag图", "leader")):
+            return "callout_tag"
+        if any(k in hint for k in ("infographic", "信息图", "2x2", "2×2", "参数", "spec")):
+            return "infographic"
+        if any(k in hint for k in ("colorway", "色卡", "swatch")):
+            return "colorway_grid"
+        if any(k in hint for k in ("tryon", "try-on", "试戴", "佩戴", "wearing")):
+            return "tryon"
+        if any(k in hint for k in ("story", "scene_2", "scene2", "故事")):
+            return "multi_ref_story"
+        return "hero_multi_item"
 
     async def execute_complex_prompt(
         self,
@@ -419,12 +443,8 @@ class DAGReActOrchestrator:
                     img_path = result.get("path")
                     critic_ref = anchor_img_path or (Path(img_path) if img_path else None)
                     if img_path and Path(img_path).exists() and critic_ref and critic_ref.exists():
-                        expected_text = ""
-                        if (
-                            task.typography_mode == "track_b_native"
-                            and cur_tool != "render_vector_overlay"
-                            and enable_track_b_ocr_gate
-                        ):
+                        exp_lines: List[str] = []
+                        if task.typography_mode == "track_b_native" and cur_tool != "render_vector_overlay":
                             exp_lines = list(cur_params.get("expected_lines") or [])
                             if not exp_lines and "copy_fields" in task_outputs:
                                 cf = task_outputs["copy_fields"]
@@ -432,16 +452,12 @@ class DAGReActOrchestrator:
                                     str(cf.get("ai_hero_headline_ko") or ""),
                                     str(cf.get("ai_hero_subheadline_ko") or ""),
                                 ]
-                            expected_text = " / ".join(x for x in exp_lines if x)
-                            ocr_regions = await vlm_semantic_ocr(self.client, img_path, vlm_model=self.vlm_model)
-                            ocr_ok, ocr_diffs = verify_track_b_ocr_regions(ocr_regions, exp_lines)
-                            result["ocr_regions"] = ocr_regions
-                            result["ocr_ok"] = ocr_ok
-                            result["ocr_diffs"] = ocr_diffs
                         elif cur_tool == "render_vector_overlay":
-                            expected_text = (
-                                f"{cur_params.get('headline_ko', '')} / {cur_params.get('subheadline_ko', '')}"
-                            )
+                            exp_lines = [
+                                str(cur_params.get("headline_ko") or ""),
+                                str(cur_params.get("subheadline_ko") or ""),
+                            ]
+                        exp_lines = [x.strip() for x in exp_lines if x and x.strip()]
 
                         # For Stage-1 pure T2I anchor itself, skip reference-vs-self comparison if no source photo existed
                         if task.is_anchor and ref_img_path is None:
@@ -453,26 +469,39 @@ class DAGReActOrchestrator:
                                 suggested_fix="",
                             )
                         else:
-                            verdict = await vlm_critique_image(
-                                client=self.client,
+                            archetype = self._infer_task_archetype(task, cur_params)
+                            should_ocr = (
+                                enable_track_b_ocr_gate
+                                and cur_tool != "render_vector_overlay"
+                                and task.typography_mode == "track_b_native"
+                            )
+                            judge_res = await self.auto_judge.evaluate_image(
                                 reference_image_path=critic_ref,
                                 generated_image_path=img_path,
                                 fact_sheet=fact_sheet,
-                                expected_text_ko=expected_text,
-                                vlm_model=self.vlm_model,
+                                archetype=archetype,
+                                expected_aspect_ratio=str(cur_params.get("aspect_ratio") or effective_default_ar),
+                                expected_lines=exp_lines,
+                                forbid_text=False,
+                                run_ocr_gate=should_ocr,
                                 task_goal=task.goal,
                                 acceptance_criteria=task.acceptance_criteria,
                                 user_prompt=user_prompt,
                             )
+                            if judge_res.deterministic.ocr_checked:
+                                result["ocr_regions"] = judge_res.deterministic.ocr_regions
+                                result["ocr_ok"] = judge_res.deterministic.ocr_ok
+                                result["ocr_diffs"] = judge_res.deterministic.ocr_diffs
+                            result["judge_rubric"] = judge_res.rubric.model_dump()
+                            result["judge_archetype"] = archetype
+                            verdict = judge_res.to_critic_verdict()
                             if (
-                                task.typography_mode == "track_b_native"
-                                and cur_tool != "render_vector_overlay"
-                                and result.get("ocr_ok") is False
+                                should_ocr
+                                and judge_res.deterministic.ocr_ok is False
+                                and not verdict.suggested_fix
                             ):
-                                verdict.passed = False
-                                verdict.score = min(verdict.score, 0.5)
                                 verdict.suggested_fix = (
-                                    f"Track B OCR mismatch detected: {result.get('ocr_diffs')}. "
+                                    f"Track B OCR mismatch detected: {judge_res.deterministic.ocr_diffs}. "
                                     "Use surgical_edit or switch_strategy_to_vector."
                                 )
 

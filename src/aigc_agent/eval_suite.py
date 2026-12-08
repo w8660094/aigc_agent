@@ -7,6 +7,7 @@ from typing import Any, Dict, List, Literal, Optional
 from PIL import Image
 from pydantic import BaseModel, Field
 
+from .auto_judge import AutoJudgeEngine
 from .coupang_pack import load_coupang_product_pack
 from .critics import (
     verify_korean_text_fields,
@@ -345,6 +346,7 @@ async def run_l2_visual_capability_probes(
     budget_exhausted = False
     latencies: List[float] = []
     n_repeats = max(1, int(repeats))
+    judge = AutoJudgeEngine(client, vlm_model=vlm_model)
 
     for probe in selected:
         # Compile strictly SCOPED blueprint crutches for THIS probe's archetype (zero cross-archetype contamination!)
@@ -398,36 +400,24 @@ async def run_l2_visual_capability_probes(
                 call_cost = costs.record_image(probe.probe_id, model_id, router)
                 rep_cost += call_cost
 
-                ar_ok = _check_aspect_ratio(img_out, probe.expected_aspect_ratio)
-                ocr_ok: Optional[bool] = None
-                issues: List[str] = []
-                if not ar_ok:
-                    issues.append(f"ASPECT_RATIO_MISMATCH: expected {probe.expected_aspect_ratio}")
-
-                if probe.expected_lines and genome.control_knobs.enable_track_b_ocr_gate:
-                    regions = await vlm_semantic_ocr(client, img_out, vlm_model=vlm_model)
-                    ocr_ok, diffs = verify_track_b_ocr_regions(regions, probe.expected_lines)
-                    if not ocr_ok:
-                        issues.append(f"OCR_MISMATCH: {diffs}")
-
-                verdict = await vlm_critique_image(
-                    client=client,
+                judge_res = await judge.evaluate_image(
                     reference_image_path=ref_path,
                     generated_image_path=img_out,
                     fact_sheet=fact_sheet,
-                    expected_text_ko=" / ".join(probe.expected_lines),
-                    vlm_model=vlm_model,
+                    archetype=probe.archetype,
+                    expected_aspect_ratio=probe.expected_aspect_ratio,
+                    expected_lines=probe.expected_lines,
+                    forbid_text=(len(probe.expected_lines) == 0),
+                    run_ocr_gate=genome.control_knobs.enable_track_b_ocr_gate,
                     task_goal=probe.goal,
                     acceptance_criteria=probe.acceptance_criteria,
                     user_prompt=probe.goal,
                 )
-                issues.extend([f"{i.code}: {i.message}" for i in verdict.issues])
-                score = verdict.score
-                if not ar_ok:
-                    score = min(score, 0.65)
-                if ocr_ok is False:
-                    score = min(score, 0.50)
-                passed = verdict.passed and ar_ok and (ocr_ok is not False)
+                ar_ok = judge_res.deterministic.aspect_ratio_ok
+                ocr_ok = judge_res.deterministic.ocr_ok
+                issues = [f"{i.code}: {i.message}" for i in judge_res.issues]
+                score = judge_res.score
+                passed = judge_res.passed
                 lat = round(time.monotonic() - t_start, 2)
 
                 rep_scores.append(score)

@@ -7,7 +7,9 @@ from uuid import uuid4
 
 from pydantic import BaseModel, Field
 
+from .auto_judge import AutoJudgeEngine
 from .eval_suite import (
+    GOLDEN_VISUAL_PROBES,
     EvalSuiteReport,
     run_l0_deterministic_gate,
     run_l2_visual_capability_probes,
@@ -31,6 +33,7 @@ class CrutchAblationResult(BaseModel):
     decision: str  # "pruned" | "retained" | "skipped_budget"
     cost_usd: float = 0.0
     issues_summary: str = ""
+    pairwise_verdict: str = "skipped"  # "A(with_crutch)" | "B(without_crutch)" | "tie" | "skipped"
 
 
 class ModelUpgradeAdaptationReport(BaseModel):
@@ -88,6 +91,7 @@ class ModelUpgradeAdapter:
         extra_person_anchor: Optional[str | Path] = None,
         repeats: int = 1,
         min_promote_score: float = 0.80,
+        enable_pairwise_tiebreak: bool = True,
     ) -> ModelUpgradeAdaptationReport:
         out_root = Path(output_dir).expanduser().resolve()
         out_root.mkdir(parents=True, exist_ok=True)
@@ -207,8 +211,46 @@ class ModelUpgradeAdapter:
                 score_without = ab_outcome.score if ab_outcome else 0.0
                 delta = round(score_without - score_with, 4)
                 ab_issues = "; ".join((ab_outcome.issues if ab_outcome else [])[:2])
+                pairwise_verdict = "skipped"
 
-                if delta >= pruning_tolerance and (ab_outcome is not None and ab_outcome.passed):
+                # Blind Position-Swapped Pairwise A/B Tie-Break when pointwise delta is in the close zone!
+                base_outcome = next((o for o in fp_report.probe_outcomes if o.probe_id == probe_id), None)
+                pairwise_veto = False
+                if (
+                    enable_pairwise_tiebreak
+                    and delta >= pruning_tolerance
+                    and abs(delta) <= 0.06
+                    and ab_outcome is not None
+                    and ab_outcome.passed
+                    and base_outcome is not None
+                    and base_outcome.artifact_path
+                    and ab_outcome.artifact_path
+                    and Path(base_outcome.artifact_path).exists()
+                    and Path(ab_outcome.artifact_path).exists()
+                ):
+                    probe_spec = next((p for p in GOLDEN_VISUAL_PROBES if p.probe_id == probe_id), None)
+                    if probe_spec is not None:
+                        try:
+                            pw = await AutoJudgeEngine(self.client, vlm_model=self.vlm_model).pairwise_compare_images(
+                                reference_image_path=self.sample_image,
+                                image_a_path=base_outcome.artifact_path,
+                                image_b_path=ab_outcome.artifact_path,
+                                archetype=probe_spec.archetype,
+                                task_goal=probe_spec.goal,
+                                acceptance_criteria=probe_spec.acceptance_criteria,
+                            )
+                            if pw.winner == "A" and pw.position_consistent:
+                                pairwise_verdict = f"A(with_crutch,conf={pw.confidence})"
+                                pairwise_veto = True
+                                ab_issues = (ab_issues + " | " if ab_issues else "") + f"Pairwise veto: with_crutch preferred ({pw.reasoning_ab[:80]})"
+                            elif pw.winner == "B" and pw.position_consistent:
+                                pairwise_verdict = f"B(without_crutch,conf={pw.confidence})"
+                            else:
+                                pairwise_verdict = "tie"
+                        except Exception:
+                            pairwise_verdict = "error_skipped"
+
+                if delta >= pruning_tolerance and (ab_outcome is not None and ab_outcome.passed) and not pairwise_veto:
                     # Crutch is obsolete on the stronger base model -> PRUNE IT!
                     mod.enabled = False
                     if mod.module_id == "crutch_verbose_visual_director_blueprint":
@@ -235,6 +277,7 @@ class ModelUpgradeAdapter:
                         decision=decision,
                         cost_usd=ab_rep.total_cost_usd,
                         issues_summary=ab_issues,
+                        pairwise_verdict=pairwise_verdict,
                     )
                 )
 
@@ -287,17 +330,17 @@ class ModelUpgradeAdapter:
         md_lines += [
             "",
             "## 3. Leave-One-Crutch-Out Subtractive Pruning Results",
-            "| Crutch Module | Sunset Probe | With Crutch | Without Crutch | ΔScore | Decision | Tokens Saved | Diagnostics |",
-            "| --- | --- | ---: | ---: | ---: | --- | ---: | --- |",
+            "| Crutch Module | Sunset Probe | With Crutch | Without Crutch | ΔScore | Pairwise A/B | Decision | Tokens Saved | Diagnostics |",
+            "| --- | --- | ---: | ---: | ---: | --- | --- | ---: | --- |",
         ]
         for ab in ablation_results:
             diag = ab.issues_summary.replace("|", "/")[:120] if ab.issues_summary else "-"
             md_lines.append(
                 f"| `{ab.module_id}` | `{ab.probe_id}` | `{ab.score_with_crutch:.3f}` | "
-                f"`{ab.score_without_crutch:.3f}` | `{ab.delta_score:+.3f}` | **{ab.decision}** | `{ab.tokens_saved}` | {diag} |"
+                f"`{ab.score_without_crutch:.3f}` | `{ab.delta_score:+.3f}` | `{ab.pairwise_verdict}` | **{ab.decision}** | `{ab.tokens_saved}` | {diag} |"
             )
         if not ablation_results:
-            md_lines.append("| _(none executed)_ | - | - | - | - | - | 0 | - |")
+            md_lines.append("| _(none executed)_ | - | - | - | - | - | - | 0 | - |")
 
         report_path = out_root / f"model_upgrade_report_{candidate_model_id.replace('/', '_')}.md"
         report_path.write_text("\n".join(md_lines) + "\n", encoding="utf-8")
