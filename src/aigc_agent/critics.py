@@ -171,7 +171,7 @@ async def vlm_semantic_ocr(
     vlm_model: Optional[str] = None,
 ) -> List[Dict[str, str]]:
     """Replicates Lovart POST /v1/context/vision/ocr returning semantic position descriptions."""
-    uri = encode_image_data_uri(image_path)
+    uri = encode_image_data_uri(image_path, max_dim=1024, as_jpeg=True, jpeg_quality=88)
     prompt = (
         "Extract every visible text block in this image verbatim (preserving exact Korean/Chinese/English characters) "
         "along with a clear natural-language position description (e.g., 'top-left, line 1').\n"
@@ -258,8 +258,8 @@ async def vlm_critique_image(
     Adapts automatically to ANY image archetype (e-commerce hero, Try-On, Callout Tag Diagram,
     Spec/Comparison Infographic, Poster, Lifestyle) based on `task_goal` & `acceptance_criteria`.
     """
-    ref_uri = encode_image_data_uri(reference_image_path)
-    gen_uri = encode_image_data_uri(generated_image_path)
+    ref_uri = encode_image_data_uri(reference_image_path, max_dim=1024, as_jpeg=True, jpeg_quality=88)
+    gen_uri = encode_image_data_uri(generated_image_path, max_dim=1024, as_jpeg=True, jpeg_quality=88)
 
     expected_count = fact_sheet.visual_inventory.item_count if fact_sheet.visual_inventory else None
     criteria_block = (
@@ -271,12 +271,14 @@ async def vlm_critique_image(
         "Compare Image 1 (reference product/anchor) and Image 2 (AI generated design). "
         "Dynamically evaluate Image 2 according to the exact TASK GOAL and ACCEPTANCE CRITERIA:\n"
         "- For Try-On / Wearing shots: verify natural human anatomy (hands/hair/face), realistic physical scale of the product on the person, and faithful product shape/material/finish (for multi-item sets, wearing 1 representative item cleanly is valid if the goal asks to wear one).\n"
-        "- For Callout / Leader-Line Tag Diagrams: verify crisp non-crossing leader lines with anchor dots pointing accurately to the exact named physical features, and sharp readable labels with zero typos.\n"
-        "- For Spec / Comparison Infographics: verify clean grid alignment, crisp zero-typo text, visual clarity, and ZERO fabricated numbers/dimensions not in the verified product facts.\n"
-        "- For Standard E-Commerce Hero / Lifestyle photos: verify exact product count, shapes, finish, lighting, and zero stray watermarks/text when no text was requested.\n\n"
+        "- For Callout / Leader-Line Tag Diagrams: verify crisp non-crossing leader lines with high-contrast anchor dots pointing accurately to the exact named physical features on the product surface (never empty space or colliding on the same corner), and sharp readable labels with zero typos.\n"
+        "- For Spec / Comparison Infographics: verify clean grid alignment, photorealistic 3D product fidelity (not flat 2D silhouettes), crisp zero-typo text, ZERO unrequested callout leader lines/anchor dots unless asked, and ZERO fabricated numbers/dimensions not in the verified product facts.\n"
+        "- For Standard E-Commerce Hero / Lifestyle photos: verify exact product count, shapes, finish, lighting, and zero stray watermarks/leader lines/text when not requested.\n"
+        "- IMPORTANT: Penalize cross-archetype visual contamination (e.g., stray callout leader lines or white anchor dots in an infographic or studio shot, or flat cartoon silhouettes instead of photoreal products) as a blocker or major score deduction.\n\n"
         "Return STRICT JSON with keys:\n"
         '{"passed": bool, "score": float (0..1), "item_count_match": bool, '
         '"shape_and_finish_preserved": bool, "text_accurate": bool, '
+        '"sub_scores": {"fidelity": float, "composition": float, "typography_or_callouts": float, "cleanliness": float}, '
         '"issues": [{"code": str, "severity": "blocker"|"warning", "field": str, "message": str}], '
         '"suggested_fix": str}'
     )

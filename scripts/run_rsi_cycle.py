@@ -25,6 +25,8 @@ async def main() -> None:
     parser.add_argument("--propose-additive", action="store_true", help="Invoke Meta-Harness LLM proposer on curated failures")
     parser.add_argument("--min-failures", type=int, default=2)
     parser.add_argument("--min-positive", type=int, default=3)
+    parser.add_argument("--only-genome-id", default=None, help="Optionally scan only runs produced by this genome ID")
+    parser.add_argument("--no-dedup", action="store_true", help="Disable archive failure-code deduplication")
     args = parser.parse_args()
 
     curator = GEPATraceCurator()
@@ -32,6 +34,7 @@ async def main() -> None:
         args.outputs_root,
         min_failure_count=args.min_failures,
         min_positive_samples=args.min_positive,
+        only_genome_id=args.only_genome_id,
     )
     print("=== GEPA TRACE CURATION REPORT ===")
     print(curation.model_dump_json(indent=2))
@@ -48,7 +51,10 @@ async def main() -> None:
             sample_image=SAMPLE_IMG,
         )
         proposed = await proposer.propose_additive_evolution(
-            args.outputs_root, min_failure_count=args.min_failures
+            args.outputs_root,
+            min_failure_count=args.min_failures,
+            only_genome_id=args.only_genome_id,
+            deduplicate_archive=not args.no_dedup,
         )
         print("\n=== ADDITIVE RSI PROPOSAL ===")
         print(proposed.model_dump_json(indent=2) if proposed else "No recurring failure clusters to propose.")

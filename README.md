@@ -33,7 +33,7 @@ cp .env.example .env  # 填入 OPENLUX_API_KEY
 python3 -m venv .venv
 .venv/bin/pip install --no-build-isolation --no-deps -e .
 
-# 1. 运行全部 27 项单元测试（零 API 消耗）
+# 1. 运行全部 32 项单元测试（零 API 消耗）
 .venv/bin/pytest -v
 
 # 2. 单条复杂 Prompt 动态拆解为多步并行 DAG + 自动验证与自主 ReAct 修复（纯图文，不生成视频）

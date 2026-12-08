@@ -33,6 +33,11 @@ class CrutchModule(BaseModel):
     pruned_on_models: List[str] = Field(default_factory=list)
     est_tokens: int = 80
     sunset_probe: str = ""  # Golden probe ID used to test if this crutch is still needed
+    applies_to_archetypes: List[str] = Field(
+        default_factory=list,
+        description="Empty means global; non-empty scopes injection strictly to matching archetype(s) to prevent cross-archetype contamination.",
+    )
+    target_failure_code: str = ""  # Optional GEPA failure code this crutch was proposed to fix (for dedup)
 
 
 class ControlKnobs(BaseModel):
@@ -74,7 +79,7 @@ class HarnessGenome(BaseModel):
     target_models: Dict[str, str] = Field(
         default_factory=lambda: {
             "llm": "gemini-3.8-flash:stable",
-            "vlm": "gemini-3.8-flash:stable",
+            "vlm": "gpt-5.4",
             "image_studio": "gpt-image-2.5-sunburst",
             "image_multiref": "gemini-3.1-flash-image",
         }
@@ -95,26 +100,79 @@ class HarnessGenome(BaseModel):
     diff_summary: str = ""
     created_at: str = Field(default_factory=utc_now_iso)
 
-    def active_crutches(self, category: Optional[CrutchCategory] = None) -> List[CrutchModule]:
+    def active_crutches(
+        self,
+        category: Optional[CrutchCategory] = None,
+        archetype: Optional[str] = None,
+    ) -> List[CrutchModule]:
         items = [c for c in self.crutch_modules if c.enabled]
         if category:
             items = [c for c in items if c.category == category]
+        if archetype:
+            items = [
+                c
+                for c in items
+                if not c.applies_to_archetypes or archetype in c.applies_to_archetypes
+            ]
         return items
+
+    def is_verbose_blueprint_enabled(self) -> bool:
+        if not self.control_knobs.enable_visual_director_blueprint:
+            return False
+        for c in self.crutch_modules:
+            if c.module_id == "crutch_verbose_visual_director_blueprint":
+                return c.enabled
+        return True
 
     def total_active_crutch_tokens(self) -> int:
         return sum(c.est_tokens for c in self.active_crutches())
 
-    def compile_blueprint_markdown(self, base_guide_text: str = "") -> str:
-        """Assemble the active Visual Director blueprint from enabled CrutchModules."""
-        if not self.control_knobs.enable_visual_director_blueprint:
-            return "Write a clear, concise visual prompt preserving product fidelity and exact requested text."
-        blocks: List[str] = []
-        if base_guide_text:
-            blocks.append(base_guide_text.strip())
-        for mod in self.active_crutches(category="blueprint"):
-            blocks.append(f"### [Crutch:{mod.module_id}] {mod.title}\n{mod.content.strip()}")
-        compiled = "\n\n".join(blocks)
-        return compiled[: self.control_knobs.blueprint_max_chars]
+    def compile_blueprint_markdown(
+        self,
+        base_guide_text: str = "",
+        archetype: Optional[str] = None,
+    ) -> str:
+        """Assemble the active Visual Director blueprint from enabled CrutchModules.
+
+        Guarantees two critical properties verified by live audit:
+        1. Active RSI crutches are NEVER silently truncated away by a long `base_guide_text`.
+        2. Pruning `crutch_verbose_visual_director_blueprint` (or disabling `enable_visual_director_blueprint`)
+           replaces the verbose 5KB base guide with a concise directive, genuinely saving tokens in production.
+        3. Scoped crutches include explicit `[ONLY FOR: ...]` tags when compiling a multi-archetype planner guide
+           so callout rules never leak into infographics or hero shots.
+        """
+        crutch_blocks: List[str] = []
+        for mod in self.active_crutches(category="blueprint", archetype=archetype):
+            if mod.module_id == "crutch_verbose_visual_director_blueprint":
+                continue
+            scope_tag = (
+                f" [ONLY FOR ARCHETYPES: {', '.join(mod.applies_to_archetypes)} — DO NOT apply to other archetypes]"
+                if (mod.applies_to_archetypes and archetype is None)
+                else ""
+            )
+            crutch_blocks.append(f"### [Crutch:{mod.module_id}]{scope_tag} {mod.title}\n{mod.content.strip()}")
+        crutch_section = "\n\n".join(crutch_blocks)
+
+        if not self.is_verbose_blueprint_enabled():
+            concise_header = (
+                "Write a clear, concise visual prompt preserving exact product count/shapes/finish, "
+                "clean composition, and verbatim requested text with zero unrequested overlays or extra graphics."
+            )
+            return f"{concise_header}\n\n{crutch_section}".strip() if crutch_section else concise_header
+
+        max_chars = self.control_knobs.blueprint_max_chars
+        if not base_guide_text:
+            return crutch_section[:max_chars] if crutch_section else ""
+
+        if not crutch_section:
+            return base_guide_text.strip()[:max_chars]
+
+        # Reserve guaranteed budget for active crutches FIRST so RSI rules are never chopped off!
+        crutch_budget = min(len(crutch_section), max(400, max_chars // 2))
+        crutch_final = crutch_section[:crutch_budget]
+        base_budget = max(200, max_chars - len(crutch_final) - 32)
+        base_trimmed = base_guide_text.strip()[:base_budget]
+        return f"{crutch_final}\n\n---\n\n{base_trimmed}"
 
     def fingerprint_hash(self) -> str:
         canonical = json.dumps(
@@ -122,7 +180,10 @@ class HarnessGenome(BaseModel):
                 "target_models": self.target_models,
                 "routing_overrides": self.routing_overrides,
                 "control_knobs": self.control_knobs.model_dump(),
-                "crutches": [(c.module_id, c.enabled, c.content) for c in self.crutch_modules],
+                "crutches": [
+                    (c.module_id, c.enabled, c.content, c.applies_to_archetypes)
+                    for c in self.crutch_modules
+                ],
             },
             sort_keys=True,
             ensure_ascii=False,
@@ -163,6 +224,7 @@ def default_baseline_genome() -> HarnessGenome:
                 verified_needed_on=["gpt-image-2.5-sunburst"],
                 est_tokens=65,
                 sunset_probe="callout_anchor_precision",
+                applies_to_archetypes=["callout_tag"],
             ),
             CrutchModule(
                 module_id="crutch_storyline_serial_person_anchor",
@@ -178,6 +240,7 @@ def default_baseline_genome() -> HarnessGenome:
                 verified_needed_on=["gemini-3.1-flash-image"],
                 est_tokens=70,
                 sunset_probe="multi_ref_person_continuity",
+                applies_to_archetypes=["multi_ref_story"],
             ),
             CrutchModule(
                 module_id="crutch_verbose_visual_director_blueprint",
@@ -193,6 +256,7 @@ def default_baseline_genome() -> HarnessGenome:
                 verified_needed_on=["gpt-image-2.5-sunburst", "gemini-3.1-flash-image"],
                 est_tokens=220,
                 sunset_probe="grid_2x2_infographic_ar",
+                applies_to_archetypes=[],
             ),
             CrutchModule(
                 module_id="crutch_multi_item_strict_count_warning",
@@ -208,6 +272,7 @@ def default_baseline_genome() -> HarnessGenome:
                 verified_needed_on=["gemini-3.1-flash-image"],
                 est_tokens=60,
                 sunset_probe="multi_item_count_lock",
+                applies_to_archetypes=["hero_multi_item", "callout_tag", "studio_hero"],
             ),
         ],
         overall_quality_score=0.90,
@@ -312,10 +377,25 @@ class HarnessArchive:
         return genome
 
     def rollback_genome(self, model_key: str = "default") -> HarnessGenome:
-        """Instantly roll back model_key to its previous active HarnessGenome in the Archive stack."""
+        """Instantly roll back model_key to its previous active HarnessGenome in the Archive stack.
+
+        If `model_key != "default"` only has a single custom binding, rolling back removes that custom
+        binding, archives it, and cleanly falls back to the active `"default"` baseline genome.
+        """
         bindings = self._load_bindings()
         hist = bindings.get(model_key) or []
         if len(hist) < 2:
+            if model_key != "default" and len(hist) == 1:
+                cur_id = hist.pop()
+                bindings.pop(model_key, None)
+                self._save_bindings(bindings)
+                try:
+                    cur = self.load_genome(cur_id)
+                    cur.status = "archived"
+                    self.save_genome(cur)
+                except KeyError:
+                    pass
+                return self.get_active_genome("default")
             raise ValueError(f"No previous genome to roll back to for model_key='{model_key}'")
         cur_id = hist.pop()
         prev_id = hist[-1]

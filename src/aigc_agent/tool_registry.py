@@ -105,6 +105,8 @@ class UnifiedToolRegistry:
         cost_accumulator: Optional[CostAccumulator] = None,
         quality_tier: QualityTier = "quality",
         extra_reference_images: Optional[List[Dict[str, str]]] = None,
+        max_parallel_media_override: Optional[int] = None,
+        default_aspect_ratio: str = "1:1",
     ) -> None:
         self.client = client
         self.skills = skill_registry
@@ -127,7 +129,12 @@ class UnifiedToolRegistry:
         self.model_router = model_router or ModelCatalogRouter()
         self.costs = cost_accumulator or CostAccumulator()
         self.quality_tier: QualityTier = quality_tier
-        self._max_parallel_media = max(1, policy_guard.skill.tool_policy.max_parallel_media)
+        self.default_aspect_ratio = default_aspect_ratio or "1:1"
+        policy_max_parallel = max(1, policy_guard.skill.tool_policy.max_parallel_media)
+        if max_parallel_media_override is not None:
+            self._max_parallel_media = max(1, min(policy_max_parallel, int(max_parallel_media_override)))
+        else:
+            self._max_parallel_media = policy_max_parallel
         self._media_sem: Optional[asyncio.Semaphore] = None
         self._step_counter = 0
 
@@ -355,7 +362,7 @@ class UnifiedToolRegistry:
         return {"relative_path": rel_path, "content": content}
 
     async def _curate_single_ref(self, img_path: Path, role: ReferenceRole, idx: int) -> Dict[str, Any]:
-        uri = encode_image_data_uri(img_path)
+        uri = encode_image_data_uri(img_path, max_dim=1024, as_jpeg=True, jpeg_quality=88)
         fs: EvidenceFactSheet = self.wm.fact_sheet
         prompt = (
             f"Analyze this Korean e-commerce reference image (role='{role}') for '{fs.title_raw}'. "
@@ -582,7 +589,7 @@ class UnifiedToolRegistry:
                 reference_item_count=ref_item_count,
                 has_multi_ref=bool(extra_refs),
             )
-            aspect_ratio = str(params.get("aspect_ratio") or "1:1")
+            aspect_ratio = str(params.get("aspect_ratio") or self.default_aspect_ratio or "1:1")
 
             if is_t2i:
                 gen_res = await self.client.generate_image(

@@ -30,6 +30,7 @@ class CrutchAblationResult(BaseModel):
     tokens_saved: int
     decision: str  # "pruned" | "retained" | "skipped_budget"
     cost_usd: float = 0.0
+    issues_summary: str = ""
 
 
 class ModelUpgradeAdaptationReport(BaseModel):
@@ -83,8 +84,10 @@ class ModelUpgradeAdapter:
         max_budget_usd: float = 1.50,
         probe_ids: Optional[List[str]] = None,
         run_pruning: bool = True,
-        pruning_tolerance: float = -0.01,
+        pruning_tolerance: float = -0.02,
         extra_person_anchor: Optional[str | Path] = None,
+        repeats: int = 1,
+        min_promote_score: float = 0.80,
     ) -> ModelUpgradeAdaptationReport:
         out_root = Path(output_dir).expanduser().resolve()
         out_root.mkdir(parents=True, exist_ok=True)
@@ -115,13 +118,16 @@ class ModelUpgradeAdapter:
             max_budget_usd=max_budget_usd,
             vlm_model=self.vlm_model,
             extra_person_anchor=extra_person_anchor,
+            repeats=repeats,
         )
         spent_usd = round(spent_usd + fp_report.total_cost_usd, 6)
         self.archive.save_fingerprint(fp)
 
         # Step 2: Recompute Pareto Routing Matrix across ALL archived fingerprints (zero Python edits!)
         all_fps = self.archive.list_fingerprints()
-        new_routing = ModelCatalogRouter.recompute_pareto_routing_matrix(all_fps)
+        new_routing = ModelCatalogRouter.recompute_pareto_routing_matrix(
+            all_fps, min_acceptable_score=min_promote_score
+        )
         merged_routing = {k: list(v) for k, v in baseline.routing_overrides.items()}
         for arch, ranked in new_routing.items():
             prev = merged_routing.get(arch, [])
@@ -178,6 +184,8 @@ class ModelUpgradeAdapter:
                 for cm in ablated.crutch_modules:
                     if cm.module_id == mod.module_id:
                         cm.enabled = False
+                if mod.module_id == "crutch_verbose_visual_director_blueprint":
+                    ablated.control_knobs.enable_visual_director_blueprint = False
                 ab_rep, _ = await run_l2_visual_capability_probes(
                     client=self.client,
                     model_id=candidate_model_id,
@@ -191,15 +199,20 @@ class ModelUpgradeAdapter:
                     max_budget_usd=remaining_budget,
                     vlm_model=self.vlm_model,
                     extra_person_anchor=extra_person_anchor,
+                    repeats=repeats,
                 )
                 spent_usd = round(spent_usd + ab_rep.total_cost_usd, 6)
                 score_with = fp.probe_scores[probe_id]
-                score_without = ab_rep.probe_outcomes[0].score if ab_rep.probe_outcomes else 0.0
+                ab_outcome = ab_rep.probe_outcomes[0] if ab_rep.probe_outcomes else None
+                score_without = ab_outcome.score if ab_outcome else 0.0
                 delta = round(score_without - score_with, 4)
+                ab_issues = "; ".join((ab_outcome.issues if ab_outcome else [])[:2])
 
-                if delta >= pruning_tolerance and (ab_rep.probe_outcomes and ab_rep.probe_outcomes[0].passed):
+                if delta >= pruning_tolerance and (ab_outcome is not None and ab_outcome.passed):
                     # Crutch is obsolete on the stronger base model -> PRUNE IT!
                     mod.enabled = False
+                    if mod.module_id == "crutch_verbose_visual_director_blueprint":
+                        cand.control_knobs.enable_visual_director_blueprint = False
                     if candidate_model_id not in mod.pruned_on_models:
                         mod.pruned_on_models.append(candidate_model_id)
                     pruned_ids.append(mod.module_id)
@@ -221,8 +234,21 @@ class ModelUpgradeAdapter:
                         tokens_saved=mod.est_tokens if decision == "pruned" else 0,
                         decision=decision,
                         cost_usd=ab_rep.total_cost_usd,
+                        issues_summary=ab_issues,
                     )
                 )
+
+        # Gate FINAL adapted candidate genome through L0 Immutable Invariants ($0) before saving!
+        l0_cand = run_l0_deterministic_gate(
+            genome=cand,
+            skills_root=self.skills_root,
+            sample_product_json=self.sample_product_json,
+            sample_image=self.sample_image,
+        )
+        if not l0_cand.passed:
+            raise RuntimeError(f"Adapted candidate genome failed L0 invariants: {l0_cand.notes}")
+        cand.compliance_pass_rate = 1.0 if l0_cand.passed else 0.0
+        cand.eval_scores["_probe_pass_rate"] = fp.compliance_pass_rate
 
         # Finalize candidate genome & save to DGM Archive for HITL Approval
         cand.rationale = (
@@ -261,16 +287,17 @@ class ModelUpgradeAdapter:
         md_lines += [
             "",
             "## 3. Leave-One-Crutch-Out Subtractive Pruning Results",
-            "| Crutch Module | Sunset Probe | With Crutch | Without Crutch | ΔScore | Decision | Tokens Saved |",
-            "| --- | --- | ---: | ---: | ---: | --- | ---: |",
+            "| Crutch Module | Sunset Probe | With Crutch | Without Crutch | ΔScore | Decision | Tokens Saved | Diagnostics |",
+            "| --- | --- | ---: | ---: | ---: | --- | ---: | --- |",
         ]
         for ab in ablation_results:
+            diag = ab.issues_summary.replace("|", "/")[:120] if ab.issues_summary else "-"
             md_lines.append(
                 f"| `{ab.module_id}` | `{ab.probe_id}` | `{ab.score_with_crutch:.3f}` | "
-                f"`{ab.score_without_crutch:.3f}` | `{ab.delta_score:+.3f}` | **{ab.decision}** | `{ab.tokens_saved}` |"
+                f"`{ab.score_without_crutch:.3f}` | `{ab.delta_score:+.3f}` | **{ab.decision}** | `{ab.tokens_saved}` | {diag} |"
             )
         if not ablation_results:
-            md_lines.append("| _(none executed)_ | - | - | - | - | - | 0 |")
+            md_lines.append("| _(none executed)_ | - | - | - | - | - | 0 | - |")
 
         report_path = out_root / f"model_upgrade_report_{candidate_model_id.replace('/', '_')}.md"
         report_path.write_text("\n".join(md_lines) + "\n", encoding="utf-8")

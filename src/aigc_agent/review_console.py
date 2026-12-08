@@ -194,6 +194,7 @@ REVIEW_CONSOLE_HTML = """<!DOCTYPE html>
     <button class="tab" onclick="switchTab('dlq', this)">待人工审校 (DLQ)</button>
     <button class="tab" onclick="switchTab('passed', this)">已通过</button>
     <button class="tab" onclick="switchTab('evolve', this)">L4 Skill 自进化提案</button>
+    <button class="tab" onclick="switchTab('harness', this)">Harness RSI 基因与模型指纹</button>
   </div>
 </header>
 <main id="app">加载中...</main>
@@ -201,6 +202,44 @@ REVIEW_CONSOLE_HTML = """<!DOCTYPE html>
 let currentTab = 'all';
 async function loadData() {
   const app = document.getElementById('app');
+  if (currentTab === 'harness') {
+    const [gRes, fRes] = await Promise.all([fetch('/api/harness/genomes'), fetch('/api/harness/fingerprints')]);
+    const gData = await gRes.json();
+    const fData = await fRes.json();
+    const bindings = gData.active_bindings || {};
+    const bindHtml = Object.entries(bindings).map(([mk, gid]) =>
+      `<div class="row" style="padding:6px 0;border-bottom:1px solid var(--border)">
+        <span><strong>${escapeHtml(mk)}</strong> → <code>${escapeHtml(gid)}</code></span>
+        <button class="btn secondary" onclick="rollbackModel('${escapeAttr(mk)}')">一键回滚上一版</button>
+      </div>`
+    ).join('') || '<div class="muted">暂无活跃绑定</div>';
+    const fpHtml = (fData.fingerprints || []).map(fp =>
+      `<div class="card" style="margin-bottom:10px">
+        <div class="row"><strong>${escapeHtml(fp.model_id)}</strong><span class="badge info">均分 ${fp.overall_score} · $${fp.est_unit_cost_usd}/图 · ${fp.avg_latency_sec}s</span></div>
+        <div class="muted">${escapeHtml(JSON.stringify(fp.probe_scores || {}))}</div>
+      </div>`
+    ).join('') || '<div class="muted">暂无模型能力指纹（运行 scripts/adapt_new_model.py 生成）</div>';
+    const genHtml = (gData.genomes || []).map(g => {
+      const activeC = (g.crutch_modules || []).filter(c => c.enabled);
+      const prunedC = (g.crutch_modules || []).filter(c => !c.enabled);
+      return `<div class="card" style="margin-bottom:12px">
+        <div class="row">
+          <div><strong>${escapeHtml(g.genome_id)}</strong> <span class="muted">(${escapeHtml(g.evolution_kind)} · bind: ${escapeHtml(g.model_binding_key)})</span></div>
+          <span class="badge ${g.status==='active'?'ok':(g.status==='rejected'?'dlq':'info')}">${escapeHtml(g.status)} · Q=${g.overall_quality_score}</span>
+        </div>
+        <div class="muted">${escapeHtml(g.rationale || '')}</div>
+        <pre class="diff">Diff: ${escapeHtml(g.diff_summary || 'baseline')}\nActive Crutches (${activeC.length}): ${escapeHtml(activeC.map(c=>c.module_id+'['+(c.applies_to_archetypes.join(',')||'global')+']').join(', '))}\nPruned Crutches (${prunedC.length}): ${escapeHtml(prunedC.map(c=>c.module_id).join(', ') || 'none')}</pre>
+        ${g.status==='proposed' ? `<div class="row">
+          <button class="btn ok" onclick="reviewGenome('${escapeAttr(g.genome_id)}','approve')">审批并绑定上线</button>
+          <button class="btn danger" onclick="reviewGenome('${escapeAttr(g.genome_id)}','reject')">驳回候选基因</button>
+        </div>` : ''}
+      </div>`;
+    }).join('');
+    app.innerHTML = `<div class="card" style="margin-bottom:14px"><strong>当前活跃 (Model ↔ Genome) 绑定</strong>${bindHtml}</div>
+      <h3 style="margin:12px 0 8px">模型能力指纹 (ModelCapabilityFingerprints)</h3>${fpHtml}
+      <h3 style="margin:16px 0 8px">DGM 帕累托基因库 (Pareto Frontier: ${(gData.pareto_frontier_ids||[]).length})</h3>${genHtml}`;
+    return;
+  }
   if (currentTab === 'evolve') {
     const res = await fetch('/api/skills/proposals');
     const data = await res.json();
@@ -299,6 +338,15 @@ async function scanProposals(){
 }
 async function reviewProposal(pid, action){
   await fetch('/api/skills/proposals/'+pid+'/'+action, {method:'POST'});
+  loadData();
+}
+async function reviewGenome(gid, action){
+  await fetch('/api/harness/genomes/'+gid+'/'+action, {method:'POST'});
+  loadData();
+}
+async function rollbackModel(mk){
+  const r = await fetch('/api/harness/rollback/'+encodeURIComponent(mk), {method:'POST'});
+  if(!r.ok){ alert('回滚失败: ' + await r.text()); return; }
   loadData();
 }
 loadData();

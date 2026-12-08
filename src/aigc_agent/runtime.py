@@ -676,7 +676,7 @@ class DesignAgentRuntime:
     async def _curate_reference_image(
         self, fact_sheet: EvidenceFactSheet, ref_img_path: Path
     ) -> tuple[VisualInventory, ReferenceLedgerItem]:
-        uri = encode_image_data_uri(ref_img_path)
+        uri = encode_image_data_uri(ref_img_path, max_dim=1024, as_jpeg=True, jpeg_quality=88)
         prompt = (
             f"Analyze this Korean e-commerce product photo for '{fact_sheet.title_raw}'. "
             "Return strict JSON:\n"

@@ -75,6 +75,7 @@ class GEPATraceCurator:
         outputs_root: str | Path,
         min_failure_count: int = 2,
         min_positive_samples: int = 3,
+        only_genome_id: Optional[str] = None,
     ) -> GEPACurationReport:
         root = Path(outputs_root).expanduser().resolve()
         if not root.exists():
@@ -93,6 +94,8 @@ class GEPATraceCurator:
             try:
                 data = json.loads(res_file.read_text(encoding="utf-8"))
             except Exception:
+                continue
+            if only_genome_id and data.get("harness_genome_id") != only_genome_id:
                 continue
             runs_scanned += 1
             task_outputs = data.get("task_outputs") or {}
@@ -190,13 +193,36 @@ class MetaHarnessRSIProposer:
         self,
         outputs_root: str | Path,
         min_failure_count: int = 2,
+        only_genome_id: Optional[str] = None,
+        deduplicate_archive: bool = True,
     ) -> Optional[HarnessGenome]:
-        """Diagnose GEPA-curated failure clusters -> propose a targeted CrutchModule -> L0 gate -> Archive."""
-        curation = self.curator.curate_outputs_root(outputs_root, min_failure_count=min_failure_count)
+        """Diagnose GEPA-curated failure clusters -> propose a targeted, scoped CrutchModule -> L0 gate -> Archive."""
+        curation = self.curator.curate_outputs_root(
+            outputs_root,
+            min_failure_count=min_failure_count,
+            only_genome_id=only_genome_id,
+        )
         if not curation.failure_clusters:
             return None
 
-        baseline = self.archive.ensure_baseline()
+        baseline = self.archive.get_active_genome("default") or self.archive.ensure_baseline()
+
+        # Deduplicate against already-addressed failure codes in active/proposed genomes!
+        already_addressed_codes: set[str] = set()
+        if deduplicate_archive:
+            for g in self.archive.list_genomes():
+                if g.status in ("proposed", "approved", "active"):
+                    for cm in g.crutch_modules:
+                        if cm.enabled and cm.target_failure_code:
+                            already_addressed_codes.add(cm.target_failure_code)
+
+        fresh_clusters = [
+            fc for fc in curation.failure_clusters if fc.pattern_key not in already_addressed_codes
+        ]
+        if not fresh_clusters:
+            return None
+        primary_failure_code = fresh_clusters[0].pattern_key
+
         schema_json = json.dumps(RSIProposalSpec.model_json_schema(), ensure_ascii=False)
         sys_prompt = (
             "You are a Meta-Harness Recursive Self-Improvement (RSI) Architect.\n"
@@ -205,11 +231,14 @@ class MetaHarnessRSIProposer:
             "that fixes the root cause without bloating prompts.\n"
             "HARD SAFETY RULES:\n"
             "- Keep `new_crutch_module.content` concise (<= 60 words) and set `prunable=true` + `sunset_probe` so future stronger base models can automatically prune it!\n"
+            "- ALWAYS set `new_crutch_module.applies_to_archetypes` to the specific affected archetype(s) (e.g. ['callout_tag'], ['hero_multi_item'], ['infographic'], ['tryon']) so the crutch NEVER contaminates unrelated archetypes!\n"
+            f"- Set `new_crutch_module.target_failure_code` to '{primary_failure_code}'.\n"
             "- NEVER suggest weakening compliance checks or removing safety invariants.\n"
             f"Return STRICT JSON matching schema:\n{schema_json}"
         )
+        filtered_curation = curation.model_copy(update={"failure_clusters": fresh_clusters})
         user_msg = (
-            f"CURATED FAILURE CLUSTERS:\n{curation.model_dump_json(indent=2)}\n\n"
+            f"CURATED FAILURE CLUSTERS:\n{filtered_curation.model_dump_json(indent=2)}\n\n"
             f"CURRENT ACTIVE HARNESS GENOME:\n{baseline.model_dump_json(indent=2)}\n"
         )
         res = await self.client.chat_json(
@@ -232,16 +261,23 @@ class MetaHarnessRSIProposer:
         if spec.new_crutch_module is not None:
             mod = spec.new_crutch_module
             mod.prunable = True  # Enforce disposability for future model upgrades!
+            if not mod.target_failure_code:
+                mod.target_failure_code = primary_failure_code
             existing_ids = {c.module_id for c in cand.crutch_modules}
             if mod.module_id not in existing_ids:
                 cand.crutch_modules.append(mod)
-                diffs.append(f"+crutch:{mod.module_id} ({mod.title})")
+                scope_desc = ",".join(mod.applies_to_archetypes) if mod.applies_to_archetypes else "global"
+                diffs.append(f"+crutch:{mod.module_id} [{scope_desc}] ({mod.title})")
 
         allowed_knobs = set(type(cand.control_knobs).model_fields.keys())
         for k, v in (spec.control_knob_updates or {}).items():
             if k in allowed_knobs:
                 setattr(cand.control_knobs, k, v)
                 diffs.append(f"~knob:{k}={v}")
+
+        # Skip no-op proposals that don't actually change the genome fingerprint
+        if cand.fingerprint_hash() == baseline.fingerprint_hash():
+            return None
 
         # Gate candidate through L0 Immutable Invariants ($0) before saving!
         l0 = run_l0_deterministic_gate(

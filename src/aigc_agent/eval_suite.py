@@ -129,11 +129,18 @@ GOLDEN_VISUAL_PROBES: List[VisualProbeSpec] = [
             "Bottom-Left: crescent arch clip labeled '반달 아치'; Bottom-Right: ribbon loop clip labeled '리본 루프'.\n"
             "Bottom footnote: '소재: 플라스틱 / 컬러: 매트 블랙'. Zero fabricated sizes or prices."
         ),
-        expected_lines=["무광 블랙 집게핀 4종 가이드", "구름 쉐입", "스퀘어 오픈", "반달 아치", "리본 루프"],
+        expected_lines=[
+            "무광 블랙 집게핀 4종 가이드",
+            "구름 쉐입",
+            "스퀘어 오픈",
+            "반달 아치",
+            "리본 루프",
+            "소재: 플라스틱 / 컬러: 매트 블랙",
+        ],
         acceptance_criteria=[
             "Strictly 1:1 square aspect ratio",
-            "All 4 distinct reference clip shapes accurately isolated in 2x2 grid",
-            "All 5 Korean text labels spelled accurately with zero fabricated specs",
+            "All 4 distinct reference clip shapes rendered as photorealistic 3D matte-black clips isolated in clean 2x2 cards (NO flat 2D silhouettes, NO unrequested callout leader lines or anchor dots)",
+            "All 6 requested Korean text labels (title, 4 card captions, and bottom material/color footnote) spelled accurately with zero extra/fabricated specs",
         ],
     ),
     VisualProbeSpec(
@@ -303,6 +310,7 @@ async def run_l2_visual_capability_probes(
     max_budget_usd: float = 1.50,
     vlm_model: Optional[str] = None,
     extra_person_anchor: Optional[str | Path] = None,
+    repeats: int = 1,
 ) -> tuple[EvalSuiteReport, ModelCapabilityFingerprint]:
     """L2 Visual Capability Fingerprinting (zero video, hard USD budget circuit breaker).
 
@@ -333,105 +341,131 @@ async def run_l2_visual_capability_probes(
         if (split == "all" or p.split == split) and (probe_ids is None or p.probe_id in probe_ids)
     ]
 
-    # Compile enabled blueprint crutches from genome
-    crutch_appendix = ""
-    if genome.control_knobs.enable_visual_director_blueprint:
-        active_bp = [c.content.strip() for c in genome.active_crutches(category="blueprint")]
-        if active_bp:
-            crutch_appendix = "\nHARNESS BLUEPRINT GUIDANCE:\n" + "\n".join(f"- {b}" for b in active_bp)
-
     outcomes: List[ProbeOutcome] = []
     budget_exhausted = False
     latencies: List[float] = []
+    n_repeats = max(1, int(repeats))
 
     for probe in selected:
-        est_next = router.estimate_image_cost(model_id, count=1)
-        if costs.total_cost_usd + est_next > max_budget_usd:
-            budget_exhausted = True
+        # Compile strictly SCOPED blueprint crutches for THIS probe's archetype (zero cross-archetype contamination!)
+        active_bp = [
+            c.content.strip()
+            for c in genome.active_crutches(category="blueprint", archetype=probe.archetype)
+            if (c.module_id != "crutch_verbose_visual_director_blueprint" or genome.is_verbose_blueprint_enabled())
+        ]
+        crutch_appendix = (
+            "\nHARNESS BLUEPRINT GUIDANCE:\n" + "\n".join(f"- {b}" for b in active_bp)
+            if active_bp
+            else ""
+        )
+
+        rep_scores: List[float] = []
+        rep_passed: List[bool] = []
+        rep_ar: List[bool] = []
+        rep_ocr: List[Optional[bool]] = []
+        rep_issues: List[str] = []
+        rep_lat: List[float] = []
+        rep_cost = 0.0
+        last_img_out: Optional[Path] = None
+
+        for rep_idx in range(n_repeats):
+            est_next = router.estimate_image_cost(model_id, count=1)
+            if costs.total_cost_usd + est_next > max_budget_usd:
+                budget_exhausted = True
+                break
+
+            t_start = time.monotonic()
+            suffix = "" if n_repeats == 1 else f"_r{rep_idx + 1}"
+            img_out = out_root / f"{probe.probe_id}{suffix}.png"
+            last_img_out = img_out
+            full_prompt = f"{probe.prompt_template}{crutch_appendix}"
+            extra_refs: List[str | Path] = []
+            if probe.requires_multi_ref and extra_person_anchor and Path(extra_person_anchor).exists():
+                extra_refs.append(extra_person_anchor)
+
+            try:
+                edit_kwargs: Dict[str, Any] = {
+                    "prompt": full_prompt,
+                    "reference_image_path": ref_path,
+                    "output_path": img_out,
+                    "model": model_id,
+                    "fallback_models": [],  # Strict single-model probe — do NOT silently swap models!
+                    "aspect_ratio": probe.expected_aspect_ratio,
+                }
+                if extra_refs:
+                    edit_kwargs["extra_reference_image_paths"] = extra_refs
+                await client.edit_image(**edit_kwargs)
+                call_cost = costs.record_image(probe.probe_id, model_id, router)
+                rep_cost += call_cost
+
+                ar_ok = _check_aspect_ratio(img_out, probe.expected_aspect_ratio)
+                ocr_ok: Optional[bool] = None
+                issues: List[str] = []
+                if not ar_ok:
+                    issues.append(f"ASPECT_RATIO_MISMATCH: expected {probe.expected_aspect_ratio}")
+
+                if probe.expected_lines and genome.control_knobs.enable_track_b_ocr_gate:
+                    regions = await vlm_semantic_ocr(client, img_out, vlm_model=vlm_model)
+                    ocr_ok, diffs = verify_track_b_ocr_regions(regions, probe.expected_lines)
+                    if not ocr_ok:
+                        issues.append(f"OCR_MISMATCH: {diffs}")
+
+                verdict = await vlm_critique_image(
+                    client=client,
+                    reference_image_path=ref_path,
+                    generated_image_path=img_out,
+                    fact_sheet=fact_sheet,
+                    expected_text_ko=" / ".join(probe.expected_lines),
+                    vlm_model=vlm_model,
+                    task_goal=probe.goal,
+                    acceptance_criteria=probe.acceptance_criteria,
+                    user_prompt=probe.goal,
+                )
+                issues.extend([f"{i.code}: {i.message}" for i in verdict.issues])
+                score = verdict.score
+                if not ar_ok:
+                    score = min(score, 0.65)
+                if ocr_ok is False:
+                    score = min(score, 0.50)
+                passed = verdict.passed and ar_ok and (ocr_ok is not False)
+                lat = round(time.monotonic() - t_start, 2)
+
+                rep_scores.append(score)
+                rep_passed.append(passed)
+                rep_ar.append(ar_ok)
+                rep_ocr.append(ocr_ok)
+                rep_issues.extend(issues)
+                rep_lat.append(lat)
+                latencies.append(lat)
+            except Exception as exc:
+                lat = round(time.monotonic() - t_start, 2)
+                rep_scores.append(0.0)
+                rep_passed.append(False)
+                rep_ar.append(False)
+                rep_ocr.append(None)
+                rep_issues.append(f"EXECUTION_ERROR: {exc}")
+                rep_lat.append(lat)
+                latencies.append(lat)
+
+        if not rep_scores:
             break
 
-        t_start = time.monotonic()
-        img_out = out_root / f"{probe.probe_id}.png"
-        full_prompt = f"{probe.prompt_template}{crutch_appendix}"
-        extra_refs: List[str | Path] = []
-        if probe.requires_multi_ref and extra_person_anchor and Path(extra_person_anchor).exists():
-            extra_refs.append(extra_person_anchor)
-
-        try:
-            edit_kwargs: Dict[str, Any] = {
-                "prompt": full_prompt,
-                "reference_image_path": ref_path,
-                "output_path": img_out,
-                "model": model_id,
-                "fallback_models": [],  # Strict single-model probe — do NOT silently swap models!
-                "aspect_ratio": probe.expected_aspect_ratio,
-            }
-            if extra_refs:
-                edit_kwargs["extra_reference_image_paths"] = extra_refs
-            await client.edit_image(**edit_kwargs)
-            call_cost = costs.record_image(probe.probe_id, model_id, router)
-
-            ar_ok = _check_aspect_ratio(img_out, probe.expected_aspect_ratio)
-            ocr_ok: Optional[bool] = None
-            issues: List[str] = []
-            if not ar_ok:
-                issues.append(f"ASPECT_RATIO_MISMATCH: expected {probe.expected_aspect_ratio}")
-
-            if probe.expected_lines and genome.control_knobs.enable_track_b_ocr_gate:
-                regions = await vlm_semantic_ocr(client, img_out, vlm_model=vlm_model)
-                ocr_ok, diffs = verify_track_b_ocr_regions(regions, probe.expected_lines)
-                if not ocr_ok:
-                    issues.append(f"OCR_MISMATCH: {diffs}")
-
-            verdict = await vlm_critique_image(
-                client=client,
-                reference_image_path=ref_path,
-                generated_image_path=img_out,
-                fact_sheet=fact_sheet,
-                expected_text_ko=" / ".join(probe.expected_lines),
-                vlm_model=vlm_model,
-                task_goal=probe.goal,
-                acceptance_criteria=probe.acceptance_criteria,
-                user_prompt=probe.goal,
+        avg_probe_score = round(sum(rep_scores) / len(rep_scores), 4)
+        probe_passed = all(rep_passed) if n_repeats == 1 else (sum(rep_passed) / len(rep_passed) >= 0.5)
+        outcomes.append(
+            ProbeOutcome(
+                probe_id=probe.probe_id,
+                archetype=probe.archetype,
+                passed=probe_passed,
+                score=avg_probe_score,
+                aspect_ratio_ok=all(rep_ar),
+                ocr_ok=None if all(x is None for x in rep_ocr) else all(x is not False for x in rep_ocr),
+                latency_sec=round(sum(rep_lat) / len(rep_lat), 2),
+                cost_usd=round(rep_cost, 6),
+                issues=rep_issues[:8],
+                artifact_path=str(last_img_out or ""),
             )
-            issues.extend([f"{i.code}: {i.message}" for i in verdict.issues])
-            score = verdict.score
-            if not ar_ok:
-                score = min(score, 0.65)
-            if ocr_ok is False:
-                score = min(score, 0.50)
-            passed = verdict.passed and ar_ok and (ocr_ok is not False)
-            lat = round(time.monotonic() - t_start, 2)
-            latencies.append(lat)
-            outcomes.append(
-                ProbeOutcome(
-                    probe_id=probe.probe_id,
-                    archetype=probe.archetype,
-                    passed=passed,
-                    score=round(score, 4),
-                    aspect_ratio_ok=ar_ok,
-                    ocr_ok=ocr_ok,
-                    latency_sec=lat,
-                    cost_usd=round(call_cost, 6),
-                    issues=issues,
-                    artifact_path=str(img_out),
-                )
-            )
-        except Exception as exc:
-            lat = round(time.monotonic() - t_start, 2)
-            latencies.append(lat)
-            outcomes.append(
-                ProbeOutcome(
-                    probe_id=probe.probe_id,
-                    archetype=probe.archetype,
-                    passed=False,
-                    score=0.0,
-                    aspect_ratio_ok=False,
-                    latency_sec=lat,
-                    cost_usd=0.0,
-                    issues=[f"EXECUTION_ERROR: {exc}"],
-                )
-            )
+        )
 
     probe_scores = {o.probe_id: o.score for o in outcomes}
     overall = round(sum(o.score for o in outcomes) / max(1, len(outcomes)), 4)

@@ -175,8 +175,8 @@ async def vlm_critique_video_5frames(
     vlm_model: Optional[str] = None,
 ) -> CriticVerdict:
     """Multimodal 5-Frame Temporal Video Critic (Reference Photo vs 1x5 Contact Sheet)."""
-    ref_uri = encode_image_data_uri(reference_image_path)
-    sheet_uri = encode_image_data_uri(contact_sheet_path)
+    ref_uri = encode_image_data_uri(reference_image_path, max_dim=1024, as_jpeg=True, jpeg_quality=88)
+    sheet_uri = encode_image_data_uri(contact_sheet_path, max_dim=1600, as_jpeg=True, jpeg_quality=88)
     expected_count = fact_sheet.visual_inventory.item_count if fact_sheet.visual_inventory else None
 
     system_prompt = (

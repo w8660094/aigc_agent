@@ -87,6 +87,10 @@ def test_harness_genome_dgm_archive_pareto_and_model_binding_rollback(tmp_path: 
     archive.bind_active_genome("gpt-image-1.5", base.genome_id)
     assert archive.get_active_genome("gpt-image-1.5").genome_id == base.genome_id  # type: ignore[union-attr]
 
+    # Rolling back a single custom binding falls back cleanly to active default genome!
+    rolled_custom = archive.rollback_genome("gpt-image-1.5")
+    assert rolled_custom.genome_id == "gen_v2_fast"
+
     rolled = archive.rollback_genome("default")
     assert rolled.genome_id == base.genome_id
     assert rolled.status == "active"
@@ -164,6 +168,7 @@ def test_l0_gate_and_model_upgrade_leave_one_crutch_out_pruning(tmp_path: Path) 
                             {"text": "스퀘어 오픈", "position_description": "tr"},
                             {"text": "반달 아치", "position_description": "bl"},
                             {"text": "리본 루프", "position_description": "br"},
+                            {"text": "소재: 플라스틱 / 컬러: 매트 블랙", "position_description": "bottom"},
                         ]
                     },
                     "usage": {},
@@ -368,3 +373,268 @@ def test_review_console_harness_hitl_governance_apis(tmp_path: Path) -> None:
         rb_res = tc.post("/api/harness/rollback/default").json()
         assert rb_res["status"] == "rolled_back"
         assert rb_res["active_genome"]["genome_id"] == base.genome_id
+
+        # Verify Web UI HTML includes the new Harness RSI governance tab
+        html = tc.get("/").text
+        assert "Harness RSI" in html
+        assert "/api/harness/genomes" in html
+
+
+def test_blueprint_never_truncates_crutches_and_prevents_cross_archetype_contamination() -> None:
+    """Regression test for P0-1 (silent truncation) & P0-2 (cross-archetype contamination)."""
+    reg = SkillRegistry(REPO_ROOT / "skills")
+    base_vd = reg.read_reference_file(
+        "references/image/prompt-rewrite.md", skill_name="kr-coupang-hair-accessories"
+    )
+    assert len(base_vd) > 4000
+
+    g_base = default_baseline_genome()
+    compiled_base = g_base.compile_blueprint_markdown(base_vd)
+    # Active crutches MUST survive even when base_vd > blueprint_max_chars!
+    assert "crutch_callout_white_dots" in compiled_base
+    assert "[ONLY FOR ARCHETYPES: callout_tag" in compiled_base
+
+    # Scoped lookup prevents callout white-dot crutch from contaminating infographics!
+    info_crutches = [c.module_id for c in g_base.active_crutches(category="blueprint", archetype="infographic")]
+    callout_crutches = [c.module_id for c in g_base.active_crutches(category="blueprint", archetype="callout_tag")]
+    assert "crutch_callout_white_dots" not in info_crutches
+    assert "crutch_callout_white_dots" in callout_crutches
+
+    # Pruning verbose blueprint crutch genuinely cuts production prompt size dramatically!
+    g_pruned = default_baseline_genome()
+    for c in g_pruned.crutch_modules:
+        if c.module_id in ("crutch_verbose_visual_director_blueprint", "crutch_callout_white_dots"):
+            c.enabled = False
+    compiled_pruned = g_pruned.compile_blueprint_markdown(base_vd)
+    assert not g_pruned.is_verbose_blueprint_enabled()
+    assert len(compiled_pruned) < 800
+    assert len(compiled_base) - len(compiled_pruned) > 2000
+    assert "crutch_callout_white_dots" not in compiled_pruned
+
+
+def test_rsi_proposer_deduplicates_addressed_failure_codes(tmp_path: Path) -> None:
+    """Regression test for P2-6: running RSI twice on same logs must not spam duplicate crutches."""
+    outputs_root = tmp_path / "outputs"
+    for i in range(2):
+        rdir = outputs_root / f"run_{i}"
+        rdir.mkdir(parents=True)
+        (rdir / "orchestrator_result.json").write_text(
+            json.dumps(
+                {
+                    "harness_genome_id": "gen_baseline_iter2",
+                    "needs_human_review": True,
+                    "task_outputs": {"hero": {"model": "gpt-image-2.5-sunburst"}},
+                    "task_verdicts": {
+                        "hero": [
+                            {
+                                "passed": False,
+                                "score": 0.40,
+                                "issues": [{"code": "MISSING_TEXT", "message": "Headline missing"}],
+                            }
+                        ]
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+
+    calls = 0
+
+    class _CountingClient:
+        async def chat_json(self, **kwargs: Any) -> Dict[str, Any]:
+            nonlocal calls
+            calls += 1
+            return {
+                "model": "mock",
+                "data": {
+                    "proposal_title": "Reserve headline negative space",
+                    "rationale": "Fix MISSING_TEXT",
+                    "new_crutch_module": {
+                        "module_id": "crutch_headline_space",
+                        "category": "blueprint",
+                        "title": "Headline Zone",
+                        "content": "Reserve top negative space for Korean headline.",
+                        "prunable": True,
+                        "enabled": True,
+                        "est_tokens": 40,
+                        "sunset_probe": "verbatim_ko_copy_compliance",
+                        "applies_to_archetypes": ["hero_multi_item"],
+                        "target_failure_code": "MISSING_TEXT",
+                    },
+                    "control_knob_updates": {},
+                },
+                "usage": {},
+            }
+
+    archive = HarnessArchive(tmp_path / "archive")
+    archive.ensure_baseline()
+    proposer = MetaHarnessRSIProposer(
+        client=_CountingClient(),  # type: ignore[arg-type]
+        archive=archive,
+        skills_root=REPO_ROOT / "skills",
+        sample_product_json=SAMPLE_JSON,
+        sample_image=SAMPLE_IMG,
+    )
+    first = asyncio.run(proposer.propose_additive_evolution(outputs_root, min_failure_count=2))
+    assert first is not None
+    assert calls == 1
+
+    # Second run sees MISSING_TEXT already addressed by proposed genome -> zero extra LLM calls!
+    second = asyncio.run(proposer.propose_additive_evolution(outputs_root, min_failure_count=2))
+    assert second is None
+    assert calls == 1
+
+    # Stale-genome filter ignores runs from older genome IDs
+    stale_cur = GEPATraceCurator().curate_outputs_root(
+        outputs_root, min_failure_count=2, only_genome_id="gen_brand_new_v3"
+    )
+    assert stale_cur.runs_scanned == 0
+
+
+def test_golden_probe_infographic_expected_lines_complete() -> None:
+    """Regression test for P1-4: infographic probe expected_lines includes the bottom footnote."""
+    from aigc_agent.eval_suite import GOLDEN_VISUAL_PROBES
+
+    probe = next(p for p in GOLDEN_VISUAL_PROBES if p.probe_id == "grid_2x2_infographic_ar")
+    assert "소재: 플라스틱 / 컬러: 매트 블랙" in probe.prompt_template
+    assert "소재: 플라스틱 / 컬러: 매트 블랙" in probe.expected_lines
+    assert len(probe.expected_lines) == 6
+
+
+def test_orchestrator_wires_genome_control_knobs_and_pruned_blueprint(tmp_path: Path) -> None:
+    """Regression test for P1-5: DAGReActOrchestrator honors active HarnessGenome knobs & pruned blueprints."""
+    from aigc_agent.memory import LongTermMemoryStore
+    from aigc_agent.orchestrator import DAGReActOrchestrator
+    from aigc_agent.planner import ExecutionPlan, PlanTask
+
+    genome = default_baseline_genome()
+    genome.genome_id = "gen_knobs_test"
+    genome.control_knobs.max_auto_corrections = 0
+    genome.control_knobs.max_parallel_media = 2
+    genome.control_knobs.enable_track_b_ocr_gate = False
+    genome.control_knobs.enable_vector_fallback_on_ocr_fail = False
+    for c in genome.crutch_modules:
+        if c.module_id == "crutch_verbose_visual_director_blueprint":
+            c.enabled = False
+
+    class _DummyClient:
+        async def chat_json(self, **kwargs: Any) -> Dict[str, Any]:
+            return {"model": "mock", "data": {}, "usage": {}}
+
+    async def _run() -> Dict[str, Any]:
+        mem = LongTermMemoryStore(tmp_path / "mem.db")
+        await mem.init_schema()
+        orch = DAGReActOrchestrator(
+            client=_DummyClient(),  # type: ignore[arg-type]
+            skill_registry=SkillRegistry(REPO_ROOT / "skills"),
+            memory_store=mem,
+            harness_genome=genome,
+        )
+        plan = ExecutionPlan(
+            plan_summary="Preread-only wiring check",
+            tasks=[
+                PlanTask(
+                    task_id="read_guide",
+                    title="Read image guide",
+                    tool_name="read_skill_file",
+                    goal="Read image guide",
+                    params={"relative_path": "references/image/prompt-rewrite.md"},
+                )
+            ],
+        )
+        return await orch.execute_complex_prompt(
+            user_prompt="Test genome knobs",
+            product_json_path=SAMPLE_JSON,
+            main_image_path=SAMPLE_IMG,
+            output_dir=tmp_path / "run_out",
+            prebuilt_plan=plan,
+            enable_progressive_routing=False,
+        )
+
+    summary = asyncio.run(_run())
+    assert summary["harness_genome_id"] == "gen_knobs_test"
+    trace = json.loads((tmp_path / "run_out" / "trace.json").read_text(encoding="utf-8"))
+    compiled_ev = next(e for e in trace if e["phase"] == "harness_genome_compiled")
+    assert compiled_ev["detail"]["verbose_blueprint_enabled"] is False
+    assert compiled_ev["detail"]["compiled_blueprint_chars"] < 900
+    assert compiled_ev["detail"]["effective_max_corrections"] == 0
+    assert compiled_ev["detail"]["enable_track_b_ocr_gate"] is False
+    assert compiled_ev["detail"]["enable_vector_fallback"] is False
+
+
+def test_orchestrator_hot_reloads_approved_and_rolled_back_genome_from_archive(tmp_path: Path) -> None:
+    """Verifies hot-reload: approving or rolling back a genome in HarnessArchive immediately affects the next run."""
+    from aigc_agent.memory import LongTermMemoryStore
+    from aigc_agent.orchestrator import DAGReActOrchestrator
+    from aigc_agent.planner import ExecutionPlan, PlanTask
+
+    archive = HarnessArchive(tmp_path / "archive")
+    base = archive.ensure_baseline()
+
+    class _DummyClient:
+        async def chat_json(self, **kwargs: Any) -> Dict[str, Any]:
+            return {"model": "mock", "data": {}, "usage": {}}
+
+    plan = ExecutionPlan(
+        plan_summary="Hot-reload check",
+        tasks=[
+            PlanTask(
+                task_id="read_guide",
+                title="Read guide",
+                tool_name="read_skill_file",
+                goal="Read image guide",
+                params={"relative_path": "references/image/prompt-rewrite.md"},
+            )
+        ],
+    )
+
+    async def _run() -> tuple[str, str, str]:
+        mem = LongTermMemoryStore(tmp_path / "mem.db")
+        await mem.init_schema()
+        orch = DAGReActOrchestrator(
+            client=_DummyClient(),  # type: ignore[arg-type]
+            skill_registry=SkillRegistry(REPO_ROOT / "skills"),
+            memory_store=mem,
+            harness_archive=archive,
+        )
+        r1 = await orch.execute_complex_prompt(
+            user_prompt="Run 1",
+            product_json_path=SAMPLE_JSON,
+            main_image_path=SAMPLE_IMG,
+            output_dir=tmp_path / "r1",
+            prebuilt_plan=plan,
+            enable_progressive_routing=False,
+        )
+        # Approve a new genome while orchestrator instance is still alive!
+        cand = default_baseline_genome()
+        cand.genome_id = "gen_hotreload_v2"
+        cand.parent_genome_id = base.genome_id
+        cand.status = "proposed"
+        cand.compliance_pass_rate = 1.0
+        archive.save_genome(cand)
+        archive.approve_genome("gen_hotreload_v2", model_key="default")
+
+        r2 = await orch.execute_complex_prompt(
+            user_prompt="Run 2",
+            product_json_path=SAMPLE_JSON,
+            main_image_path=SAMPLE_IMG,
+            output_dir=tmp_path / "r2",
+            prebuilt_plan=plan,
+            enable_progressive_routing=False,
+        )
+        # Roll back live without restarting orchestrator!
+        archive.rollback_genome("default")
+        r3 = await orch.execute_complex_prompt(
+            user_prompt="Run 3",
+            product_json_path=SAMPLE_JSON,
+            main_image_path=SAMPLE_IMG,
+            output_dir=tmp_path / "r3",
+            prebuilt_plan=plan,
+            enable_progressive_routing=False,
+        )
+        return r1["harness_genome_id"], r2["harness_genome_id"], r3["harness_genome_id"]
+
+    g1, g2, g3 = asyncio.run(_run())
+    assert g1 == base.genome_id
+    assert g2 == "gen_hotreload_v2"
+    assert g3 == base.genome_id

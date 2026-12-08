@@ -100,11 +100,29 @@ class OpenLuxClient:
         temperature: float = 0.2,
         response_json: bool = False,
     ) -> Dict[str, Any]:
-        primary = model or os.getenv("DEFAULT_LLM_MODEL") or "gemini-3.8-flash:stable"
-        candidates = [primary] + list(fallback_models or ["gpt-5.4", "claude-sonnet-5-5"])
-        last_err: Optional[Exception] = None
+        is_vision = any(
+            isinstance(m.get("content"), list)
+            and any(isinstance(part, dict) and part.get("type") == "image_url" for part in m["content"])
+            for m in messages
+        )
+        if model:
+            primary = model
+            fallbacks = list(fallback_models or (["claude-sonnet-5-5", "gemini-3.8-flash:stable"] if is_vision else ["gpt-5.4", "claude-sonnet-5-5"]))
+        elif is_vision:
+            primary = os.getenv("DEFAULT_VLM_MODEL") or "gpt-5.4"
+            fallbacks = list(fallback_models or ["claude-sonnet-5-5", "gemini-3.8-flash:stable"])
+        else:
+            primary = os.getenv("DEFAULT_LLM_MODEL") or "gemini-3.8-flash:stable"
+            fallbacks = list(fallback_models or ["gpt-5.4", "claude-sonnet-5-5"])
 
-        async with httpx.AsyncClient(timeout=self.timeout) as client:
+        candidates: List[str] = []
+        for c in [primary] + fallbacks:
+            if c and c not in candidates:
+                candidates.append(c)
+        last_err: Optional[Exception] = None
+        chat_timeout = httpx.Timeout(min(float(self.timeout.read or 60.0), 60.0), connect=15.0)
+
+        async with httpx.AsyncClient(timeout=chat_timeout) as client:
             for candidate in candidates:
                 payload: Dict[str, Any] = {
                     "model": candidate,

@@ -26,6 +26,8 @@ async def main() -> None:
     parser.add_argument("--max-budget-usd", type=float, default=1.50, help="Hard USD budget cap (default $1.50)")
     parser.add_argument("--probes", nargs="*", default=None, help="Optional subset of Golden Probe IDs")
     parser.add_argument("--no-pruning", action="store_true", help="Skip Leave-One-Crutch-Out pruning")
+    parser.add_argument("--repeats", type=int, default=1, help="Repeats per probe to reduce variance (default 1)")
+    parser.add_argument("--vlm-model", default=None, help="Optional VLM Critic model override (defaults to gpt-5.4)")
     parser.add_argument(
         "--archive-root",
         type=Path,
@@ -42,6 +44,7 @@ async def main() -> None:
         skills_root=REPO_ROOT / "skills",
         sample_product_json=SAMPLE_JSON,
         sample_image=SAMPLE_IMG,
+        vlm_model=args.vlm_model,
     )
     out_dir = REPO_ROOT / "data" / "outputs" / f"model_upgrade_{args.candidate_model.replace('/', '_')}"
     report = await adapter.adapt_image_model(
@@ -50,6 +53,7 @@ async def main() -> None:
         max_budget_usd=args.max_budget_usd,
         probe_ids=args.probes,
         run_pruning=not args.no_pruning,
+        repeats=args.repeats,
     )
     print(json.dumps(report.model_dump(), ensure_ascii=False, indent=2))
 

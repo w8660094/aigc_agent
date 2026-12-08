@@ -93,6 +93,7 @@ class DAGReActOrchestrator:
         self.small_model = small_model_executor
         self.comfy = comfy_executor
         self.harness_archive = harness_archive
+        self._pinned_harness_genome = harness_genome
         self.harness_genome = harness_genome or (
             harness_archive.get_active_genome(image_model or "default") if harness_archive else None
         )
@@ -204,12 +205,36 @@ class DAGReActOrchestrator:
         )
         epi_cases = await self.memory.recall_episodic_cases(fact_sheet.category_leaf, limit_each=3)
 
+        # Hot-reload active HarnessGenome from archive on every run unless explicitly pinned
+        if self._pinned_harness_genome is not None:
+            active_genome = self._pinned_harness_genome
+        elif self.harness_archive is not None:
+            active_genome = self.harness_archive.get_active_genome(self.image_model or "default")
+            self.harness_genome = active_genome
+            if active_genome is not None:
+                self.model_router.load_routing_overrides(active_genome.routing_overrides)
+        else:
+            active_genome = self.harness_genome
+
+        effective_max_corrections = skill_bundle.merged_policy.max_auto_corrections
+        effective_max_parallel: Optional[int] = None
+        effective_default_ar = "1:1"
+        enable_track_b_ocr_gate = True
+        enable_vector_fallback = True
+        if active_genome is not None:
+            knobs = active_genome.control_knobs
+            effective_max_corrections = min(effective_max_corrections, knobs.max_auto_corrections)
+            effective_max_parallel = knobs.max_parallel_media
+            effective_default_ar = knobs.default_aspect_ratio
+            enable_track_b_ocr_gate = knobs.enable_track_b_ocr_gate
+            enable_vector_fallback = knobs.enable_vector_fallback_on_ocr_fail
+
         wm = WorkingMemory(
             fact_sheet=fact_sheet,
             reference_ledger=list(prior_reference_ledger or []),
             remaining_auto_corrections={
-                "text": skill_bundle.merged_policy.max_auto_corrections,
-                "image": skill_bundle.merged_policy.max_auto_corrections,
+                "text": effective_max_corrections,
+                "image": effective_max_corrections,
             },
         )
         log_event(
@@ -248,6 +273,8 @@ class DAGReActOrchestrator:
             cost_accumulator=costs,
             quality_tier=quality_tier or self.quality_tier,
             extra_reference_images=extra_reference_images,
+            max_parallel_media_override=effective_max_parallel,
+            default_aspect_ratio=effective_default_ar,
         )
         if self.tool_registrar is not None:
             self.tool_registrar(registry)
@@ -263,9 +290,22 @@ class DAGReActOrchestrator:
             )
         except Exception:
             base_vd_guide = ""
-        active_genome = self.harness_genome
         if active_genome is not None:
             vd_guide = active_genome.compile_blueprint_markdown(base_vd_guide)
+            log_event(
+                "harness_genome_compiled",
+                "macro_gate",
+                {
+                    "genome_id": active_genome.genome_id,
+                    "fingerprint": active_genome.fingerprint_hash(),
+                    "verbose_blueprint_enabled": active_genome.is_verbose_blueprint_enabled(),
+                    "active_crutches": [c.module_id for c in active_genome.active_crutches()],
+                    "compiled_blueprint_chars": len(vd_guide),
+                    "effective_max_corrections": effective_max_corrections,
+                    "enable_track_b_ocr_gate": enable_track_b_ocr_gate,
+                    "enable_vector_fallback": enable_vector_fallback,
+                },
+            )
         else:
             vd_guide = base_vd_guide
 
@@ -310,7 +350,7 @@ class DAGReActOrchestrator:
 
         async def _execute_task_with_verification(task: PlanTask) -> None:
             nonlocal needs_human_review, ask_human_pending, anchor_img_path
-            max_retries = skill_bundle.merged_policy.max_auto_corrections
+            max_retries = effective_max_corrections
             cur_params = resolve_template_refs(task.params, task_outputs)
             cur_params["_task_id"] = task.task_id
             cur_params["typography_mode"] = task.typography_mode
@@ -380,7 +420,11 @@ class DAGReActOrchestrator:
                     critic_ref = anchor_img_path or (Path(img_path) if img_path else None)
                     if img_path and Path(img_path).exists() and critic_ref and critic_ref.exists():
                         expected_text = ""
-                        if task.typography_mode == "track_b_native" and cur_tool != "render_vector_overlay":
+                        if (
+                            task.typography_mode == "track_b_native"
+                            and cur_tool != "render_vector_overlay"
+                            and enable_track_b_ocr_gate
+                        ):
                             exp_lines = list(cur_params.get("expected_lines") or [])
                             if not exp_lines and "copy_fields" in task_outputs:
                                 cf = task_outputs["copy_fields"]
@@ -492,7 +536,11 @@ class DAGReActOrchestrator:
                         str(task_outputs.get("copy_fields", {}).get("ai_hero_headline_ko") or ""),
                         str(task_outputs.get("copy_fields", {}).get("ai_hero_subheadline_ko") or ""),
                     ]
-                elif decision.action == "switch_strategy_to_vector" and result.get("path"):
+                elif (
+                    decision.action == "switch_strategy_to_vector"
+                    and enable_vector_fallback
+                    and result.get("path")
+                ):
                     clean_prompt = (
                         f"{cur_params.get('prompt', '')}\n"
                         "CRITICAL STRATEGY SWITCH: Remove ALL rendered text/letters completely. "
