@@ -9,6 +9,7 @@ __pycache__/
 .pytest_cache/
 .DS_Store
 data/outputs/
+data/harness_archive/
 data/*.db
 *.sqlite
 *.sqlite3

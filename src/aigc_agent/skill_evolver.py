@@ -40,8 +40,10 @@ def _synthesize_updated_skill_markdown(
     raw_markdown: str,
     proposed_rule: str,
     proposed_banned_terms: List[str],
+    crutch_id: str = "",
+    introduced_for_model: str = "default",
 ) -> tuple[str, str]:
-    """Deterministically apply a candidate rule + banned terms + version bump to SKILL.md."""
+    """Deterministically apply a candidate rule + banned terms + version bump + prunable crutch tag to SKILL.md."""
     meta, body = _parse_frontmatter(raw_markdown)
     old_ver = str(meta.get("version") or "1.0.0")
     new_ver = _bump_patch_version(old_ver)
@@ -55,7 +57,8 @@ def _synthesize_updated_skill_markdown(
     if existing_banned:
         ext["category_banned_ko_terms"] = existing_banned
 
-    rule_line = f"- [自进化规则 v{new_ver}] {proposed_rule}"
+    tag = f" <!-- crutch:id={crutch_id} model={introduced_for_model} -->" if crutch_id else ""
+    rule_line = f"- [自进化规则 v{new_ver}] {proposed_rule}{tag}"
     if "## 决策规则" in body:
         idx = body.index("## 决策规则")
         next_sec = body.find("\n## ", idx + 4)
@@ -254,7 +257,10 @@ class SkillSelfEvolver:
         (backup_dir / f"SKILL.v{skill.version}.md").write_text(raw_md, encoding="utf-8")
 
         updated_md, new_ver = _synthesize_updated_skill_markdown(
-            raw_md, prop.proposed_rule, prop.proposed_banned_terms
+            raw_md,
+            prop.proposed_rule,
+            prop.proposed_banned_terms,
+            crutch_id=prop.pattern_key,
         )
         skill_path.write_text(updated_md, encoding="utf-8")
         self.skills.reload()
@@ -287,3 +293,33 @@ class SkillSelfEvolver:
         prop.status = "rejected"
         prop.reviewed_at = now
         return prop
+
+    def prune_obsolete_crutch(self, skill_name: str, crutch_id: str) -> Dict[str, Any]:
+        """Subtractive RSI (Freehand Bitter Lesson): remove a tagged obsolete crutch line from SKILL.md."""
+        skill = self.skills.get(skill_name)
+        skill_path = Path(skill.source_path)
+        raw_md = skill_path.read_text(encoding="utf-8")
+        marker = f"crutch:id={crutch_id}"
+        lines = raw_md.splitlines()
+        kept = [ln for ln in lines if marker not in ln]
+        removed_count = len(lines) - len(kept)
+        if removed_count == 0:
+            return {"skill_name": skill_name, "crutch_id": crutch_id, "removed": 0, "new_version": skill.version}
+
+        backup_dir = skill_path.parent / ".history"
+        backup_dir.mkdir(exist_ok=True)
+        (backup_dir / f"SKILL.v{skill.version}.before_prune.md").write_text(raw_md, encoding="utf-8")
+
+        meta, body = _parse_frontmatter("\n".join(kept))
+        new_ver = _bump_patch_version(str(meta.get("version") or "1.0.0"))
+        meta["version"] = new_ver
+        frontmatter_str = yaml.safe_dump(meta, allow_unicode=True, sort_keys=False).strip()
+        updated = f"---\n{frontmatter_str}\n---\n\n{body.strip()}\n"
+        skill_path.write_text(updated, encoding="utf-8")
+        self.skills.reload()
+        return {
+            "skill_name": skill_name,
+            "crutch_id": crutch_id,
+            "removed": removed_count,
+            "new_version": new_ver,
+        }

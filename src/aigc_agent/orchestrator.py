@@ -8,6 +8,7 @@ from typing import Any, Callable, Dict, List, Optional
 
 from .coupang_pack import load_coupang_product_pack
 from .critics import verify_korean_text_fields, verify_track_b_ocr_regions, vlm_critique_image, vlm_semantic_ocr
+from .harness_genome import HarnessArchive, HarnessGenome
 from .media_gateway import ComfyUIWorkflowExecutor, OpenLuxClient, SmallModelExecutor
 from .memory import EpisodicCase, LongTermMemoryStore, WorkingMemory
 from .model_router import CostAccumulator, ModelCatalogRouter, QualityTier
@@ -74,6 +75,8 @@ class DAGReActOrchestrator:
         model_router: Optional[ModelCatalogRouter] = None,
         quality_tier: QualityTier = "quality",
         tool_registrar: Optional[Callable[[UnifiedToolRegistry], None]] = None,
+        harness_genome: Optional[HarnessGenome] = None,
+        harness_archive: Optional[HarnessArchive] = None,
     ) -> None:
         self.client = client
         self.skills = skill_registry
@@ -89,7 +92,15 @@ class DAGReActOrchestrator:
         ]
         self.small_model = small_model_executor
         self.comfy = comfy_executor
-        self.model_router = model_router or ModelCatalogRouter()
+        self.harness_archive = harness_archive
+        self.harness_genome = harness_genome or (
+            harness_archive.get_active_genome(image_model or "default") if harness_archive else None
+        )
+        self.model_router = model_router or ModelCatalogRouter(
+            routing_overrides=self.harness_genome.routing_overrides if self.harness_genome else None
+        )
+        if self.harness_genome and self.harness_genome.routing_overrides and model_router is not None:
+            self.model_router.load_routing_overrides(self.harness_genome.routing_overrides)
         self.quality_tier: QualityTier = quality_tier
         self.tool_registrar = tool_registrar
         self.skill_router = ProgressiveSkillRouter(skill_registry, client, llm_model=llm_model)
@@ -243,15 +254,20 @@ class DAGReActOrchestrator:
 
         live_tool_defs = registry.list_tool_definitions(skill_bundle.merged_policy.allowed_tools)
 
-        # Load Visual Director Blueprint Guide so DynamicTaskPlanner compiles rich archetype-specific prompts
+        # Load Visual Director Blueprint Guide compiled through active HarnessGenome (pruned crutches omitted!)
         try:
-            vd_guide = self.skills.read_reference_file(
+            base_vd_guide = self.skills.read_reference_file(
                 "references/image/prompt-rewrite.md",
                 skill_name=skill_bundle.primary_skill.name,
                 extra_skill_names=[s.name for s in skill_bundle.secondary_skills],
             )
         except Exception:
-            vd_guide = ""
+            base_vd_guide = ""
+        active_genome = self.harness_genome
+        if active_genome is not None:
+            vd_guide = active_genome.compile_blueprint_markdown(base_vd_guide)
+        else:
+            vd_guide = base_vd_guide
 
         # --- Dynamic Decomposition: Complex Prompt -> Multi-Stage DAG ---
         if prebuilt_plan is not None:
@@ -557,6 +573,8 @@ class DAGReActOrchestrator:
             "active_skills": skill_bundle.active_skill_names,
             "skill_routing": skill_bundle.routing_decision.model_dump(),
             "composed_manifest_hash": skill_bundle.manifest_hash,
+            "harness_genome_id": active_genome.genome_id if active_genome else None,
+            "harness_fingerprint": active_genome.fingerprint_hash() if active_genome else None,
             "user_prompt": user_prompt,
             "needs_human_review": needs_human_review,
             "ask_human_request": ask_human_pending,

@@ -9,6 +9,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
+from .harness_genome import HarnessArchive
 from .memory import LongTermMemoryStore
 from .orchestrator import ThreadOrchestrator
 from .session import ThreadSessionStore
@@ -313,10 +314,13 @@ def create_review_app(
     skills_root: Path,
     threads_root: Optional[Path] = None,
     thread_orchestrator: Optional[ThreadOrchestrator] = None,
+    harness_archive_root: Optional[Path] = None,
 ) -> FastAPI:
     registry = SkillRegistry(skills_root)
     memory_store = LongTermMemoryStore(db_path)
     evolver = SkillSelfEvolver(db_path, registry)
+    harness_archive = HarnessArchive(harness_archive_root or (db_path.parent / "harness_archive"))
+    harness_archive.ensure_baseline()
     session_store = (
         thread_orchestrator.store
         if thread_orchestrator is not None
@@ -507,5 +511,46 @@ def create_review_app(
             raise HTTPException(status_code=503, detail="ThreadOrchestrator not attached to Review Console")
         bus = thread_orchestrator.get_event_bus(thread_id)
         return StreamingResponse(bus.subscribe_sse(replay_history=replay), media_type="text/event-stream")
+
+    # --- RSI Harness Archive & Base Model Upgrade HITL Governance APIs ---
+    @app.get("/api/harness/genomes")
+    async def list_harness_genomes(status: Optional[str] = None) -> Dict[str, Any]:
+        genomes = harness_archive.list_genomes(status=status)  # type: ignore[arg-type]
+        frontier_ids = [g.genome_id for g in harness_archive.pareto_frontier()]
+        return {
+            "total": len(genomes),
+            "pareto_frontier_ids": frontier_ids,
+            "active_bindings": harness_archive.get_bindings(),
+            "genomes": [g.model_dump() for g in genomes],
+        }
+
+    @app.get("/api/harness/fingerprints")
+    async def list_model_fingerprints() -> Dict[str, Any]:
+        fps = harness_archive.list_fingerprints()
+        return {"total": len(fps), "fingerprints": [f.model_dump() for f in fps]}
+
+    @app.post("/api/harness/genomes/{genome_id}/approve")
+    async def approve_harness_genome(genome_id: str, model_key: Optional[str] = None) -> Dict[str, Any]:
+        try:
+            g = harness_archive.approve_genome(genome_id, model_key=model_key)
+            return {"status": "approved", "genome": g.model_dump(), "active_bindings": harness_archive.get_bindings()}
+        except (KeyError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+    @app.post("/api/harness/genomes/{genome_id}/reject")
+    async def reject_harness_genome(genome_id: str, reason: str = "") -> Dict[str, Any]:
+        try:
+            g = harness_archive.reject_genome(genome_id, reason=reason)
+            return {"status": "rejected", "genome": g.model_dump()}
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc))
+
+    @app.post("/api/harness/rollback/{model_key}")
+    async def rollback_harness_genome(model_key: str) -> Dict[str, Any]:
+        try:
+            g = harness_archive.rollback_genome(model_key)
+            return {"status": "rolled_back", "active_genome": g.model_dump(), "active_bindings": harness_archive.get_bindings()}
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
 
     return app

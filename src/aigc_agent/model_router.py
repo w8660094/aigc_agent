@@ -182,10 +182,64 @@ class ModelCatalogRouter:
     `is_t2i`, and `quality_tier`, while computing transparent per-step cost estimates.
     """
 
-    def __init__(self, entries: Optional[List[ModelCapabilityEntry]] = None) -> None:
+    def __init__(
+        self,
+        entries: Optional[List[ModelCapabilityEntry]] = None,
+        routing_overrides: Optional[Dict[str, List[str]]] = None,
+    ) -> None:
         self._catalog: Dict[str, ModelCapabilityEntry] = {
             e.model_id: e for e in (entries or DEFAULT_OPENLUX_CATALOG)
         }
+        # Archetype -> [primary_model, fallback_1, ...] loaded from HarnessGenome / Pareto fingerprints
+        self._routing_overrides: Dict[str, List[str]] = dict(routing_overrides or {})
+
+    def load_routing_overrides(self, routing_overrides: Dict[str, List[str]]) -> None:
+        self._routing_overrides = dict(routing_overrides or {})
+
+    @staticmethod
+    def recompute_pareto_routing_matrix(
+        fingerprints: List[Any],
+        min_acceptable_score: float = 0.70,
+        quality_tie_margin: float = 0.03,
+    ) -> Dict[str, List[str]]:
+        """Data-driven Pareto Routing Matrix recomputation from measured ModelCapabilityFingerprints.
+
+        Maps each archetype to its empirical probe dimension(s), filters models meeting
+        `min_acceptable_score`, and ranks by quality (breaking near-ties within `quality_tie_margin`
+        by lower `est_unit_cost_usd` and lower `avg_latency_sec`). Zero hardcoded model names!
+        """
+        archetype_to_probes: Dict[str, List[str]] = {
+            "callout_tag": ["callout_anchor_precision", "multi_item_count_lock"],
+            "hero_multi_item": ["verbatim_ko_copy_compliance", "multi_item_count_lock"],
+            "infographic": ["grid_2x2_infographic_ar"],
+            "colorway_grid": ["grid_2x2_infographic_ar"],
+            "tryon": ["tryon_physical_scale"],
+            "multi_ref_story": ["multi_ref_person_continuity", "tryon_physical_scale"],
+            "studio_hero": ["multi_item_count_lock"],
+        }
+        matrix: Dict[str, List[str]] = {}
+        for arch, probes in archetype_to_probes.items():
+            scored: List[tuple[float, float, float, str]] = []
+            for fp in fingerprints:
+                vals = [fp.probe_scores[p] for p in probes if p in fp.probe_scores]
+                if not vals:
+                    continue
+                arch_score = sum(vals) / len(vals)
+                if arch_score >= min_acceptable_score:
+                    scored.append((arch_score, fp.est_unit_cost_usd, fp.avg_latency_sec, fp.model_id))
+            if not scored:
+                continue
+            best_q = max(s[0] for s in scored)
+            # Pareto tie-break: models within `quality_tie_margin` of best_q compete on cost & latency!
+            scored.sort(
+                key=lambda item: (
+                    0 if (best_q - item[0]) <= quality_tie_margin else 1,
+                    item[1] if (best_q - item[0]) <= quality_tie_margin else -item[0],
+                    item[2],
+                )
+            )
+            matrix[arch] = [item[3] for item in scored]
+        return matrix
 
     def register_model(self, entry: ModelCapabilityEntry) -> None:
         self._catalog[entry.model_id] = entry
@@ -245,6 +299,41 @@ class ModelCatalogRouter:
         # 3. Fast / Tier C budget routing
         if quality_tier == "fast" or hint == "fast" or "tier_c" in hint or "budget" in hint:
             return self._pick("gpt-image-1.5", "Tier-C fast/budget routing")
+
+        # 3.5. Data-driven HarnessGenome / Pareto Fingerprint routing overrides (zero code edits on model upgrade!)
+        archetype_key: Optional[str] = None
+        if "callout" in hint:
+            archetype_key = "callout_tag"
+        elif has_multi_ref and ("tryon" in hint or "scene" in hint or "story" in hint or not hint):
+            archetype_key = "multi_ref_story"
+        elif any(k in hint for k in ("tryon", "try_on")):
+            archetype_key = "tryon"
+        elif any(k in hint for k in ("colorway", "swatch")):
+            archetype_key = "colorway_grid"
+        elif any(k in hint for k in ("infographic", "comparison")):
+            archetype_key = "infographic"
+        elif is_surgical_edit or any(k in hint for k in ("touch_edit", "text_edit")):
+            archetype_key = "touch_edit"
+        elif (reference_item_count or 0) >= 2 and (
+            typography_mode == "track_b_native" or "native_text" in hint or "promo_poster" in hint or "hero" in hint
+        ):
+            archetype_key = "hero_multi_item"
+        elif "studio" in hint or is_anchor:
+            archetype_key = "studio_hero"
+
+        if archetype_key and archetype_key in self._routing_overrides and self._routing_overrides[archetype_key]:
+            chain = self._routing_overrides[archetype_key]
+            primary = chain[0]
+            entry = self._catalog.get(primary)
+            fallbacks = list(chain[1:]) + [
+                m for m in (entry.fallback_models if entry else ["gpt-image-2.5-sunburst"]) if m not in chain
+            ]
+            return ModelRouteDecision(
+                selected_model=primary,
+                fallback_models=fallbacks,
+                route_reason=f"Data-driven HarnessGenome Pareto route for '{archetype_key}' -> {primary}",
+                est_unit_cost_usd=entry.est_unit_cost_usd if entry else 0.05,
+            )
 
         # 4. Multi-reference continuity (e.g. Scene 2 referencing BOTH product + Scene 1 person anchor)
         #    and Try-On / Infographic / Colorway Grid / Touch Edit -> Gemini 3.1 Flash Image (native multi-ref + 1:1 lock)
