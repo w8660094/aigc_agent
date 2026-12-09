@@ -2,6 +2,8 @@
 
 面向跨境电商（Coupang）场景的无头多模态内容生产与自动化质检 Agent 引擎。支持以声明式业务 SOP 统一驱动 **文本（`title` / `usp` / `product_summary` / `review_summary`）、图像、视频** 的并行 DAG 编排、受控 ReAct 自愈、成本分层自动评估（Auto-Judge）以及低成本底模升级适配。
 
+**个性化内容生成调研** · [在线阅读](https://w8660094.github.io/aigc_agent/) · [网页文件](docs/personalized-commerce-generation/)
+
 ---
 
 ## 系统架构概览

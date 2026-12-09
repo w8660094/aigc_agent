@@ -1,0 +1,582 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="description" content="逐篇核读个性化内容生成论文，拆解文本、图片和视频案例，并制定电商上线验证路线。">
+<title>个性化内容生成｜研究与实施路线</title>
+<link rel="stylesheet" href="./report.css?v=usp-training">
+<script defer src="./report.js"></script>
+</head>
+<body>
+<a class="skip" href="#main">跳到正文</a>
+<header class="site-header">
+  <div class="header-inner wrap">
+    <a class="wordmark" href="#top"><span aria-hidden="true" class="brand-icon"><i></i><i></i><i></i></span> 运营研究</a>
+    <nav aria-label="报告导航">
+      <a href="#findings">结论</a><a href="#studies">论文</a><a href="#architecture">架构</a><a href="#coupang">Coupang</a><a href="#roadmap">路线图</a><a href="#experiments">实验</a><a href="#sources">原文</a>
+    </nav>
+    <time datetime="2026-12-08">2026.12.08</time>
+  </div>
+</header>
+<main id="main">
+  <section class="hero" id="top">
+    <div class="wrap hero-grid">
+      <div>
+        <p class="eyebrow">电商搜索与营销 · 研究报告</p>
+        <h1>个性化内容<br>生成与迭代</h1>
+        <p class="hero-copy">从搜索会话、用户偏好和人群画像出发，拆解企业怎样为不同需求设计商品内容、生成变体，并用真实反馈改进下一版。</p>
+        <div class="hero-actions"><a class="button primary" href="#roadmap">查看实施路线</a><a class="button secondary" href="#studies">查阅论文</a></div>
+      </div>
+      <figure class="hero-map">
+        <figcaption>一条可验证的内容生产链</figcaption>
+        <div class="map-signals"><span>搜索会话</span><span>用户偏好</span><span>市场与人群</span></div>
+        <div class="map-connector" aria-hidden="true"></div>
+        <div class="map-center"><small>先查证商品事实</small><b>形成有证据的创意简报</b></div>
+        <div class="map-connector" aria-hidden="true"></div>
+        <div class="map-outputs">
+          <div><span>文本</span><small>总结 · 卖点 · 标题</small></div>
+          <div><span>图片</span><small>信息图 · 卖点图 · 试穿</small></div>
+          <div><span>视频</span><small>幻灯片 · 商品镜头</small></div>
+        </div>
+        <div class="map-feedback"><span>记录曝光与产出版本</span><span>用订单和质量回验</span></div>
+      </figure>
+    </div>
+  </section>
+  <section class="wrap reading-section" id="findings">
+    <div class="section-head"><p class="eyebrow">研究结论</p><h2>先验证哪种信号值得用</h2><p>首期用市场和意图数据设计变体，优先验证标题、卖点图和幻灯片。请求、曝光和转化能够关联后，再对照评估会话级生成。</p></div>
+    <div class="finding-list">
+      <article><span class="finding-tag">设计与生成</span><div><h3>固定商品事实，让需求进入创意设计</h3><p>抖音 HLLM-Creator 将历史兴趣向量和核实过的卖点一起送入标题生成器。京东 Uni-AdGen 用历史点击提取的偏好生成文案和商品场景图。试验时可固定事实库、模型和投放规则，用通用简报对照个性化简报。</p><a href="#hllm">抖音 HLLM-Creator</a> <a href="#uniad">京东 Uni-AdGen</a></div></article>
+      <article><span class="finding-tag">会话与历史</span><div><h3>先筛选与当前商品相关的历史行为</h3><p>京东 Uni-AdGen 先筛选与目标商品相关的历史点击，再提取图文偏好。可在生成文案和图片前，用当次搜索的用途、尺寸与其他明确需求筛选商品证据和相关历史。</p><a href="#uniad">京东 Uni-AdGen</a></div></article>
+      <article><span class="finding-tag">视频与反馈</span><div><h3>用购买和观看信号调整脚本，再验证成交</h3><p>快手 MAPS 把画像写进脚本并用后续反馈修正。WhatsApp 试验按购买历史匹配话术，个性化视频提高了点击，购买增量未达统计显著。我们可在同一制作流程中测试按人群改开场或卖点顺序的效果，再用净订单和回款决定扩量。</p><a href="#maps">快手 MAPS</a> <a href="#whatsapp">WhatsApp 随机试验</a></div></article>
+    </div>
+    <div class="evidence-table">
+      <h3>核心证据与适用边界</h3>
+      <div class="table-scroll" tabindex="0" role="region" aria-label="核心证据与适用边界对照表">
+        <table><thead><tr><th scope="col">案例</th><th scope="col">公开结果</th><th scope="col">实际对照</th><th scope="col">能支持的判断</th></tr></thead>
+        <tbody>
+          <tr><th scope="row"><a href="#hllm">抖音 HLLM-Creator</a></th><td><strong>+0.476%</strong> Adss</td><td>已有搜索词感知 AI 标题的生产基线</td><td>加个性化候选在该系统仍有增量</td></tr>
+          <tr><th scope="row"><a href="#uniad">京东 Uni-AdGen</a></th><td>背景相似度 PBS <strong>0.634 对 0.624</strong></td><td>基于历史点击生成图文，对照个性化图像模型 Pigeon</td><td>历史偏好可直接用于图文生成，结果来自离线样本</td></tr>
+          <tr><th scope="row"><a href="#maps">快手 MAPS</a></th><td><strong>+2.87%</strong> CTR，<strong>+2.74%</strong> CVR</td><td>画像驱动脚本、生成与反馈整套方案对基于语义 ID 的素材召回</td><td>特定广告场景中有整套方案增量</td></tr>
+          <tr><th scope="row"><a href="#whatsapp">WhatsApp 随机试验</a></th><td>点击率 <strong>+9.35</strong> 和 <strong>+6.51</strong> 个百分点</td><td>购买历史驱动的 AI 视频对个性化图文和通用真人视频</td><td>单次触达有点击提升，购买结果未达统计显著</td></tr>
+        </tbody></table>
+      </div>
+      <p class="small-note">% 表示相对变化，百分点表示点击率的绝对变化。各项结果结合各自的场景和实验对照解读。</p>
+    </div>
+  </section>
+  <section class="papers-section" id="studies"><div class="wrap reading-section">
+    <div class="section-head"><p class="eyebrow">逐篇核读</p><h2>论文档案</h2><p>共 4 篇，均用搜索会话、用户行为、用户画像或人群画像影响内容生成。逐篇查看架构、训练数据与损失函数，以及实验设计和结果。</p></div>
+    <div class="study-controls" hidden>
+      <div class="filters" aria-label="按模态筛选">
+        <button type="button" data-filter="全部" aria-pressed="true">全部</button><button type="button" data-filter="文本" aria-pressed="false">文本</button><button type="button" data-filter="图片" aria-pressed="false">图片</button><button type="button" data-filter="视频" aria-pressed="false">视频</button><button type="button" data-filter="跨模态" aria-pressed="false">跨模态</button>
+      </div>
+      <label class="search-label"><span>查找论文</span><input type="search" id="paper-search" placeholder="公司、方法、指标…" autocomplete="off"></label>
+    </div>
+    <p class="count" id="paper-count" aria-live="polite" hidden></p>
+    <div class="study-list">
+    <details class="paper-record" id="hllm" data-modality="文本" data-related-modalities="" open>
+      <summary><span>
+        <span class="study-meta"><span class="topic">文本</span> <span>字节跳动 · 抖音搜索广告 · 2025</span> <span>企业预印本 · 线上 A/B</span></span>
+        <span class="study-heading">HLLM-Creator</span>
+        <span class="study-thesis">在已经具备搜索词生成标题的广告系统中，历史兴趣还能贡献增量。个性化标题按人群离线生成，在真实请求里参加选稿。</span>
+      </span></summary>
+      <div class="paper-body">
+        <p class="paper-name" lang="en">HLLM-Creator: Hierarchical LLM-based Personalized Creative Generation</p>
+        <section class="paper-diagrams" aria-label="原文架构图">
+          <h4>原文架构图</h4>
+          <div class="paper-diagram-grid">
+          <figure class="paper-diagram">
+            <a class="paper-diagram-image" href="./figures/hllm-training.png" target="_blank" rel="noopener" aria-label="打开大图，训练架构">
+              <img src="./figures/hllm-training.png" width="1696" height="633" loading="lazy" alt="训练架构">
+            </a>
+            <figcaption>
+              <strong>训练架构</strong>
+              <p class="diagram-explanation">
+                <strong>个性化信号</strong>是用户过去点击过的广告。Item LLM 编码这些广告的文本，User LLM 将点击序列汇总成用户兴趣向量。
+                <strong>生成入口</strong>在 Creative LLM。用户兴趣向量与目标广告的原题和卖点一同进入模型。
+                <strong>内容变化</strong>体现在广告标题文案上。模型根据兴趣决定标题优先写哪个已有卖点。
+              </p>
+              <div class="diagram-links">
+                <a href="./figures/hllm-training.png" target="_blank" rel="noopener" aria-label="查看训练架构大图">查看大图</a>
+                <a href="https://arxiv.org/pdf/2508.18118v1#page=4">原文图 3 · PDF 第 4 页</a>
+              </div>
+            </figcaption>
+          </figure>
+          <figure class="paper-diagram">
+            <a class="paper-diagram-image" href="./figures/hllm-inference.png" target="_blank" rel="noopener" aria-label="打开大图，批量推理">
+              <img src="./figures/hllm-inference.png" width="1693" height="523" loading="lazy" alt="批量推理">
+            </a>
+            <figcaption>
+              <strong>批量推理</strong>
+              <p class="diagram-explanation">
+                <strong>个性化信号</strong>是由历史广告点击推得的人群兴趣，每个人群用一个聚类中心向量表示。
+                <strong>生成入口</strong>在 Creative LLM。Item-User Predictor 先按广告与人群的匹配度筛选，入选人群的向量再与广告信息一起送入生成器。
+                <strong>内容变化</strong>体现在同一广告面向不同人群的标题文案上。生成的标题可供同群用户复用。
+              </p>
+              <div class="diagram-links">
+                <a href="./figures/hllm-inference.png" target="_blank" rel="noopener" aria-label="查看批量推理大图">查看大图</a>
+                <a href="https://arxiv.org/pdf/2508.18118v1#page=5">原文图 4 · PDF 第 5 页</a>
+              </div>
+            </figcaption>
+          </figure>
+          <figure class="paper-diagram">
+            <a class="paper-diagram-image" href="./figures/hllm-deployment.png" target="_blank" rel="noopener" aria-label="打开大图，线上部署">
+              <img src="./figures/hllm-deployment.png" width="814" height="580" loading="lazy" alt="线上部署">
+            </a>
+            <figcaption>
+              <strong>线上部署</strong>
+              <p class="diagram-explanation">
+                <strong>个性化信号</strong>是历史点击形成的人群兴趣。含搜索词的分支还使用根据历史统计或模型预测得到的潜在查询。
+                <strong>生成入口</strong>在离线 Creative LLM。模型用人群向量和广告信息批量生成，含搜索词的分支还会输入潜在查询。
+                <strong>内容变化</strong>体现在广告标题文案上。线上搜索请求触发召回和粗排，离线生成并过滤的标题参与线上选稿，胜出的标题进入精排。
+              </p>
+              <div class="diagram-links">
+                <a href="./figures/hllm-deployment.png" target="_blank" rel="noopener" aria-label="查看线上部署大图">查看大图</a>
+                <a href="https://arxiv.org/pdf/2508.18118v1#page=6">原文图 5 · PDF 第 6 页</a>
+              </div>
+            </figcaption>
+          </figure></div>
+        </section>
+        <figure class="flow"><h4>数据流速览</h4><ol style="--steps:6"><li><b>真实日志采样</b><span>获取历史点击序列、当前搜索词、原题和已有卖点</span></li><li><b>训练样本构建</b><span>教师模型先提炼兴趣，再选经证据支持的卖点写标题，过滤幻觉</span></li><li><b>分层建模</b><span>Item LLM 编码历史广告，User LLM 汇总兴趣，Creative LLM 学写标题</span></li><li><b>聚类与筛选</b><span>将用户向量聚为 256 群，按广告与群中心的相关度选候选人群</span></li><li><b>离线生成与质检</b><span>含潜在搜索词的分支覆盖匹配前 1 群，不含搜索词的分支覆盖前 5 群</span></li><li><b>线上选稿</b><span>真实查询触发召回和粗排，处理组让既有标题与合格个性化标题一同竞争，胜者进入精排</span></li></ol></figure>
+        <div class="paper-method"><article><h4>技术方法</h4><p>Item LLM 将历史点击广告标题编码为向量，User LLM 从历史序列汇总用户兴趣，Creative LLM 结合兴趣向量、原广告及已有卖点生成短标题。训练以合成标题的监督学习为主，三个辅助目标分别监督点击匹配、用户兴趣语义对齐和兴趣文本重建。候选门槛由商品和人群相关度决定，生成后通过事实与敏感表达过滤。</p></article><article><h4>数据流</h4><p>抖音搜索广告点击日志采样 260 万条，经合成和幻觉过滤后剩约四分之一，论文报告 65 万条用于训练、500 条用于离线评估。点击序列最长 500 条。部署把百万量级用户向量聚为 256 群，活跃广告库约每 5 小时轮转。训练样本中的查询来自日志，批量生产用历史统计或模型预测得到广告的潜在查询。</p></article></div>
+        <section class="paper-training" aria-label="HLLM-Creator的训练数据与目标">
+          <h4>训练数据构造与损失函数</h4>
+          <p>从 260 万条抖音搜索广告点击样本取得历史点击序列、当次搜索词、目标广告原题和卖点。教师 LLM 先从历史抽出长期兴趣、近期偏好和具体需求，再筛与此广告匹配的用户特点及已提供卖点，写个性化标题。再用 LLM 核查原广告能否支持文案，剔除幻觉后约保留四分之一。作者报告 65 万条训练、500 条离线评估。兴趣描述和筛后标题分别监督不同模块。</p>
+          <div class="table-scroll asset-table training-table" tabindex="0" role="region" aria-label="HLLM-Creator的监督信号和优化目标">
+            <table>
+              <thead><tr><th scope="col">训练项</th><th scope="col">输入与监督</th><th scope="col">优化目标</th></tr></thead>
+              <tbody><tr><th scope="row">L_gen · 标题生成</th><td data-column="输入与监督">用户兴趣向量、广告原题与卖点向量、可用的搜索词 → 筛选后的合成标题。</td><td data-column="优化目标">Creative LLM 对目标标题做逐 token 的负对数似然。</td></tr><tr><th scope="row">L_cls · 点击分类</th><td data-column="输入与监督">用户向量与广告向量成对。真实点击为正例，随机采样广告为负例。</td><td data-column="优化目标">Item-User Predictor 预测点击概率，用二元交叉熵强化兴趣匹配。</td></tr><tr><th scope="row">L_align · 语义对齐</th><td data-column="输入与监督">同一用户的行为向量与教师归纳的兴趣文本向量配成正对。批内其他用户的文本向量是对照。</td><td data-column="优化目标">InfoNCE 用带温度的余弦相似度拉近同用户的两种表示。</td></tr><tr><th scope="row">L_recon · 兴趣重建</th><td data-column="输入与监督">将行为侧用户向量交给兴趣解码器，以教师归纳的兴趣文本作目标。</td><td data-column="优化目标">逐 token 的负对数似然让向量保留可解码的兴趣信息。</td></tr></tbody>
+            </table>
+          </div>
+          <p class="training-formula">总损失为 L_gen + λ_cls L_cls + λ_align L_align + λ_recon L_recon。论文实验中三个辅助权重都是 1。</p>
+          <p>Item LLM 与 User LLM 使用 TinyLlama-1.1B，Creative LLM 使用 Qwen3-8B。搜索词在合成训练标签时参与构造，也拼入搜索版 Creative LLM 的输入。端到端训练 1 个 epoch，学习率 2×10⁻⁵。表 4 对同一搜索词基线做消融，三项辅助损失将离线优势值从 30.8% 提高到 42.6%。该指标是评审的胜率减负率。</p>
+        </section>
+        <div class="paper-design"><h4>实验设计</h4><p>对照组已含多种 AI 标题，包括感知搜索词的标题。处理组加入个性化标题候选，比较线上广告价值指标。另标记个性化稿在选稿环节胜出的广告，对比对应基线广告在跳过个性化稿时的 CTR。论文 §4.2 未披露实验分桶单位、时间、流量比例或置信区间。离线的 500 样本使用 GPT-4.1 进行双顺序比较，次序不一致计作平局。</p></div>
+        <h4>实验结果</h4>
+        <div class="table-scroll paper-results" tabindex="0" role="region" aria-label="HLLM-Creator实验结果"><table>
+          <thead><tr><th scope="col">指标</th><th scope="col">结果</th><th scope="col">对照与口径</th></tr></thead>
+          <tbody><tr><th scope="row">Adss</th><td>+0.476%</td><td>论文称广告主分数，属平台指标。表 1 的整体相对变化</td></tr><tr><th scope="row">Advv</th><td>+0.297%</td><td>按每次行动出价加权的转化价值，表 1 的整体相对变化</td></tr><tr><th scope="row">RankAdvv</th><td>+0.510%</td><td>按广告排序环节使用的出价加权的转化价值，表 1 的整体相对变化</td></tr><tr><th scope="row">CTR</th><td>+1.789%</td><td>仅个性化标题胜出的广告子集，比较对应对照广告，非同口径全流量数据</td></tr><tr><th scope="row">幻觉检测通过率</th><td>75% 对 60%</td><td>离线 HLLM-Creator 对通用 Qwen3-8B，§4.3 和表 3。检测结果不等于线上最终错误率</td></tr></tbody>
+        </table></div>
+        <div class="limits"><article><h4>证据边界</h4><p>论文明确区分广告平台价值指标与点击子集；项目可用的成交额、订单利润、退货率需独立验证。作者的开源复现实验使用 Amazon 图书评论数据，真实广告日志未公开。</p></article><article><h4>业务复用</h4><p>共用商品事实库，先把 title 和 USP 按 SKU、语言与意图批量生成候选。对低置信人群使用通用候选，按曝光槽位选稿。Product summary 和 review summary 可复用证据结构与选稿机制，并保留各自的事实约束。</p></article></div>
+        <div class="paper-refs"><h4>原文定位</h4><ul><li><a href="https://arxiv.org/pdf/2508.18118v1#page=3">图 2–3 · 训练数据与模型（PDF 3–4 页）</a></li><li><a href="https://arxiv.org/pdf/2508.18118v1#page=4">§3.4 · 四项损失公式（PDF 4–5 页）</a></li><li><a href="https://arxiv.org/pdf/2508.18118v1#page=5">图 4–5 · 批量推理与在线系统（PDF 5–6 页）</a></li><li><a href="https://arxiv.org/pdf/2508.18118v1#page=7">表 1 · 线上 A/B（PDF 7 页）</a></li><li><a href="https://arxiv.org/pdf/2508.18118v1#page=8">表 3–4 · 幻觉检测与损失消融（PDF 8 页）</a></li></ul></div>
+      </div>
+    </details>
+    <details class="paper-record" id="uniad" data-modality="跨模态" data-related-modalities="文本 图片">
+      <summary><span>
+        <span class="study-meta"><span class="topic">跨模态</span> <span>京东等 · CVPR · 2026</span> <span>离线基准</span></span>
+        <span class="study-heading">京东 Uni-AdGen</span>
+        <span class="study-thesis">先从历史图文点击筛出与目标商品有关的偏好，再用同一个自回归模型生成卖点文案和匹配的商品场景图。</span>
+      </span></summary>
+      <div class="paper-body">
+        <p class="paper-name" lang="en">Design Your Ad: Personalized Advertising Image and Text Generation with Unified Autoregressive Models</p>
+        <section class="paper-diagrams" aria-label="原文架构图">
+          <h4>原文架构图</h4>
+          <div class="paper-diagram-grid">
+          <figure class="paper-diagram">
+            <a class="paper-diagram-image" href="./figures/uniad-architecture.png" target="_blank" rel="noopener" aria-label="打开大图，图文生成与偏好理解">
+              <img src="./figures/uniad-architecture.png" width="1480" height="1008" loading="lazy" alt="图文生成与偏好理解">
+            </a>
+            <figcaption>
+              <strong>图文生成与偏好理解</strong>
+              <p class="diagram-explanation">
+                <strong>个性化信号</strong>是用户过去点击过的广告图文。图中下半部分按目标商品相似度筛选历史点击，再提取和融合图文偏好。
+                <strong>生成入口</strong>在上方统一生成模型的指令序列。图文偏好作为风格条件插入指令，商品前景另一路进入解码器提供外观约束。
+                <strong>内容变化</strong>体现在广告文案和画面上。模型先写卖点文案，再用文案和图像偏好生成匹配的商品场景图。
+              </p>
+              <div class="diagram-links">
+                <a href="./figures/uniad-architecture.png" target="_blank" rel="noopener" aria-label="查看图文生成与偏好理解大图">查看大图</a>
+                <a href="https://openaccess.thecvf.com/content/CVPR2026/papers/Xu_Design_Your_Ad_Personalized_Advertising_Image_and_Text_Generation_with_CVPR_2026_paper.pdf#page=5">原文图 3 · PDF 第 5 页</a>
+              </div>
+            </figcaption>
+          </figure></div>
+        </section>
+        <figure class="flow"><h4>数据流速览</h4><ol style="--steps:6"><li><b>输入目标商品</b><span>透明前景、商品描述、原始卖点提供事实和外观约束</span></li><li><b>筛选相关历史</b><span>按商品语义相似度对历史图文点击加权采样，实验取 10 条</span></li><li><b>提取图文偏好</b><span>独立判别图像和文本 token 的相关性，各留前 40%，再融合</span></li><li><b>注入原商品控制</b><span>DINOv2 前景特征进入解码器，文案指令保留已提供卖点</span></li><li><b>联合生成图文</b><span>同一模型先出文本，再将文本作为图片生成条件</span></li><li><b>离线回看真实点击</b><span>比较生成图文和用户实际点击的留出素材，分别用 PBS、BLEU、ROUGE 评价</span></li></ol></figure>
+        <div class="paper-method"><article><h4>技术方法</h4><p>原文图 3 将可控生成与偏好理解分为两支。商品支路将透明前景经 DINOv2 编码，控制信号每隔四层注入自回归解码器；商品描述和允许使用的卖点形成文本指令。偏好支路先按目标与历史商品描述的语义相似度做加权采样，再分别过滤文字和视觉 token、做跨模态融合。融合偏好放进生成指令，模型先写文，再基于文案生成图片 token。</p></article><article><h4>数据流</h4><p>PAd1M 来自京东广告图文点击，过滤行为过少用户后保留 1,145,371 名用户、18,923,555 条图文点击记录，平均每人超过 16 条。每个用户随机选一条点击图文作目标，Grounded SAM 从目标图抽出商品前景，再接入商家描述和卖点。论文另用 681,123 对同前景、不同背景的图训练 PBS 背景表征。</p></article></div>
+        <section class="paper-training" aria-label="京东 Uni-AdGen的训练数据与目标">
+          <h4>训练数据构造与损失函数</h4>
+          <p>PAd1M 从京东广告记录筛掉点击历史不足的用户，保留 114.5 万人、1,892 万条点击图文。每人随机取一条真实点击图文作目标，从这张图分割透明商品前景，加入商家描述及卖点。其他历史图文按与目标商品的文本相似度加权采样，实验取 10 条，图文各保留前 40% token 后融合进指令。监督目标是所选真实点击广告的文案和图像 token。</p>
+          <div class="table-scroll asset-table training-table" tabindex="0" role="region" aria-label="京东 Uni-AdGen的监督信号和优化目标">
+            <table>
+              <thead><tr><th scope="col">训练项</th><th scope="col">输入与监督</th><th scope="col">优化目标</th></tr></thead>
+              <tbody><tr><th scope="row">L_text · 文案生成</th><td data-column="输入与监督">指令包含商品事实与适用的历史偏好。用真实广告文案作输出标签。</td><td data-column="优化目标">给定指令和此前的文案 token，最大化下一个文案 token 的对数似然。</td></tr><tr><th scope="row">L_img · 图像生成</th><td data-column="输入与监督">商品前景提供外观约束，指令和整段文案提供条件，目标为实际点击图片的离散 token。</td><td data-column="优化目标">给定指令、文案及此前的图像 token，最大化下一个图像 token 的对数似然。</td></tr><tr><th scope="row">PBS · 独立评估编码器</th><td data-column="输入与监督">681,123 对模型生成图，同商品前景配不同背景。每张图与自身作正例，与同前景异背景图作负例。</td><td data-column="优化目标">以 MoCo v3 为基础做对比训练，评估时用背景特征余弦相似度。论文未给出专用 PBS 损失公式。</td></tr></tbody>
+            </table>
+          </div>
+          <p class="training-formula">图文生成联合优化 L_text 与 L_img，式（4）两项权重均为 1。论文写作对数似然最大化，等价于最小化负对数似然。</p>
+          <p>Janus-Pro 7B 用 LoRA 微调，秩 12、缩放参数 32。前景感知与多模态偏好提取模块做全量微调。PBS、BLEU、ROUGE 用于评估生成结果，图文生成公开的训练目标由文案与图像两项 token 似然组成。</p>
+        </section>
+        <div class="paper-design"><h4>实验设计</h4><p>§5 把普通广告生成与个性化生成分开。普通生成分别与图像模型、文本模型和人工可用性评分比较。个性化评估与 Pigeon、Flux-Kontext、Qwen3、DeepSeek-R1 对照，也做无历史、直接加历史、相似采样、完整偏好融合四级消融。用留出的真实点击图文作参照，PBS 测背景相似度，BLEU 和 ROUGE 测文本重合。未报告线上分流。</p></div>
+        <h4>实验结果</h4>
+        <div class="table-scroll paper-results" tabindex="0" role="region" aria-label="京东 Uni-AdGen实验结果"><table>
+          <thead><tr><th scope="col">指标</th><th scope="col">结果</th><th scope="col">对照与口径</th></tr></thead>
+          <tbody><tr><th scope="row">PBS · 个性化图像</th><td>0.634</td><td>完整模型，对照 Pigeon 0.624、Flux-Kontext 0.514。表 2</td></tr><tr><th scope="row">BLEU / ROUGE</th><td>0.435 / 0.662</td><td>完整模型，对照 DeepSeek-R1 0.373 / 0.622。表 2</td></tr><tr><th scope="row">PBS · 历史噪声消融</th><td>0.617 → 0.606 → 0.622 → 0.634</td><td>无历史、直接加历史、加相关性采样、完整图文偏好融合。表 2</td></tr><tr><th scope="row">人工可用评分 · 普通生成</th><td>图片 92.60 / 文本 98.20</td><td>同一个联合模型，在表 1 口径下的分数。该表为非个性化任务</td></tr></tbody>
+        </table></div>
+        <div class="limits"><article><h4>证据边界</h4><p>真实历史点击提供了参照，但受历史曝光、版位与选稿影响。PBS、BLEU、ROUGE 是离线相似度。论文没有用本模型实投来验证点击、转化或收入。</p></article><article><h4>业务复用</h4><p>先让商品信息图和卖点图共用结构化创意简报，文案与画面绑定同一卖点编号。能接入合法的第一方行为后，只检索与本次商品决策相关的历史，再测试跨模态偏好；线上分桶需要另做。</p></article></div>
+        <div class="paper-refs"><h4>原文定位</h4><ul><li><a href="https://openaccess.thecvf.com/content/CVPR2026/html/Xu_Design_Your_Ad_Personalized_Advertising_Image_and_Text_Generation_with_CVPR_2026_paper.html">CVPR 原文 · 书目信息与材料</a></li><li><a href="https://openaccess.thecvf.com/content/CVPR2026/papers/Xu_Design_Your_Ad_Personalized_Advertising_Image_and_Text_Generation_with_CVPR_2026_paper.pdf#page=3">图 2 · PAd1M 与 PBS，PDF 第 3 页</a></li><li><a href="https://openaccess.thecvf.com/content/CVPR2026/papers/Xu_Design_Your_Ad_Personalized_Advertising_Image_and_Text_Generation_with_CVPR_2026_paper.pdf#page=5">图 3 · 架构，PDF 第 5 页</a></li><li><a href="https://openaccess.thecvf.com/content/CVPR2026/papers/Xu_Design_Your_Ad_Personalized_Advertising_Image_and_Text_Generation_with_CVPR_2026_paper.pdf#page=5">§4.3–4.4 · 联合目标与偏好注入，PDF 第 5–6 页</a></li><li><a href="https://openaccess.thecvf.com/content/CVPR2026/papers/Xu_Design_Your_Ad_Personalized_Advertising_Image_and_Text_Generation_with_CVPR_2026_paper.pdf#page=7">表 1、2 · PDF 第 7、8 页</a></li></ul></div>
+      </div>
+    </details>
+    <details class="paper-record" id="maps" data-modality="视频" data-related-modalities="">
+      <summary><span>
+        <span class="study-meta"><span class="topic">视频</span> <span>快手、北京航空航天大学｜快手商业化广告系统 · 2026</span> <span>平台特定场景线上 A/B + 离线基准 · arXiv 预印本</span></span>
+        <span class="study-heading">快手 MAPS</span>
+        <span class="study-thesis">把用户画像和商品事实落实到可执行脚本，再按反馈判断需要修画像、还是修镜头和脚本。</span>
+      </span></summary>
+      <div class="paper-body">
+        <p class="paper-name" lang="en">MAPS: A Multi-Agent Personalized Script-Driven Video Advertising System Enhanced by Reinforcement Learning</p>
+        <section class="paper-diagrams" aria-label="原文架构图">
+          <h4>原文架构图</h4>
+          <div class="paper-diagram-grid">
+          <figure class="paper-diagram">
+            <a class="paper-diagram-image" href="./figures/maps-architecture.png" target="_blank" rel="noopener" aria-label="打开大图，画像、脚本与反馈">
+              <img src="./figures/maps-architecture.png" width="1670" height="473" loading="lazy" alt="画像、脚本与反馈">
+            </a>
+            <figcaption>
+              <strong>画像、脚本与反馈</strong>
+              <p class="diagram-explanation">
+                <strong>个性化信号</strong>来自历史观看、播放时长、点赞等互动，以及当前正在看的内容。Profile Agent 据此提炼主题兴趣、呈现风格、潜在需求和决策倾向。
+                <strong>生成入口</strong>在 Scripter Agent。它将结构化用户画像与目标商品的卖点、外观和品牌信息一起用于写脚本。
+                <strong>内容变化</strong>先体现在脚本上，包括分镜、旁白、屏幕文字和节奏。Director Agent 再按脚本生成画面。播放和购买等反馈用于修订画像或脚本。
+              </p>
+              <div class="diagram-links">
+                <a href="./figures/maps-architecture.png" target="_blank" rel="noopener" aria-label="查看画像、脚本与反馈大图">查看大图</a>
+                <a href="https://arxiv.org/pdf/2610.25748v1#page=3">原文图 2 · PDF 第 3 页</a>
+              </div>
+            </figcaption>
+          </figure></div>
+        </section>
+        <figure class="flow"><h4>数据流速览</h4><ol style="--steps:6"><li><b>提取行为与上下文</b><span>历史观看、时长、互动与当前观看内容</span></li><li><b>画像代理</b><span>主题、呈现风格、隐含需求与决策倾向</span></li><li><b>脚本代理</b><span>将画像和商品证据写成分镜、旁白、画面文字与节奏</span></li><li><b>导演代理</b><span>将脚本转换为条件，配商品图及品牌参考后合成视频</span></li><li><b>展示并采集反馈</b><span>跟踪播放时长、点赞、评论和购买</span></li><li><b>反思与局部修订</b><span>把画像偏差或脚本问题分别回传到对应代理</span></li></ol></figure>
+        <div class="paper-method"><article><h4>技术方法</h4><p>Profile Agent 根据历史观看/互动与当前内容建立四类偏好。Scripter 将画像同商品外观、真实卖点和品牌要素组成分镜，每一场有旁白、屏幕文字、内容、视觉与节奏。Director 把文本控制和商品图、Logo 等视觉参考交给 Kling-Omni。Reflector 接收播放时长、互动、购买，将候选问题定位到画像或脚本，并发回最小修改指令。脚本模型先用人工脚本做 SFT，再用 GRPO，格式结构、画像匹配、商品一致性三项奖励权重为 0.3、0.4、0.3。</p></article><article><h4>数据流</h4><p>线上链路保存行为、上下文、画像、脚本、生成视频及展示后反馈。论文对离线的独立广告 PCG 与广告嵌入宿主视频 PCI 分别采用 PCG-Bench 和 PCI-Bench。每套 50 名用户，每人匹配 5 个商品，共 250 个用户商品对，共用 18 个商品。前者源自 Qilin，后者源自 MicroLens 且用用户最后互动短视频作宿主。</p></article></div>
+        <section class="paper-training" aria-label="快手 MAPS的训练数据与目标">
+          <h4>训练数据构造与损失函数</h4>
+          <p>作者对脚本代理做两个阶段的训练。SFT 以结构化用户画像和目标商品属性为输入，配人工撰写的个性化广告脚本作监督。脚本包含逐场旁白、屏幕文字、画面和节奏。GRPO 对同一画像与商品，从当前策略采样多份脚本并评估。未披露人工语料规模、收集与划分细节。PCG-Bench 与 PCI-Bench 各 250 个用户商品对，用于离线评估。</p>
+          <div class="table-scroll asset-table training-table" tabindex="0" role="region" aria-label="快手 MAPS的监督信号和优化目标">
+            <table>
+              <thead><tr><th scope="col">训练项</th><th scope="col">输入与监督</th><th scope="col">优化目标</th></tr></thead>
+              <tbody><tr><th scope="row">L_SFT · 脚本冷启动</th><td data-column="输入与监督">结构化画像和商品属性 → 人工撰写的结构化脚本。</td><td data-column="优化目标">最小化参考脚本的条件负对数似然，让模型掌握脚本结构和基本事实表达。</td></tr><tr><th scope="row">R_struct · 结构奖励（0.3）</th><td data-column="输入与监督">规则检查格式、完整性、人物与场景连续性、物理合理性。</td><td data-column="优化目标">鼓励输出可执行、场景一致的分镜。</td></tr><tr><th scope="row">R_pers · 个性化奖励（0.4）</th><td data-column="输入与监督">LLM 评审脚本与画像在呈现风格、主题、场景和信息角度上的匹配。</td><td data-column="优化目标">将呈现和内容偏好的评分归一化后合成奖励。</td></tr><tr><th scope="row">R_prod · 商品奖励（0.3）</th><td data-column="输入与监督">LLM 对照真实商品的外观、型号、品牌元素和卖点。</td><td data-column="优化目标">将商品身份和事实一致性评分作为奖励。</td></tr><tr><th scope="row">GRPO · 更新脚本策略</th><td data-column="输入与监督">同一输入下生成多份脚本，对每份计算三项加权奖励。</td><td data-column="优化目标">将组内奖励减均值、除以标准差加 ε 得到优势。提高正优势脚本的概率，同时用 KL 惩罚限制偏离 SFT 策略。</td></tr></tbody>
+            </table>
+          </div>
+          <p class="training-formula">R_total = 0.3 R_struct + 0.4 R_pers + 0.3 R_prod。论文的优化式最大化优势加权的脚本对数似然，再扣除对 SFT 参考策略的 KL 惩罚。</p>
+          <p>Scripter 以 Qwen3-VL-8B-Instruct 为基座，SFT 用秩 32 的 LoRA，共 20 个 epoch。GRPO 使用 KL 系数 0.04，训练 5,000 步。导演调用 Kling-Omni 渲染，文中披露的训练目标落在脚本模块。播放与购买反馈用于 Reflector 归因和修订，式（2）的训练奖励由规则与 LLM 评分给出。</p>
+        </section>
+        <div class="paper-design"><h4>实验设计</h4><p>离线对比通用广告 GenericAds、NextAds 的闭源和开源实现及 MAPS。VBench 衡量动作平滑度等四项技术质量，GPT-5 用 0–10 分评价个性化、商品一致性、多样性与嵌入质量，第 8 页表 2 做代理和训练消融。快手特定广告场景在线对照 DLRM（固定素材库检索）和 GRM（生成语义 ID 后检索既有视频）。平台未披露分流比例、流量、周期和误差范围。</p></div>
+        <h4>实验结果</h4>
+        <div class="table-scroll paper-results" tabindex="0" role="region" aria-label="快手 MAPS实验结果"><table>
+          <thead><tr><th scope="col">指标</th><th scope="col">结果</th><th scope="col">对照与口径</th></tr></thead>
+          <tbody><tr><th scope="row">CTR / CVR / ARPU</th><td>相对 GRM：+2.87% / +2.74% / +9.85%</td><td>线上相对提升，GRM 会生成检索索引，素材来自固定池</td></tr><tr><th scope="row">CTR / CVR / ARPU</th><td>相对 DLRM：+4.88% / +4.01% / +12.89%</td><td>线上相对提升，ARPU 是同一期间收入÷用户数，表 3</td></tr><tr><th scope="row">宿主视频嵌入任务</th><td>呈现 8.96，内容 8.73，商品一致性 9.78</td><td>PCI-Bench，GPT-5 评分（满分 10），NextAds 闭源为 8.45、8.37、7.83，表 1</td></tr></tbody>
+        </table></div>
+        <div class="limits"><article><h4>证据边界</h4><p>线上结果来自四代理整套系统与两个召回基线的比较。单个用户画像字段、Reflector 或强化学习对线上收益的边际贡献未单独披露。论文没有附在线渲染延迟、算力花费、逐请求生成占比或典型素材复用率。</p></article><article><h4>业务复用</h4><p>先把镜头级模板做成开场、商品 demo、证据和 CTA 四段。面向「安装方便」或「窄空间」等意图只改相关片段。商品展示用锁定的 SKU 图或真拍。优先做离线画像与脚本反馈分流，等能拿到足够且可归因的曝光再更新画像。</p></article></div>
+        <div class="paper-refs"><h4>原文定位</h4><ul><li><a href="https://arxiv.org/pdf/2610.25748v1#page=3">框架图 2 与画像维度｜PDF 第 3 页</a></li><li><a href="https://arxiv.org/pdf/2610.25748v1#page=4">图 3 与三类奖励｜第 4–5 页</a></li><li><a href="https://arxiv.org/pdf/2610.25748v1#page=4">§3.3、§4.1.2 · 两阶段训练与优化参数｜第 4–7 页</a></li><li><a href="https://arxiv.org/pdf/2610.25748v1#page=6">表 1 与基准数据｜第 6 页</a></li><li><a href="https://arxiv.org/pdf/2610.25748v1#page=8">表 2、3 与线上 A/B｜第 8 页</a></li></ul></div>
+      </div>
+    </details>
+    <details class="paper-record" id="whatsapp" data-modality="视频" data-related-modalities="">
+      <summary><span>
+        <span class="study-meta"><span class="topic">视频</span> <span>Anuj Kapoor、Madhav Kumar｜印度 DTC 品牌、WhatsApp · 2025</span> <span>三臂随机现场试验 · SSRN 作者全文与期刊附录</span></span>
+        <span class="study-heading">WhatsApp 个性化视频</span>
+        <span class="study-thesis">在私域消息里用购买历史定制文案、批量渲染成视频，单次触达的点击率高于个性化图文和通用视频。</span>
+      </span></summary>
+      <div class="paper-body">
+        <p class="paper-name" lang="en">Frontiers: Generative AI and Personalized Video Advertisements</p>
+        <section class="paper-diagrams" aria-label="原文实验架构图">
+          <h4>原文实验架构图</h4>
+          <div class="paper-diagram-grid">
+          <figure class="paper-diagram">
+            <a class="paper-diagram-image" href="./figures/whatsapp-design.png" target="_blank" rel="noopener" aria-label="打开大图，三组随机分流及素材制作">
+              <img src="./figures/whatsapp-design.png" width="1412" height="943" loading="lazy" alt="三组随机分流及素材制作">
+            </a>
+            <figcaption>
+              <strong>三组随机分流及素材制作</strong>
+              <p class="diagram-explanation">
+                <strong>个性化信号</strong>是购买历史和注册状态，用于匹配未购商品推广、回访补货或注册未下单转化三种场景。
+                <strong>生成入口</strong>在营销团队预写的话术模板。匹配场景并填好字段后，成稿交给文本转视频引擎，由同一数字代言人播报。
+                <strong>内容变化</strong>体现在播报文案上。同一场景内只替换名字和推荐商品，个性化图文对照用同一代言人的照片配含义相近的文案。
+              </p>
+              <div class="diagram-links">
+                <a href="./figures/whatsapp-design.png" target="_blank" rel="noopener" aria-label="查看三组随机分流及素材制作大图">查看大图</a>
+                <a href="https://papers.ssrn.com/sol3/Delivery.cfm?abstractid=4614118&amp;mirid=1&amp;type=2#page=7">原文图 1 · PDF 第 7 页</a>
+              </div>
+            </figcaption>
+          </figure></div>
+        </section>
+        <figure class="flow"><h4>数据流速览</h4><ol style="--steps:6"><li><b>第一方交易数据</b><span>提取注册、过去一年订单和最近一次购买等信号</span></li><li><b>独立随机分组</b><span>21,328 人随机进入 AI 个性化视频、个性化图文或通用视频</span></li><li><b>按购买阶段套用脚本</b><span>两条个性化支路按预设规则匹配推广、再访或转入文案</span></li><li><b>制作三组素材</b><span>数字形象渲染、同代言人图文或真人录制的通用视频</span></li><li><b>统一发送与隔离</b><span>同一周日 8–10 点（印度当地时间）发出，其他广告从当天开始暂停三天</span></li><li><b>一周回收用户结果</b><span>关联发送、送达与购物链接点击，另核对是否购买及购买件数</span></li></ol></figure>
+        <div class="paper-method"><article><h4>技术方法</h4><p>三方分别负责电商营销、数字代言人制作和 WhatsApp 发送。营销团队预写加购推广、久未购买再访、已注册未下单转入三类脚本。同一子情境中，个性化内容只替换用户称呼和拟推荐商品。AI 视频由同一代言人的预录素材生成数字形象。图文对照用同一代言人照片和含义相近的文本。通用视频由该代言人真人录制，同组统一播放。</p></article><article><h4>数据流</h4><p>印度环保用品 DTC 品牌抽样 21,328 人。用参与者过去一年的交易历史分配脚本，广告实验臂独立随机。发送服务记录用户级发送、送达与点击时间，购物链接连到原站。2023 年夏季一次触达，一周后归集结果。依据 2024 年 6 月 9 日作者稿正文与 2025 年期刊附录。</p></article></div>
+        <section class="paper-training" aria-label="WhatsApp 个性化视频的训练数据与目标">
+          <h4>训练数据构造与损失函数</h4>
+          <p>公开了两类制作输入。代言人预录片段供供应商制作数字形象。客户过去一年的交易与注册状态用于匹配商家编写的三类话术模板，填入名字和推荐商品，再把文本交给视频生成引擎。21,328 名客户是随机试验样本。</p>
+          <div class="table-scroll asset-table training-table" tabindex="0" role="region" aria-label="WhatsApp 个性化视频的监督信号和优化目标">
+            <table>
+              <thead><tr><th scope="col">训练项</th><th scope="col">输入与监督</th><th scope="col">优化目标</th></tr></thead>
+              <tbody><tr><th scope="row">数字代言人与视频引擎</th><td data-column="输入与监督">已披露预录素材、填充后的脚本，以及制作与分发流程。</td><td data-column="优化目标">作者未披露供应商训练集、模型结构、参数更新方法和损失函数。</td></tr></tbody>
+            </table>
+          </div>
+          <p class="training-formula">工具使用层面可复现的是购买阶段规则、模板字段和渲染调用。</p>
+          <p>点击结果用随机试验和线性概率模型估计，供衡量三种触达方式的差异。模型微调和 loss 的细节保持待披露。</p>
+        </section>
+        <div class="paper-design"><h4>实验设计</h4><p>用户层三臂随机。作者稿表 1 记录 AI 个性化视频 9,510 人、个性化图文 5,907 人、真人录制的通用视频 5,911 人。三组同代言人，两组个性化信息含义相近。原文表 2 用线性概率模型分别比较两个对照，并核对加入性别、州和历史支出后是否稳健。没有人力逐人制作的个性化视频这一实验臂。</p></div>
+        <h4>实验结果</h4>
+        <div class="table-scroll paper-results" tabindex="0" role="region" aria-label="WhatsApp 个性化视频实验结果"><table>
+          <thead><tr><th scope="col">指标</th><th scope="col">结果</th><th scope="col">对照与口径</th></tr></thead>
+          <tbody><tr><th scope="row">相对个性化图文</th><td>+9.35 个百分点</td><td>作者稿表 2 无控制变量的点击差，标准误 0.59 个百分点，p &lt; 0.01。对照约 9.46%，AI 组约 18.81%。</td></tr><tr><th scope="row">相对通用真人视频</th><td>+6.51 个百分点</td><td>同表口径，标准误 0.61 个百分点，p &lt; 0.01。对照约 12.30%，AI 组约 18.81%。</td></tr><tr><th scope="row">购买率与购买件数</th><td>正向估计，统计上不显著</td><td>期刊附录表 E3。相对个性化图文，无控制项的至少一单概率差 +0.14 个百分点，标准误 0.16 个百分点。</td></tr><tr><th scope="row">10 万条视频的成本情景</th><td>约 22 万 vs 1,200 万美元</td><td>作者稿 §5 的假设测算，比较 AI 与逐条人工拍摄。包含代言人模板等假设，未作为实测转化、财务成本或 ROI。</td></tr></tbody>
+        </table></div>
+        <div class="limits"><article><h4>证据边界</h4><p>实验仅有一次私域触达。通用组用真人录制且信息不同，两组个性化素材的媒介不同。两组随机对照能确定整套策略的点击差，不能分别量化 AI 制作、个性化和媒介各自贡献。购买指标样本功效有限，长期疲劳和其他渠道表现仍需独立验证。</p></article><article><h4>业务复用</h4><p>有可合法使用的第一方触达名单时，先让运营人员按场景写脚本，锁定 SKU、卖点证据与行动指引，再批量制作短视频。要测模板个性化的边际效果，两组可使用相同的生成流程、长度与发送条件，只在预先登记的脚本元素中改变是否个性化。另设同文本的图文对照测媒介差异，报告送达、点击、购买与增量制作费。</p></article></div>
+        <div class="paper-refs"><h4>原文定位</h4><ul><li><a href="https://papers.ssrn.com/sol3/papers.cfm?abstractid=4614118">SSRN 作者全文 · 2024-06-09 · 17 页</a></li><li><a href="https://papers.ssrn.com/sol3/Delivery.cfm?abstractid=4614118&amp;mirid=1&amp;type=2#page=7">作者稿图 1 · 分组与制作流程，第 7 页</a></li><li><a href="https://papers.ssrn.com/sol3/Delivery.cfm?abstractid=4614118&amp;mirid=1&amp;type=2#page=9">作者稿 §3、表 1 · 样本与随机组别，第 9–10 页</a></li><li><a href="https://papers.ssrn.com/sol3/Delivery.cfm?abstractid=4614118&amp;mirid=1&amp;type=2#page=11">作者稿表 2、§5 · 点击结果与成本，第 11–12 页</a></li><li><a href="https://doi.org/10.1287/mksc.2023.0494">Marketing Science 发表记录</a></li><li><a href="https://pubsonline.informs.org/doi/suppl/10.1287/mksc.2023.0494/suppl_file/mksc.2023.0494.sm1.pdf#page=5">期刊附录表 D1–D2 · 计数与点击回归，第 5–6 页</a></li><li><a href="https://pubsonline.informs.org/doi/suppl/10.1287/mksc.2023.0494/suppl_file/mksc.2023.0494.sm1.pdf#page=8">期刊附录表 E3 · 购买结果，第 8 页</a></li><li><a href="https://ide.mit.edu/wp-content/uploads/2025/07/RB-DRAFT__7-8-25.pdf">MIT IDE 作者研究简报</a></li></ul></div>
+      </div>
+    </details></div>
+    <p id="empty-studies" hidden>没有匹配的论文。可清除关键词或选择其他模态。</p>
+    <aside class="note study-note"><h3>字节 2026 年的产品化线索</h3><p>TikTok Symphony Agent 支持以广告简报、目标受众和热门素材为输入生成视频变体，并提供人工编辑入口。</p><a href="https://ads.tiktok.com/business/en/blog/symphony-agent">TikTok 官方产品说明</a></aside>
+  </div></section>
+  <section class="wrap reading-section" id="architecture">
+  <div class="section-head">
+    <p class="eyebrow">方案设计 · 待验证</p>
+    <h2>个性化生成系统架构</h2>
+    <p>商品证据与需求信号在创意简报汇合，为现有商品摘要和评论摘要提供输入，也可用于生成图片和视频。通过素材版本把生成和线上反馈关联起来。</p>
+  </div>
+  <figure class="system-diagram" aria-label="个性化生成的系统组件与数据流">
+    <div class="system-pair">
+      <div class="system-node">
+        <h3>商品与评论证据库</h3>
+        <p>SKU 规格、说明书、实拍素材、授权评论及评论主题。每条事实可回查出处和版本。</p>
+      </div>
+      <div class="system-node">
+        <h3>需求信号</h3>
+        <p>搜索词、改搜、点击及加购，搭配授权用户画像或市场、语言、意图人群。当前需求优先。</p>
+      </div>
+    </div>
+    <div class="system-connector system-merge" aria-hidden="true"></div>
+    <div class="system-node system-brief">
+      <h3>证据检索与创意简报</h3>
+      <p>按 SKU 和需求检索有出处的规格与评论主题。简报记录语言、关注点、证据 ID 和允许使用的卖点。</p>
+    </div>
+    <div class="system-connector system-split" aria-hidden="true"></div>
+    <div class="system-pair">
+      <div class="system-node">
+        <h3>文本生成</h3>
+        <p>Review summary 围绕相关评论主题与原评片段生成。Product summary 围绕用途解释已核实规格。可先批量生成，后续按会话生成。</p>
+      </div>
+      <div class="system-node">
+        <h3>图片与视频异步生成</h3>
+        <p>简报驱动图片构图、卖点文案与视频脚本。锁定商品参考，按 SKU、语言和意图预生成可复用素材。</p>
+      </div>
+    </div>
+    <div class="system-connector system-merge system-audit-connector" aria-hidden="true"><span></span></div>
+    <ol class="system-operations" aria-label="质检、发布与归因">
+      <li class="system-node">
+        <h3>审核与版本库</h3>
+        <p>核对事实、评论出处与商品外观。保存素材、证据、模板、模型及审核版本。</p>
+      </li>
+      <li class="system-node">
+        <h3>线上分流与交付</h3>
+        <p>在可控入口分流现行稿、通用生成稿和个性化稿。低置信或超时回退已审核通用稿。</p>
+      </li>
+      <li class="system-node">
+        <h3>归因与实验</h3>
+        <p>用实验组、曝光和素材版本关联点击、净订单、退货与回款，达到观察窗口后评估。</p>
+      </li>
+    </ol>
+    <div class="system-feedback">
+      <h3>用成熟反馈回到创意简报</h3>
+      <p>按意图和素材版本复盘，根据对照结果更新证据筛选、提示模板或分镜，再跑下一轮实验。</p>
+    </div>
+  </figure>
+</section>
+
+  <section class="coupang-section" id="coupang"><div class="wrap reading-section">
+  <div class="section-head">
+    <p class="eyebrow">Coupang · 建议方案</p>
+    <h2>Coupang 个性化内容设计</h2>
+    <p>用 <b>USP（商品卖点）</b>走一遍 <code>aigc_agent</code> 的现有生成、质检和返修，再演示怎样基于同一组选项级证据按购物需求生成变体。Review summary 和 Product summary 也可复用证据、版本和实验基础设施，各自验收。</p>
+  </div>
+  <nav class="road-nav" aria-label="Coupang 方案导航">
+    <a href="#coupang-usp">USP 实例</a><a href="#coupang-evidence">已有工作</a><a href="#coupang-modules">模块分工</a><a href="#coupang-memory">记忆设计</a><a href="#coupang-online">接入与迭代</a>
+  </nav>
+
+  <section class="coupang-block" id="coupang-usp">
+    <h3>USP 从通用卖点到按意图生成</h3>
+    <h4>当前实现 · 基线 28bf5e6</h4>
+    <ol class="system-operations usp-current" aria-label="现有 USP 生成和质检链">
+      <li class="system-node"><h4>取证与计划</h4><p>从 Coupang 商品包建立 <code>EvidenceFactSheet</code>，含选项、结构化属性和禁止推断项。选类目 Skill，DAG 将 USP 编成 <code>generate_text_artifact</code> 任务。</p></li>
+      <li class="system-node"><h4>生成韩语卖点</h4><p><code>task_type=usp</code> 默认输出列表。提示加入事实约束、SOP、语义记忆及可用的评论。模型返回 <code>content</code>，并记录模型、成本和产物血缘。</p></li>
+      <li class="system-node"><h4>质检、返修与留痕</h4><p>L0 按 SOP 查条数、禁词和数字，按词与双字片段的 Jaccard 重合度查重复。通过后用 L2 评估事实、SOP、卖点区分度、表达和简洁性。失败带 <code>critic_feedback</code> 限次重写，耗尽重试交人工。</p></li>
+    </ol>
+    <p class="coupang-source"><a href="https://github.com/w8660094/aigc_agent/blob/28bf5e6787f82179ecf26d8b2fce86543ec0f146/src/aigc_agent/coupang_pack.py#L28">商品事实表</a> <a href="https://github.com/w8660094/aigc_agent/blob/28bf5e6787f82179ecf26d8b2fce86543ec0f146/src/aigc_agent/tool_registry.py#L575">USP 生成工具</a> <a href="https://github.com/w8660094/aigc_agent/blob/28bf5e6787f82179ecf26d8b2fce86543ec0f146/src/aigc_agent/orchestrator.py#L452">质检入口</a> <a href="https://github.com/w8660094/aigc_agent/blob/28bf5e6787f82179ecf26d8b2fce86543ec0f146/src/aigc_agent/orchestrator.py#L608">返修循环</a></p>
+    <aside class="note"><h4>离线回归里的两轮 USP</h4><p>测试给发夹套装配置了 3–4 条韩语卖点的 SOP，并预置任务计划。模拟首稿只有两条，含禁词「최고」，两条重复。L0 报 <code>ITEM_COUNT_TOO_FEW</code>、<code>SOP_BANNED_TERM</code>、<code>DUPLICATE_TEXT_ITEMS</code> 并跳过语义评分。返修带着失败信息再生成，第二稿为三条，在测试的模拟评分中通过。这个回放验证了控制流。</p><p class="coupang-source"><a href="https://github.com/w8660094/aigc_agent/blob/28bf5e6787f82179ecf26d8b2fce86543ec0f146/tests/test_sop_and_text_auto_judge.py#L421">USP 回归测试</a></p></aside>
+    <p>现有 <code>content</code> 是字符串列表，每条卖点的事实引用与适用场景还需单独结构化。生成器可接收原评或预处理评论，数字规则也会查找证据文本中的相同片段。生产版应逐条验证证据的类型、选项归属和支持范围，避免把相邻规格的数据或用户感受写成可量化商品承诺。</p>
+
+    <h4>同一商品的三个生成输入</h4>
+    <p>以下为示意商品和模拟证据。某水槽下收纳架同一选项有三条可核对的资料，E1 是规格表记录的可调宽度 40–60 cm，E2 是结构图上的 U 型预留开口，E3 是说明书确认的卡扣式连接。三版文案共用这一证据池。</p>
+    <div class="table-scroll asset-table training-table" tabindex="0" role="region" aria-label="同一收纳架的三条 USP 文案示例"><table>
+      <thead><tr><th scope="col">生成条件</th><th scope="col">首条韩语 USP</th><th scope="col">引用与约束</th></tr></thead>
+      <tbody>
+        <tr><th scope="row">通用</th><td data-column="首条韩语 USP"><span lang="ko">폭을 조절할 수 있는 싱크대 하부 수납 선반</span></td><td data-column="引用与约束">E1。介绍可调节宽度这一已核实特性。</td></tr>
+        <tr><th scope="row">意图 · 管线占位</th><td data-column="首条韩语 USP"><span lang="ko">배관 자리를 비워 둔 U자형 선반</span></td><td data-column="引用与约束">E2。强调避让结构，具体适配需核实管线位置和开口尺寸。</td></tr>
+        <tr><th scope="row">意图 · 安装方式</th><td data-column="首条韩语 USP"><span lang="ko">클립으로 부품을 연결하는 조립 방식</span></td><td data-column="引用与约束">E3。描述实际连接方式。无工具和安装时长需独立证据。</td></tr>
+      </tbody>
+    </table></div>
+    <p>按意图版把搜索主题写进简报，先检索有证据的卖点，再写一句适合版位的韩语。生成结果一并返回文案、证据 ID、选项和适用条件。审核通过后，卖点图可突出同一 U 型开口，视频可先展示真实的卡扣连接过程，两种素材都关联相同的卖点 ID。</p>
+
+    <h4>按三个阶段演进</h4>
+    <ol class="stages coupang-stages">
+      <li class="stage"><div class="stage-num" aria-hidden="true">1</div><div><h4>先给每条 USP 建立证据契约</h4><p>复用 DAG 和韩语 USP Skill。检索工具返回适用选项、事实版本和证据 ID。生成器逐条引用。规则核对数字、词条与引用，语义质检判断从事实到卖点有没有过度推断。用运营修订积累金标，区分写错、证据不足、意图错配和表达重复。</p></div></li>
+      <li class="stage"><div class="stage-num" aria-hidden="true">2</div><div><h4>按意图批量生成，再训练证据排序</h4><p>用可取得的聚合关键词建立少量意图，离线为同款主体生成变体。样本以「韩语意图、选项、候选证据」为输入，人工标明优先卖点和难负例。首个排序模型可用同商品同意图的正负对优化配对排序损失。简报 Agent 只处理有歧义或证据冲突的个案。</p></div></li>
+      <li class="stage"><div class="stage-num" aria-hidden="true">3</div><div><h4>测个性化增量，再决定是否微调</h4><p>可控版位比较现行 USP、通用生成、意图生成三组。后两组共用证据池、模型、Skill 和质检，通过随机分流测意图条件的价值。记录展示版本、点击、净订单与退货。在人工高质量样本足够后，用逐 token 负对数似然训练小型韩语生成器。曝光后的偏好数据等同款同版位、归因成熟并可比较后再纳入训练。</p></div></li>
+    </ol>
+    <p class="coupang-source">首期试点可用商品与关键词聚合数据。会话级信号和线上展示实验依赖账号权限。<a href="#coupang-memory">记忆与证据生命周期</a> <a href="#coupang-online">接入条件与实验</a></p>
+  </section>
+
+  <section class="coupang-block" id="coupang-evidence">
+    <h3>沿用什么，先改哪里</h3>
+    <div class="finding-list">
+      <article><span class="finding-tag">已有生产链</span><div><p><code>aigc_agent</code> 已有 Coupang 商品数据包、事实表、SOP/Skill、任务 DAG、工具注册、模型路由、按模态质检及人工审校。基线 <code>28bf5e6</code> 的 50 项离线测试复跑通过。现有 <code>ThreadSessionStore</code> 存的是运营审校的跨轮状态。线上买家会话、个性化曝光和结果归因是本方案的新增接口。</p><p class="coupang-source"><a href="https://github.com/w8660094/aigc_agent/tree/28bf5e6787f82179ecf26d8b2fce86543ec0f146">代码基线</a></p></div></article>
+      <article><span class="finding-tag">摘要证据</span><div><p>当前文本生成器可把评论块传给各任务，评论预处理以关键词统计主题、用星级和词表判断褒贬。先增加两种有类型的证据输入。商品摘要只用核验规格，评论摘要用带来源、规格归属和主题分布的评论片段。先用规则做基线，再验证韩语模型能否改善否定句、多方面混合评价和相关性。</p><p class="coupang-source"><a href="https://github.com/w8660094/aigc_agent/blob/28bf5e6787f82179ecf26d8b2fce86543ec0f146/src/aigc_agent/tool_registry.py#L575">现有文本工具</a> <a href="https://github.com/w8660094/aigc_agent/blob/28bf5e6787f82179ecf26d8b2fce86543ec0f146/src/aigc_agent/tool_registry.py#L1043">评论预处理</a></p></div></article>
+      <article><span class="finding-tag">历史经验</span><div><p>当前案例按类目和正负结果取最近记录，DAG 完成时按整次运行写入，而且将任务类型记为图像。生产版按单个产物记录，至少绑定市场、租户、商品或类目、模态、版本和人工审校状态。自动评分、人工采纳、线上增量是三个独立的结果字段。</p><p class="coupang-source"><a href="https://github.com/w8660094/aigc_agent/blob/28bf5e6787f82179ecf26d8b2fce86543ec0f146/src/aigc_agent/memory.py#L201">案例召回</a> <a href="https://github.com/w8660094/aigc_agent/blob/28bf5e6787f82179ecf26d8b2fce86543ec0f146/src/aigc_agent/orchestrator.py#L764">案例写入</a></p></div></article>
+    </div>
+    <p class="coupang-source">字节提供离线生成与线上交付的分工。京东提供同商品相关的历史筛选。快手用结构化脚本承接偏好，并按反馈定位可修复环节。WhatsApp 的三种话术说明可以先用简单规则驱动变体。<a href="#hllm">字节</a> <a href="#uniad">京东</a> <a href="#maps">快手</a> <a href="#whatsapp">WhatsApp</a></p>
+  </section>
+
+  <section class="coupang-block" id="coupang-modules">
+    <h3>用固定工作流承载 Agent、模型、Tools 和 Skills</h3>
+    <figure class="system-diagram coupang-chain" aria-label="Coupang 个性化内容的生成、交付与反馈链路">
+      <div class="system-pair">
+        <div class="system-node"><h4>商品证据</h4><p>结构化规格、评论片段、真实图片与镜头。工具按选项和版本取证。</p></div>
+        <div class="system-node"><h4>购物需求</h4><p>聚合搜索意图起步。有权限后加入当次会话和相关历史，由规则或小模型提取信号。</p></div>
+      </div>
+      <div class="system-connector system-merge" aria-hidden="true"></div>
+      <div class="system-node system-brief"><h4>创意简报</h4><p>锁定事实版本、需求置信度、要突出的话题及证据 ID。固定流程处理常见场景，简报 Agent 处理歧义和取证缺口。</p></div>
+      <div class="system-connector system-split" aria-hidden="true"></div>
+      <div class="system-pair">
+        <div class="system-node"><h4>两类摘要</h4><p>编排器按任务加载 Skill 和对应证据。首期批量缓存通用版和意图版。</p></div>
+        <div class="system-node"><h4>图与视频</h4><p>同一简报派生构图或分镜。异步调用生成和渲染工具，沿用真实商品参考。</p></div>
+      </div>
+      <div class="system-connector system-merge system-audit-connector" aria-hidden="true"><span></span></div>
+      <ol class="system-operations" aria-label="生成结果到线上反馈">
+        <li class="system-node"><h4>质检和有界返修</h4><p>规则核事实和权限。返修 Agent 根据失败码局部重做，超限交人工。</p></li>
+        <li class="system-node"><h4>版本化交付</h4><p>服务在可控展示位分桶，只交付已审核版本，失效或超时回退。</p></li>
+        <li class="system-node"><h4>实验归因</h4><p>记录实际展示的版本。点击、阅读、订单和退货分别计入对应观察窗口。</p></li>
+      </ol>
+      <div class="system-feedback"><h4>离线反思</h4><p>按证据版本和失败类型聚合，提出改检索、Skill 或脚本的单项变更。回放与审校通过后进入下一轮对照。</p></div>
+    </figure>
+
+    <div class="coupang-matrix">
+      <div class="table-scroll asset-table" tabindex="0" role="region" aria-label="Coupang 模块分工表"><table>
+        <thead><tr><th scope="col">实现形态</th><th scope="col">放哪些模块</th><th scope="col">接口与边界</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">Agent</th><td data-column="放哪些模块"><b>首期两个角色。</b> 简报 Agent 处理含混意图、证据冲突和需要补查的问题。返修 Agent 复用现有 ReAct 能力，在证据固定的情况下选重写、局部编辑或转人工。离线反思累积到足够案例后再引入。</td><td data-column="接口与边界">简报输出关注点、取用的证据 ID、缺口及可改范围。返修接收问题码、失败产物版本和剩余预算。两者通过注册工具执行，发布与放量由独立服务控制。</td></tr>
+          <tr><th scope="row">内部模型</th><td data-column="放哪些模块"><b>先训练韩语意图识别、评论方面与情感抽取，再训练证据排序。</b> 生成先用现有大模型，配结构化检索和 Skill。质量与成本的剩余差距稳定后，再考虑蒸馏两类摘要生成器。</td><td data-column="接口与边界">意图模型返回标签、属性值与可校准置信度。评论模型返回方面、褒贬、原句位置。排序器给查询与证据片段打分，规格归属和权限由服务先筛选。</td></tr>
+          <tr><th scope="row">Tools</th><td data-column="放哪些模块">商品和素材快照、评论去重脱敏、证据检索、规格和数字校验、词条检查、模型调用、韩文排版、OCR、抽帧、相似度检查、产物登记及指标查询。</td><td data-column="接口与边界">输入输出结构化，返回有效范围、来源和版本。副作用以幂等键去重。取证、登记、审核、发布各有权限。生成网关封装超时、配额、路由与费用。</td></tr>
+          <tr><th scope="row">Skills</th><td data-column="放哪些模块">用 SOP 编译器管理 <b>韩国市场通用、类目、产物、版位</b> 四层。为两类摘要定义韩语语气、字数、证据要求和输出格式。图文联动、分镜、参照图和返修步骤各自复用。</td><td data-column="接口与边界">每份 Skill 有匹配条件、允许工具、输出规范和评估规则。叠加时工具权限取交集、硬约束都执行。用版本绑定提示、路由及质检。买家偏好、商品价格和库存通过数据接口提供。</td></tr>
+          <tr><th scope="row">工作流与服务</th><td data-column="放哪些模块">复用 DAG 执行、分层评估和人工队列。常见摘要走固定流程，异步队列做媒体。候选缓存、实验分桶、展示记录、发布回读和回滚走服务。</td><td data-column="接口与边界">首期分镜用 Skill 结构化生成。只有需要按证据重排镜头、选择真拍与生成素材并多轮修订时，再拆独立脚本 Agent。预算按派单前预留、完成后结算。</td></tr>
+        </tbody>
+      </table></div>
+    </div>
+
+    <h4>内部模型按三类标注启动</h4>
+    <div class="signal-grid">
+      <article><h4>搜索意图</h4><p>人工标注韩语查询里的用途、规格需求和排除条件。类目及改搜、点击作辅助信号。用长尾查询、韩文空格变体和同词不同义检查命中率与低置信回退。</p></article>
+      <article><h4>评论方面与情感</h4><p>标原句证据、规格、方面、褒贬与混合意见。抽样覆盖短评、否定、物流和商品体验混写。对比词表基线，重点验方面级情感和负面覆盖。</p></article>
+      <article><h4>证据排序</h4><p>从同一商品下标注相关与不相关片段，纳入相邻规格、相似商品和过时评论等难负例。验证证据召回、引文归属和漏掉高频问题的比例。</p></article>
+    </div>
+    <p>用较晚时段和未见商品族做留出集。两类摘要先各建人工金标。经盲评确认事实性和韩语质量达标，再按人工改稿与有证据的偏好对蒸馏。图像与视频先训练或校准商品一致性评估器，生成底模由已有网关承接。</p>
+    <h4>生成和交付共用的版本信息</h4>
+    <p>简报固定市场、版位、产物类型、选项、证据快照、意图和置信度，列明可改字段。生成结果按句或镜头返回证据 ID，质检逐项核对。候选按市场、选项、版位、产物类型、意图和证据版本缓存，并绑定 Skill 与模型版本。会话级草稿限定在原会话内，审校通过的聚合意图稿才进入共享候选库。</p>
+  </section>
+
+  <section class="coupang-block" id="coupang-memory">
+    <h3>记忆按用途存，读取时重查权限与时效</h3>
+    <div class="table-scroll asset-table" tabindex="0" role="region" aria-label="Coupang 记忆分层与数据周期"><table>
+      <thead><tr><th scope="col">存储</th><th scope="col">写入与读取</th><th scope="col">失效与回退</th></tr></thead>
+      <tbody>
+        <tr><th scope="row">当次运行和运营审校</th><td data-column="写入与读取">沿用 <code>WorkingMemory</code> 和运营会话。在每次运行锁定证据快照、Skill 版本、简报、产物 ID、返修次数及预算。跨轮保存审校意见和版本差异。</td><td data-column="失效与回退">重试用同一输入快照，重跑生成新版本。长期只留必要的追溯字段与经审批的运营偏好。</td></tr>
+        <tr><th scope="row">商品与评论证据</th><td data-column="写入与读取">独立事实库和评论库。记录市场、商品和选项范围、观察时间、来源、有效期及授权。只有商品级来源时标明覆盖范围。产品规格、评论主题统计和价格库存各自更新。</td><td data-column="失效与回退">规格或评论覆盖变化后，按依赖定位并重做关联产物。价格和库存从实时接口单独取值。意图相关评论稀少时，回退有证据的通用评论摘要。评论整体缺失时隐藏该摘要。</td></tr>
+        <tr><th scope="row">买家搜索会话</th><td data-column="写入与读取">有第一方权限时用带过期时间的短期存储，保存伪名会话标识、规范化查询、筛选、最近行为、意图及置信度。</td><td data-column="失效与回退">按会话结束或权限失效清理。当前的明确意图优先。生成调用只传该商品相关的最小意图摘要。</td></tr>
+        <tr><th scope="row">用户偏好与人群</th><td data-column="写入与读取">只有授权行为才更新长期偏好。按品类保留兴趣、最近证据、置信度和用途。聚合搜索和行为建独立的意图人群卡，标明覆盖窗口和样本量。</td><td data-column="失效与回退">偏好随时间衰减，撤回或删除时同步清缓存和派生特征。读取顺序为当前会话、相关授权偏好、稳定人群、通用。聚合类目意图用于生成候选，个体定向依赖可控权限。</td></tr>
+        <tr><th scope="row">运营知识与复盘案例</th><td data-column="写入与读取">结构化规则纳入版本化 Skill。案例记录任务、输入出处、错误码、人工修订、线上结果与审核状态。先按市场、租户、类目、任务和可见权限过滤，再做相似检索。</td><td data-column="失效与回退">案例初始为待复核。重复失败或成熟实验形成候选改进，经人工批准才进入可复用记忆。旧规则留追溯版本，线上回退到上一批准版本。</td></tr>
+      </tbody></table></div>
+    <p>运营更正规格时先复核原始资料，确认后更新事实快照。风格偏好和成功案例用于辅助措辞与设计。评论意见始终回到原评与聚合口径，历史稿件不能为新商品提供事实依据。用于生成的买家偏好仅传用途与主题，原始身份与搜索日志留在授权数据域。</p>
+    <p class="small-note">试点可沿用 SQLite 与文件产物做离线验证。多人生产再把事实、版本、案例和事件存入可审计的数据库与对象存储。买家会话和偏好留在隔离的短期存储或特征服务，写入和读取都绑定用途、权限与期限。</p>
+  </section>
+
+  <section class="coupang-block" id="coupang-online">
+    <h3>先验证两类摘要，再接图片、视频和会话</h3>
+    <div class="signal-grid">
+      <article><h4>只有卖家数据时</h4><p>公开商品查询按 <code>sellerProductId</code> 取商品，并提供选项级 <code>vendorItemId</code>。用店铺、选项和市场管理证据版本，把可能因合并或拆分变化的 <code>productId</code> 当带时间的展示映射。Coupang Ads 的关键词转化报表可形成聚合意图，先用可控内容槽位测试。<a href="https://developers.coupang.com/ko/api/products/querying-product">商品查询</a> <a href="https://developers.coupang.com/en/getting-started/coupang-open-api">ID 口径</a> <a href="https://ads.coupang.com/analysis/05">关键词报表</a></p></article>
+      <article><h4>有平台侧或自有入口权限时</h4><p>先核实搜索、筛选、点击日志和版位分桶。Coupang 已公开上线商品评论摘要，公开披露可作为功能背景。会话版先做历史回放与影子生成，再在一个受控版位用用户稳定分桶。在线优先服务预审缓存，图和视频异步生成。<a href="https://news.coupang.com/archives/65494/">Coupang 官方公告</a></p></article>
+      <article><h4>同商品的两种摘要</h4><p>以买家搜索「水槽下收纳」为例，商品摘要突出已核实的宽深和组件。评论摘要检索空间适配与安装难度的原评，保留反例和样本覆盖。后续卖点图可以改变尺寸信息的位置，视频可以先展示安装过程，三者引用同一份证据。</p></article>
+    </div>
+    <ol class="stages coupang-stages">
+      <li class="stage"><div class="stage-num" aria-hidden="true">1</div><div><h4>离线证据链</h4><p>建议选家居收纳一个小类，把两类摘要做成可回放的独立任务。固定模型和 Skill，比较现行稿、通用生成稿和意图生成稿。盲评核对规格归属、韩语表达、评论正负意见覆盖和引文支持，记录人工通过率、每条通过成本及耗时。证据不足走通用稿或按覆盖提示。</p></div></li>
+      <li class="stage"><div class="stage-num" aria-hidden="true">2</div><div><h4>小流量对照</h4><p>在可随机的粒度比较现行稿、通用生成稿和个性化生成稿。两类摘要分开测。通用稿与个性化稿共用证据池、模型和审核规则，用二者差异估计个性化增量。实际曝光记录实验组、请求及曝光 ID、商品/选项、版位、产物/证据/Skill/模型版本和分配概率。先看评论证据点击、摘要有用性与加购，再等净订单、取消退货成熟。只有聚合报表和共同版位时，用可控活动或配对商品做实验，结果按对应粒度解读。</p></div></li>
+      <li class="stage"><div class="stage-num" aria-hidden="true">3</div><div><h4>逐项扩展和回退</h4><p>摘要通过后，先测一张卖点图，再测幻灯片或一段商品镜头。固定其他资产与投放条件。线上反馈成熟后再构造同商品、同意图、同版位的候选偏好对。遇到严重事实错误、权限失效、时延异常或实验触发停机条件时，按产物或策略版本切回已审稿。</p></div></li>
+    </ol>
+    <p class="coupang-source">首期验收依赖实际账号的数据权限、授权评论覆盖、版位控制和可用归因字段。这些条件待项目内确认。<a href="#experiments">实验设计与事件口径</a></p>
+  </section>
+</div></section>
+
+  <section class="wrap reading-section" id="roadmap">
+  <div class="section-head"><p class="eyebrow">业务路线图</p><h2>从统一事实到反馈训练</h2><p>下列阶段适用于现有商品内容链路。阶段按数据条件和验收结果推进。当前需要核实评论授权与覆盖、搜索事件可见性、素材级曝光归因以及平台分流权限。</p></div>
+  <div class="signal-grid">
+    <article><h3>会话 · 当前需求</h3><p>搜索词、改搜、规格筛选和最近点击构成短期上下文。结构化抽取用途、价格区间、尺寸和排除条件。会话意图写入创意简报。文本可低延迟生成，图和视频按可复用的意图任务异步制作与审核。</p></article>
+    <article><h3>画像 · 持续偏好</h3><p>授权偏好与近期品类行为按时间和相关度取少量证据。用途冲突时听当前会话。不同品类、过期或低置信度的历史偏好退出简报。</p></article>
+    <article><h3>人群 · 批量覆盖</h3><p>先用市场、语言和意图主题做可解释分组，商品匹配后才生成。长尾复用通用版，只有对照显示值得增加覆盖才细分。</p></article>
+  </div>
+  <ol class="road-nav" aria-label="各实施阶段">
+    <li><a href="#stage-0">0 <span>事实与基线</span></a></li><li><a href="#stage-1">1 <span>人群变体</span></a></li><li><a href="#stage-2">2 <span>会话与生成</span></a></li><li><a href="#stage-3">3 <span>反馈迭代</span></a></li><li><a href="#stage-4">4 <span>联合生成</span></a></li>
+  </ol>
+  <div class="stages">
+    <article class="stage" id="stage-0"><div class="stage-num" aria-hidden="true">0</div><div><h3>建设事实底座与可回测基线</h3><p>商品身份按店铺、商品 ID 和在线 SKU/规格组织，国家、语言、素材授权与生效时间作为独立属性。商品事实、评论证据和营销判断保留各自来源。先保存每类当前素材及发布时间，作为后续对照。</p>
+      <dl><dt>交付</dt><dd>商品事实快照、评论主题与去重统计、可核实卖点台账、真图和视频镜头库、素材及实验标识。为每条规格、承诺和视觉效果记录支持来源。</dd><dt>验收</dt><dd>用同款多规格、组合品、过期价、稀疏评论、外语翻译抽查；高风险事实错误为零才允许进入首批试投。覆盖不全的店铺、日期和 SKU可见，未知字段保留为空。</dd></dl></div></article>
+    <article class="stage" id="stage-1"><div class="stage-num" aria-hidden="true">1</div><div><h3>按市场和意图批量生成有限变体</h3><p>从一个越南类目试起，在同款商品上做通用版和少量场景版。人群先用显性的市场、语言和需求主题，例如尺寸适配、安装省事、清洗维护。运营先审再发。用同一简报派生标题、卖点图和幻灯片，并保留单项更换的能力。</p>
+      <dl><dt>交付</dt><dd>文本先做多语言商品摘要和题材标题；图片固定真实商品与尺寸标注；视频先换封面、前三秒、字幕与镜头顺序。试穿先用同 SKU 的已授权展示图验证版式，按人群需求生成不同的局部展示与规格说明。</dd><dt>验收</dt><dd>所有候选恰好对应一个 SKU 快照，素材和广告版本可对应。先验证运营一次通过率、生产耗时、首批质量和可分流性，再验证净成交与退货。</dd></dl></div></article>
+    <article class="stage" id="stage-2"><div class="stage-num" aria-hidden="true">2</div><div><h3>接入搜索会话与授权偏好</h3><p>在可控的第一方入口接入 query、最近改搜、类目筛选、点击、加购。抽取用途、尺寸、预算、禁忌与置信度。优先本次明确需求，然后用近期相关偏好补空白，信号弱时回退人群版。第三方平台只使用其可取得的聚合意图或分流功能。</p>
+      <dl><dt>交付</dt><dd>上线意图简报和证据检索，按会话生成标题或摘要。将共性需求写入图片构图和视频分镜，异步制作并缓存审核通过的变体。</dd><dt>验收</dt><dd>用回放验证会话边界、意图漂移、冷启动与超时回退。按用户稳定分流，比较从同一证据生成的通用版和会话版。记录意图覆盖率、生成延迟和回退比例。</dd></dl></div></article>
+    <article class="stage" id="stage-3"><div class="stage-num" aria-hidden="true">3</div><div><h3>用成熟的线上反馈改进生成</h3><p>先用有限随机流量平衡同商品候选的曝光。分层对比不同意图的 CTR、净成单与回款，构造可比较的正负偏好对。用结果调整生成简报的证据筛选、卖点表达和镜头约束，每次上线一种版本变化。</p>
+      <dl><dt>交付</dt><dd>曝光概率日志、延迟归因、固定对照组和修改记录。定期更新生成指令的主题顺序、场景条件和视觉限制，发布前复核事实与画面。</dd><dt>验收</dt><dd>确认随机化平衡、订单匹配率、归因成熟度和跨周复测。对照实验确认正增量且内容审核通过后才扩量；强点击弱转化的稿件单独排查。</dd></dl></div></article>
+    <article class="stage" id="stage-4"><div class="stage-num" aria-hidden="true">4</div><div><h3>有证据再做个体级或联合生成</h3><p>只有当更细粒度信号相对人群版有稳定增量、候选成本可控时，才试深度序列编码或嵌入聚类。先在小流量试验写脚本与选镜头，再尝试图文联合生成或多镜头视频编辑。</p>
+      <dl><dt>交付</dt><dd>同商品、同上下文下的可信偏好对，质量与商业表现两个奖励通道，分词/模型/提示/素材等版本账。对脚本和策略做监督微调或偏好优化，再决定是否有足够反馈做 GRPO。</dd><dt>验收</dt><dd>按市场、类目、冷启动和时间切分验证。与阶段 3 的最佳生成模板做线上对照。设置每个新增优胜素材的成本上限；有降级路径和可随时切回的对照版本。</dd></dl></div></article>
+  </div>
+  <div class="asset-heading"><h3>每类产物先改哪里</h3><p>建议先把变化控制在展示顺序、场景和镜头。改变材质、尺寸或表现力之前要核实证据。各类产物分开保留对照版本。</p></div>
+  <div class="table-scroll asset-table" tabindex="0" role="region" aria-label="产物实施与验收表"><table>
+    <thead><tr><th scope="col">现有产物</th><th scope="col">首期做法与数据</th><th scope="col">个性化升级</th><th scope="col">上线验收</th></tr></thead>
+    <tbody>
+      <tr><th scope="row">Review summary</th><td data-column="首期做法与数据">按 SKU/规格、时间与语言组织授权评论。去重后抽取方面、褒贬和支持片段，保留争议与样本量。</td><td data-column="个性化升级">按会话需求提取安装、清洗或耐用等主题的相关评论，生成带原评证据的摘要。证据稀疏时使用通用摘要。</td><td data-column="上线验收">试验方案。通用摘要与会话生成版共用同一评论证据库，比较主题展开、有效点击及购买后反馈。抽检规格归属、负面意见保留与证据覆盖。</td></tr>
+      <tr><th scope="row">Product summary</th><td data-column="首期做法与数据">从结构化规格、在售变体、说明书和真实实拍提取事实，以本地语言渲染。</td><td data-column="个性化升级">用需求和商品事实生成说明，针对用途解释规格、内容物和兼容性。价格、库存与活动按快照动态填入。</td><td data-column="上线验收">试验方案。使用同一规格库对比通用生成版与需求生成版，核对事实、规格理解、净订单及售后。</td></tr>
+      <tr><th scope="row">USP（独特卖点）</th><td data-column="首期做法与数据">为每条卖点记录面向场景、适用规格、证据及必要条件。没有对照材料时陈述可证实特性。</td><td data-column="个性化升级">按意图生成 1–3 条有证据支持的卖点表述。为词句、封面和镜头指定同一卖点 ID。</td><td data-column="上线验收">逐项核验承诺、对比性措辞、价格和量化数字。按同商品比较不同卖点的净成交。 <a href="#coupang-usp">Coupang USP 实例</a></td></tr>
+      <tr><th scope="row">Title</th><td data-column="首期做法与数据">保留类目、规格、品牌等关键字段。按市场生成关键词版与场景版，限制长度并校对本地表达。</td><td data-column="个性化升级">将搜索词与人群需求写入生成条件，生成搜索摘要或广告标题。商品主标题按平台能力更新并记录发布时间。</td><td data-column="上线验收">搜索词匹配、误匹配、缺货商品曝光及净订单；仅更换标题验证边际。<br><a href="#hllm">抖音标题实验</a></td></tr>
+      <tr><th scope="row">商品信息图</th><td data-column="首期做法与数据">真实前景配模板化尺寸线、参数、组件与步骤。字号、单位、文字由排版程序渲染。</td><td data-column="个性化升级">按市场输出单位和语言，按意图生成尺寸、容量或兼容性图解的版式与说明。商品轮廓和尺度固定。</td><td data-column="上线验收">变体无串图，数字和文字可读且准确，视觉理解和因规格描述错误导致的退货同步监测。<br><a href="#uniad">京东图文案例</a></td></tr>
+      <tr><th scope="row">卖点图</th><td data-column="首期做法与数据">为同款备纯背景、场景背景和卖点特写，保存原始前景蒙版、场景和证据快照。</td><td data-column="个性化升级">将人群用途写入构图简报，生成对应的环境、示范构图和卖点文案。固定真实商品前景与已核实的使用方式。</td><td data-column="上线验收">复核商品形态、颜色和数量。比较通用生成版与意图生成版的 CTR、净转化及退货。<br><a href="#uniad">京东图文生成案例</a></td></tr>
+      <tr><th scope="row">Try-on（虚拟试穿）</th><td data-column="首期做法与数据">用同 SKU 的授权模特图和真实服装图制作通用展示版，记录领口、袖长、下摆与规格来源。</td><td data-column="个性化升级">拟验证方案。把搜索会话中的试穿关注点或人群需求写进设计简报。比如买家关注袖口宽度时，生成袖口特写构图和有规格依据的说明。</td><td data-column="上线验收">固定服装与模特参考，对照通用版和需求生成版。核对版型、细节及规格，观察尺码理解、尺码相关退货和制作成本。</td></tr>
+      <tr><th scope="row">Slideshow（幻灯片）</th><td data-column="首期做法与数据">从已审的主图、规格图、卖点图、真实样片组成模板。首帧、字幕和节奏可单独替换。</td><td data-column="个性化升级">按需求生成开场、字幕和分镜顺序，从审核过的图片与视频素材渲染成新的幻灯片。保持落地页与 SKU 一致。</td><td data-column="上线验收">字幕裁切/同步、首 3 秒留存、完播率和每千曝光净订单。观察不同素材曝光占比。</td></tr>
+      <tr><th scope="row">特定商品镜头</th><td data-column="首期做法与数据">先做真拍素材库，标注角度、动作、时长和可证明卖点。比如完整安装、材质特写和实际使用镜头。</td><td data-column="个性化升级">生成脚本指定镜头与用途，优先真拍重组，再尝试参考图生成过渡或换环境。不同镜头用版本号独立归因。</td><td data-column="上线验收">核查连续性、零件数量、物理效果、音画和版权。先单镜头试投，再测组合质量及订单收益。<br><a href="#maps">快手画像驱动脚本实验</a></td></tr>
+    </tbody>
+  </table></div>
+  <div class="implementation">
+    <h3>首批怎么排期</h3>
+    <ol>
+      <li><b>先齐数据和对照。</b> 选有稳定库存、规格证据完整、评论来源清楚、素材可替换的同类 SKU。抽查回款与广告的覆盖窗口、币种和归属。台账录入当前稿、版权、发布时间及变体关系。</li>
+      <li><b>再跑单产物小试。</b> 标题和卖点图逐项测试，每次固定其他要素。商品摘要与评论摘要分别固定证据库，比较通用生成和按意图生成的效果。在内容审核和归因通过后，再把已验证卖点纳入幻灯片与真拍镜头。</li>
+      <li><b>最后验证会话生成。</b> 第一方有会话时先影子生成，审阅不同需求是否让输出发生合理变化，并记录超时与回退原因。通过样本量与日志检查后开启分流。缺少必要平台能力时，以市场或活动级变体实验推进。</li>
+    </ol>
+  </div>
+  <aside class="note example"><h3>同一商品的两份简报</h3><p>设有一款收纳架，用户明确搜索「柜内窄缝收纳」时，提取实际可放空间，商品摘要前置已核实尺寸，卖点图展示真实比例，幻灯片首帧展示入柜效果。「安装方便」人群版则前置已验证的安装方式、配件照片和原样实拍步骤。两版使用相同的 SKU、商品规格和素材审核规则。尺寸或演示证据缺失时，相关句子和镜头退出候选。</p></aside>
+</section>
+<section class="experiment-section" id="experiments"><div class="wrap reading-section">
+  <div class="section-head"><p class="eyebrow">上线验证</p><h2>实验设计与数据账</h2><p>先确认能随机、能记录、能归因，再决定实验范围。只有聚合报表时，评估以该粒度可控的素材切换或活动随机化为主。</p></div>
+  <div class="arm-grid">
+    <article><b>A</b><h3>现行素材</h3><p>固定原版、可投商品、市场及适用版位，记录基线的候选和实际曝光。</p></article>
+    <article><b>B</b><h3>通用生成</h3><p>模型依据商品事实与通用简报设计和生成。B 与 A 的差异衡量改用通用生成的效果。</p></article>
+    <article><b>C</b><h3>个性化生成</h3><p>沿用 B 组的模型、商品事实、素材来源和投放规则，加入会话或人群条件后生成。C 与 B 的差异衡量个性化条件带来的增量。</p></article>
+  </div>
+  <div class="experiment-body">
+    <article><h3>分流与归因</h3><p>优先按用户稳定分桶，分层平衡 SKU、国家、版位和时段。只有活动级权限时，按活动或配对商品随机，统计分析也用对应的随机化单位。固定或记录预算、出价、价格和库存，检查分组比例及投放平台的自动优化。转化窗口、归因规则和纳入分析的用户须预先固定。</p><p><b>示例样本量。</b> 基准 CTR 2.0%，要检出到 2.2%，双侧 5% 显著性和 80% 功效，独立曝光近似每组约 8.1 万。三组多重比较、重复曝光和订单稀疏都要重新估算。曝光不够时先减候选或延长观察到完整业务周期。</p></article>
+    <article><h3>事件和版本</h3><dl class="events"><dt>进入实验</dt><dd>实验、组别、伪名用户或活动、SKU、意图与信号时点、候选集合和分配概率。</dd><dt>展示与反馈</dt><dd>请求和曝光标识、素材及版本、版位、商品事实版本、点击、加购、观看和订单关联。</dd><dt>回款与迭代</dt><dd>取消、退货、回款截止日，费用归属、币种及来源覆盖。记录模型、模板、证据和审核版本。</dd></dl></article>
+    <article><h3>放量、学习与回退</h3><p>内容进入实验前校验事实、视觉保真和本地化。实验中用早期点击筛查，等净订单与退货归因成熟后决定放量。利润采用项目已有回款口径测算，按可归属费用计算，避免重复扣广告费。仅有整店广告金额时保留在整店层，无匹配记录或未成熟视为待核。</p><p>实时链更新会话和库存事实，异步链更新素材候选，定期链结算实验与训练。记录探索概率，缺少随机日志的历史高点击稿不能直接当作因果标签。发生事实错误、权限撤销或性能回退时，停用对应版本并回到已审基线。</p></article>
+  </div>
+  <div class="operating-gate"><b>首批可启动的范围</b><p>有稳定库存、可核实规格及广告或商品表现数据的一个类目。先固定一个 SKU、一个市场下的标题和静态图实验，再验证真实镜头混剪。搜索会话、素材级日志和平台分流权限得到验证后，进入个性化生成 A/B。</p></div>
+</div></section>
+
+  <section class="wrap reading-section sources-section" id="sources">
+    <div class="section-head"><p class="eyebrow">原文与审查</p><h2>材料索引</h2><p>已下载本报告收录的 4 篇论文全文。论文档案内可放大查看原文配图，并回查各篇图、节、表和页码。WhatsApp 案例使用 17 页 SSRN 作者稿，并与期刊附录交叉核验。</p></div>
+    <div class="source-grid"><article class="source-item"><strong>HLLM-Creator: Hierarchical LLM-based Personalized Creative Generation</strong><span>字节跳动 · 抖音搜索广告 · 2025 · 企业预印本 · 线上 A/B</span><a href="https://arxiv.org/pdf/2508.18118v1">PDF 原文</a><a href="#hllm">核读与定位</a></article><article class="source-item"><strong>Design Your Ad: Personalized Advertising Image and Text Generation with Unified Autoregressive Models</strong><span>京东等 · CVPR · 2026 · 离线基准</span><a href="https://openaccess.thecvf.com/content/CVPR2026/papers/Xu_Design_Your_Ad_Personalized_Advertising_Image_and_Text_Generation_with_CVPR_2026_paper.pdf">PDF 原文</a><a href="#uniad">核读与定位</a></article><article class="source-item"><strong>MAPS: A Multi-Agent Personalized Script-Driven Video Advertising System Enhanced by Reinforcement Learning</strong><span>快手、北京航空航天大学｜快手商业化广告系统 · 2026 · 平台特定场景线上 A/B + 离线基准 · arXiv 预印本</span><a href="https://arxiv.org/pdf/2610.25748v1">PDF 原文</a><a href="#maps">核读与定位</a></article><article class="source-item"><strong>Frontiers: Generative AI and Personalized Video Advertisements</strong><span>Anuj Kapoor、Madhav Kumar｜印度 DTC 品牌、WhatsApp · 2025 · 三臂随机现场试验 · SSRN 作者全文与期刊附录</span><a href="https://papers.ssrn.com/sol3/papers.cfm?abstractid=4614118">SSRN 作者全文</a><a href="#whatsapp">核读与定位</a></article></div>
+    <div class="note checklist"><h3>读结果时看三件事</h3><ul><li><b>人群和样本。</b> 随机分流的是用户、商品还是曝光。论文未披露的分流、样本和置信区间保持未知。</li><li><b>指标与对照。</b> 相对百分比、百分点、离线相似度、点击、归因转化和利润各有口径。分组胜出后的结果要保留筛选条件。</li><li><b>原文状态。</b> 查看论文的发表类型和公开版本，以及研究对照能支持的范围。运营建议中的门槛与时间均是试点起点。</li></ul></div>
+  </section>
+</main>
+<footer><div class="wrap"><span>运营研究 · 个性化内容生成</span><a href="#top">回到顶部</a></div></footer>
+</body>
+</html>
