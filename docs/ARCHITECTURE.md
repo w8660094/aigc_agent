@@ -22,11 +22,14 @@ flowchart TB
         SOPDoc --> SOPComp --> SkillMD
     end
 
-    subgraph L2["2. 路由、记忆与 Harness 基因层 (sop/ + memory/ + harness/)"]
+    subgraph L2["2. 路由、记忆、画像理解与 Harness 基因层 (sop/ + agents/ + memory/ + harness/)"]
         Router["两阶段渐进式 Skill 路由与组合<br/>sop/skill_engine.py<br/>最小权限 + 最严合规并集 compose_skills"]
+        ItemAg["ItemUnderstandingAgent<br/>agents/item_agent.py<br/>多模态商品理解 + 候选人群 candidate_audiences"]
+        ProfAg["UserProfileAgent<br/>agents/profile_agent.py<br/>用户兴趣画像 + PersonalizationBrief 对齐"]
         Mem["四层记忆与会话管理<br/>memory/store.py + memory/session.py<br/>Working / Semantic / Episodic / Evolve / SSE"]
         Genome["HarnessGenome & Archive<br/>harness/genome.py<br/>Immutable Invariants + Scoped Crutches<br/>(model_key <-> genome_id 热加载/回滚)"]
         ModelRouter["动态模型路由与成本记账<br/>tools/model_router.py<br/>ModelCatalogRouter + CostAccumulator"]
+        ItemAg --> ProfAg
     end
 
     subgraph L3["3. 编排、工具执行与批量调度层 (Orchestration & tools/)"]
@@ -59,6 +62,8 @@ flowchart TB
     end
 
     CP --> Batch --> Orch
+    CP --> ItemAg
+    ProfAg --> Orch
     SkillMD --> Router --> Orch
     Mem <--> Orch
     Genome --> Orch
@@ -229,3 +234,6 @@ sequenceDiagram
 | | `src/aigc_agent/harness/eval_suite.py` | 视觉 L0 门禁与 6 项黄金探针能力指纹评测 |
 | | `src/aigc_agent/harness/model_upgrade_adapter.py` | 新底模零代码 Pareto 路由与 Leave-One-Crutch-Out 剪枝 |
 | | `src/aigc_agent/harness/rsi_proposer.py` | GEPA 噪声过滤、Scoped Harness 补丁提案与正向工作流 Skill 蒸馏（严禁修改 Judge） |
+| **`agents/`（商品与用户理解）** | `src/aigc_agent/agents/schemas.py` | `CandidateAudienceSegment`、`ItemUnderstandingResult`、`UserProfileResult`、`PersonalizationBrief` 数据契约 |
+| | `src/aigc_agent/agents/item_agent.py` | `ItemUnderstandingAgent`：基于商品事实/参考图/评论产出卖点提纯与排序候选人群 |
+| | `src/aigc_agent/agents/profile_agent.py` | `UserProfileAgent`：产出用户兴趣画像，并与候选人群对齐为下游生成条件化指令 |

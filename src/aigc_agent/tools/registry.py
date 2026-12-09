@@ -9,6 +9,9 @@ from typing import Any, Callable, Coroutine, Dict, List, Optional
 
 from pydantic import BaseModel, Field
 
+from ..agents.item_agent import ItemUnderstandingAgent
+from ..agents.profile_agent import UserProfileAgent
+from ..agents.schemas import ItemUnderstandingResult, UserProfileResult
 from ..judge.critics import build_semantic_text_edit_prompt, verify_track_b_ocr_regions, vlm_semantic_ocr
 from .media_gateway import ComfyUIWorkflowExecutor, OpenLuxClient, SmallModelExecutor, encode_image_data_uri
 from ..memory.store import EpisodicCase, WorkingMemory
@@ -109,6 +112,7 @@ class UnifiedToolRegistry:
         extra_reference_images: Optional[List[Dict[str, str]]] = None,
         max_parallel_media_override: Optional[int] = None,
         default_aspect_ratio: str = "1:1",
+        user_context: Optional[Dict[str, Any]] = None,
     ) -> None:
         self.client = client
         self.skills = skill_registry
@@ -132,6 +136,13 @@ class UnifiedToolRegistry:
         self.costs = cost_accumulator or CostAccumulator()
         self.quality_tier: QualityTier = quality_tier
         self.default_aspect_ratio = default_aspect_ratio or "1:1"
+        self.user_context = dict(user_context or {}) if user_context else None
+        self.item_agent = ItemUnderstandingAgent(
+            client=client, llm_model=llm_model, vlm_model=vlm_model, model_router=self.model_router
+        )
+        self.profile_agent = UserProfileAgent(
+            client=client, llm_model=llm_model, model_router=self.model_router
+        )
         policy_max_parallel = max(1, policy_guard.skill.tool_policy.max_parallel_media)
         if max_parallel_media_override is not None:
             self._max_parallel_media = max(1, min(policy_max_parallel, int(max_parallel_media_override)))
@@ -181,6 +192,40 @@ class UnifiedToolRegistry:
                     },
                 ),
                 self._tool_preprocess_reviews,
+            ),
+            (
+                ToolDefinition(
+                    name="understand_item",
+                    description="Run ItemUnderstandingAgent on Coupang EvidenceFactSheet (+ reference photo & reviews) to extract verified selling angles, visual DNA, and ranked candidate target audiences.",
+                    executor_type=ToolExecutorType.CLOUD_API,
+                    parameters_schema={
+                        "max_audiences": "optional int (default 4)",
+                        "use_reference_image": "optional bool (default True)",
+                    },
+                ),
+                self._tool_understand_item,
+            ),
+            (
+                ToolDefinition(
+                    name="build_user_profile",
+                    description="Run UserProfileAgent on user behavioral/interest signals to synthesize persona, interest_tags, style_preferences, decision_triggers, and taboo_angles.",
+                    executor_type=ToolExecutorType.CLOUD_API,
+                    parameters_schema={
+                        "user_context": "optional dict (defaults to orchestrator user_context)",
+                    },
+                ),
+                self._tool_build_user_profile,
+            ),
+            (
+                ToolDefinition(
+                    name="align_personalization_brief",
+                    description="Align UserProfileResult with ItemUnderstandingResult candidate_audiences (or select target_segment_id for cohort mode) to produce copy_conditioning & visual_conditioning.",
+                    executor_type=ToolExecutorType.CLOUD_API,
+                    parameters_schema={
+                        "target_segment_id": "optional str (explicit candidate cohort id)",
+                    },
+                ),
+                self._tool_align_personalization_brief,
             ),
             (
                 ToolDefinition(
@@ -729,6 +774,12 @@ class UnifiedToolRegistry:
                     "MULTI-IMAGE REFERENCE ROLES: Image 1 is the strict Product Reference (lock exact product shape/count/material); "
                     "Image 2+ is the Person/Scene Continuity Anchor (preserve the EXACT same person's face, hairstyle, hair color, and outfit across scenes!)."
                 )
+            if self.wm.personalization_brief and self.wm.personalization_brief.get("visual_conditioning"):
+                vis_cond = str(self.wm.personalization_brief["visual_conditioning"]).strip()
+                if vis_cond and "AUDIENCE & STYLE CONDITIONING:" not in raw_prompt:
+                    lock_parts.append(
+                        f"AUDIENCE & STYLE CONDITIONING (strictly preserve Product Lock above): {vis_cond}"
+                    )
             full_prompt = ("\n".join(lock_parts) + "\n" + raw_prompt) if lock_parts else raw_prompt
 
             # Dynamic ModelCatalogRouter selection (benchmark-tuned for multi-item count lock & multi-ref fusion)
@@ -1156,6 +1207,10 @@ class UnifiedToolRegistry:
             final_mp4 = video_dir / f"{task_id}{suffix}_silent.mp4"
 
             prompt = str(params.get("prompt") or "")
+            if self.wm.personalization_brief and self.wm.personalization_brief.get("visual_conditioning"):
+                vis_cond = str(self.wm.personalization_brief["visual_conditioning"]).strip()
+                if vis_cond and "AUDIENCE & STYLE CONDITIONING:" not in prompt:
+                    prompt = f"AUDIENCE & STYLE CONDITIONING: {vis_cond}\n{prompt}"
             duration_sec = int(params.get("duration_sec") or 5)
             size = str(params.get("size") or "720p")
             silent = bool(params.get("silent", True))
@@ -1216,3 +1271,101 @@ class UnifiedToolRegistry:
                 "cost_usd": round(cost, 6),
                 "prompt": prompt,
             }
+
+    async def _tool_understand_item(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        """Run ItemUnderstandingAgent to extract verified selling angles, visual DNA, and candidate target audiences."""
+        use_ref = bool(params.get("use_reference_image", True))
+        ref_path = self.source_image_path if (use_ref and self.source_image_path and self.source_image_path.exists()) else None
+        prep = self.wm.artifacts.get("preprocessed_reviews") or {}
+        res = await self.item_agent.analyze(
+            fact_sheet=self.wm.fact_sheet,
+            reference_image_path=ref_path,
+            review_digest=str(prep.get("review_digest") or ""),
+            raw_reviews=list(prep.get("representative_reviews") or self.wm.fact_sheet.raw_reviews or []),
+            max_audiences=int(params.get("max_audiences") or 4),
+            cost_accumulator=self.costs,
+        )
+        out_path = self.output_dir / "item_understanding.json"
+        out_path.write_text(res.model_dump_json(indent=2), encoding="utf-8")
+        node = LineageNode(
+            sku_key=self.wm.fact_sheet.product_key,
+            kind="text_json",
+            operation_type="understand_item",
+            tool_id="understand_item",
+            model_id=res.model_id,
+            parent_one_ids=[self.source_one_id],
+            ancestor_one_ids=[self.source_one_id],
+            step=self._next_step(),
+            artifact_path=str(out_path),
+        )
+        self.lineage.append(node)
+        data = res.model_dump()
+        data["one_id"] = node.one_id
+        data["artifact_path"] = str(out_path)
+        self.wm.item_understanding = data
+        self.wm.artifacts["item_understanding"] = data
+        self.wm.add_message(
+            "tool",
+            f"understand_item -> {len(res.candidate_audiences)} candidate audience(s): "
+            f"{[s.segment_id for s in res.candidate_audiences]}",
+        )
+        return data
+
+    async def _tool_build_user_profile(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        """Run UserProfileAgent to synthesize structured user persona, interests, and style preferences."""
+        ctx_raw = params.get("user_context") or self.user_context or {}
+        res = await self.profile_agent.build_profile(ctx_raw, cost_accumulator=self.costs)
+        out_path = self.output_dir / "user_profile.json"
+        out_path.write_text(res.model_dump_json(indent=2), encoding="utf-8")
+        node = LineageNode(
+            sku_key=self.wm.fact_sheet.product_key,
+            kind="text_json",
+            operation_type="build_user_profile",
+            tool_id="build_user_profile",
+            model_id=res.model_id,
+            parent_one_ids=[self.source_one_id],
+            ancestor_one_ids=[self.source_one_id],
+            step=self._next_step(),
+            artifact_path=str(out_path),
+        )
+        self.lineage.append(node)
+        data = res.model_dump()
+        data["one_id"] = node.one_id
+        data["artifact_path"] = str(out_path)
+        self.wm.user_profile = data
+        self.wm.artifacts["user_profile"] = data
+        self.wm.add_message(
+            "tool",
+            f"build_user_profile({res.user_id}) -> interests={res.interest_tags[:5]}, conf={res.confidence}",
+        )
+        return data
+
+    async def _tool_align_personalization_brief(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        """Align UserProfileResult x ItemUnderstandingResult (or target_segment_id) into a PersonalizationBrief."""
+        item_obj = (
+            ItemUnderstandingResult.model_validate(self.wm.item_understanding)
+            if self.wm.item_understanding
+            else None
+        )
+        profile_obj = (
+            UserProfileResult.model_validate(self.wm.user_profile)
+            if self.wm.user_profile
+            else None
+        )
+        brief = await self.profile_agent.align_profile_with_item(
+            item_understanding=item_obj,
+            user_profile=profile_obj,
+            target_segment_id=params.get("target_segment_id"),
+            cost_accumulator=self.costs,
+        )
+        out_path = self.output_dir / "personalization_brief.json"
+        out_path.write_text(brief.model_dump_json(indent=2), encoding="utf-8")
+        data = brief.model_dump()
+        data["artifact_path"] = str(out_path)
+        self.wm.personalization_brief = data
+        self.wm.artifacts["personalization_brief"] = data
+        self.wm.add_message(
+            "tool",
+            f"align_personalization_brief -> mode={brief.mode}, segment={brief.matched_segment_id} ({brief.matched_segment_label})",
+        )
+        return data

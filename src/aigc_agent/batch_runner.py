@@ -18,6 +18,8 @@ class BatchSKUItem:
     product_json_path: Path
     main_image_path: Optional[Path] = None
     user_prompt: Optional[str] = None
+    user_context: Optional[Dict[str, Any]] = None
+    target_segment_id: Optional[str] = None
 
 
 def discover_product_packs(packs_root: str | Path) -> List[BatchSKUItem]:
@@ -84,6 +86,8 @@ class AsyncBatchRunner:
         user_prompt: str = "Generate Coupang-compliant Korean listing copy and visual assets.",
         plan_builder: Optional[Callable[[BatchSKUItem], ExecutionPlan]] = None,
         enable_progressive_routing: bool = True,
+        enable_item_understanding: bool = False,
+        enable_user_profiling: bool = False,
     ) -> Dict[str, Any]:
         sem = asyncio.Semaphore(self.max_concurrency)
         budget_lock = asyncio.Lock()
@@ -136,6 +140,10 @@ class AsyncBatchRunner:
                             output_dir=sku_dir,
                             prebuilt_plan=plan,
                             enable_progressive_routing=enable_progressive_routing,
+                            user_context=item.user_context,
+                            target_segment_id=item.target_segment_id,
+                            enable_item_understanding=enable_item_understanding,
+                            enable_user_profiling=enable_user_profiling,
                         )
                         sku_cost = float((res_dict.get("cost_summary") or {}).get("total_cost_usd", 0.0))
                         await _add_spend(sku_cost)

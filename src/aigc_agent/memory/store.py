@@ -48,6 +48,9 @@ class WorkingMemory(BaseModel):
     run_id: str = Field(default_factory=lambda: str(uuid4()))
     fact_sheet: EvidenceFactSheet
     reference_ledger: List[ReferenceLedgerItem] = Field(default_factory=list)
+    item_understanding: Optional[Dict[str, Any]] = None
+    user_profile: Optional[Dict[str, Any]] = None
+    personalization_brief: Optional[Dict[str, Any]] = None
     artifacts: Dict[str, Dict[str, Any]] = Field(default_factory=dict)
     critic_log: List[CriticVerdict] = Field(default_factory=list)
     remaining_auto_corrections: Dict[str, int] = Field(
@@ -86,7 +89,7 @@ class WorkingMemory(BaseModel):
     def build_pinned_guard_context(self) -> str:
         """Always re-injected right before final structured outputs to prevent compliance leakage."""
         fc = self.fact_sheet.forbidden_claims
-        return (
+        base = (
             "=== PINNED FACT & COMPLIANCE GUARD (NON-NEGOTIABLE) ===\n"
             f"- Verified Title: {self.fact_sheet.title_raw}\n"
             f"- Verified Attributes: {json.dumps(self.fact_sheet.attributes, ensure_ascii=False)}\n"
@@ -96,6 +99,18 @@ class WorkingMemory(BaseModel):
             f"- Banned Korean Terms: {fc.banned_ko_terms}\n"
             f"- Volatile Fields Excluded From Visuals: {fc.volatile_fields_excluded_from_media}\n"
         )
+        if self.personalization_brief:
+            pb = self.personalization_brief
+            base += (
+                "\n=== AUDIENCE & PERSONALIZATION CONDITIONING (STRICTLY SUBORDINATE TO FACT GUARD ABOVE) ===\n"
+                f"- Mode: {pb.get('mode', 'general')} | Target Segment: {pb.get('matched_segment_label', '')} ({pb.get('matched_segment_id', '')})\n"
+                f"- Highlighted Verified Angles: {json.dumps(pb.get('highlighted_angles') or [], ensure_ascii=False)}\n"
+                f"- Copy Conditioning: {pb.get('copy_conditioning', '')}\n"
+                f"- Visual Conditioning: {pb.get('visual_conditioning', '')}\n"
+                f"- Avoid Angles: {json.dumps(pb.get('avoid_angles') or [], ensure_ascii=False)}\n"
+                f"- Guardrail: {pb.get('non_negotiable_guardrail', '')}\n"
+            )
+        return base
 
 
 class LongTermMemoryStore:

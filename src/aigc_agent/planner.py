@@ -154,6 +154,7 @@ class DynamicTaskPlanner:
         multi_turn_context: str = "",
         allow_ask_human: bool = False,
         visual_director_guide: str = "",
+        personalization_context: str = "",
     ) -> ExecutionPlan:
         schema_json = json.dumps(ExecutionPlan.model_json_schema(), ensure_ascii=False)
         usable_tools = [t for t in allowed_tools if t != "generate_video"]
@@ -211,7 +212,8 @@ class DynamicTaskPlanner:
         user_msg = (
             f"USER COMPLEX PROMPT:\n{user_prompt}\n\n"
             f"HAS_REFERENCE_IMAGE: {has_reference_image}\n"
-            f"{multi_turn_context}\n\n"
+            f"{multi_turn_context}\n"
+            f"{personalization_context}\n\n"
             f"PRODUCT EVIDENCE:\n{fact_sheet.model_dump_json(indent=2) if fact_sheet else '{}'}\n\n"
             f"Return STRICT JSON matching ExecutionPlan schema:\n{schema_json}"
         )

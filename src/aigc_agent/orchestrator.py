@@ -6,6 +6,9 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
+from .agents.item_agent import ItemUnderstandingAgent
+from .agents.profile_agent import UserProfileAgent
+from .agents.schemas import ItemUnderstandingResult, PersonalizationBrief, UserProfileResult
 from .judge.image_judge import AutoJudgeEngine
 from .coupang_pack import load_coupang_product_pack
 from .judge.text_judge import TextAutoJudgeEngine
@@ -111,6 +114,12 @@ class DAGReActOrchestrator:
         self.quality_tier: QualityTier = quality_tier
         self.tool_registrar = tool_registrar
         self.skill_router = ProgressiveSkillRouter(skill_registry, client, llm_model=llm_model)
+        self.item_agent = ItemUnderstandingAgent(
+            client, llm_model=llm_model, vlm_model=vlm_model, model_router=self.model_router
+        )
+        self.profile_agent = UserProfileAgent(
+            client, llm_model=llm_model, model_router=self.model_router
+        )
         self.planner = DynamicTaskPlanner(client, llm_model=llm_model)
         self.react_decider = ReActDecisionAgent(client, llm_model=llm_model)
         self.auto_judge = AutoJudgeEngine(client, vlm_model=vlm_model)
@@ -164,6 +173,10 @@ class DAGReActOrchestrator:
         thread_id: str = "",
         turn_index: int = 1,
         quality_tier: Optional[QualityTier] = None,
+        user_context: Optional[Dict[str, Any]] = None,
+        target_segment_id: Optional[str] = None,
+        enable_item_understanding: bool = False,
+        enable_user_profiling: bool = False,
     ) -> Dict[str, Any]:
         t0 = time.monotonic()
         out_root = Path(output_dir).expanduser().resolve()
@@ -291,6 +304,67 @@ class DAGReActOrchestrator:
             },
         )
 
+        # --- Macro Gate 2.5: Parallel Item Understanding + User Profiling -> PersonalizationBrief ---
+        should_run_item = enable_item_understanding or (target_segment_id is not None) or (user_context is not None)
+        should_run_profile = enable_user_profiling or (user_context is not None)
+        item_understanding_obj: Optional[ItemUnderstandingResult] = None
+        user_profile_obj: Optional[UserProfileResult] = None
+        personalization_brief_obj: Optional[PersonalizationBrief] = None
+
+        if should_run_item or should_run_profile:
+            coros: Dict[str, Any] = {}
+            if should_run_item:
+                coros["item"] = self.item_agent.analyze(
+                    fact_sheet=fact_sheet,
+                    reference_image_path=ref_img_path,
+                    raw_reviews=fact_sheet.raw_reviews,
+                    cost_accumulator=costs,
+                )
+            if should_run_profile:
+                coros["profile"] = self.profile_agent.build_profile(
+                    user_context or {},
+                    cost_accumulator=costs,
+                )
+            keys = list(coros.keys())
+            results_25 = await asyncio.gather(*[coros[k] for k in keys])
+            res_map = dict(zip(keys, results_25))
+            if "item" in res_map:
+                item_understanding_obj = res_map["item"]
+                wm.item_understanding = item_understanding_obj.model_dump()
+                (out_root / "item_understanding.json").write_text(
+                    item_understanding_obj.model_dump_json(indent=2), encoding="utf-8"
+                )
+            if "profile" in res_map:
+                user_profile_obj = res_map["profile"]
+                wm.user_profile = user_profile_obj.model_dump()
+                (out_root / "user_profile.json").write_text(
+                    user_profile_obj.model_dump_json(indent=2), encoding="utf-8"
+                )
+            personalization_brief_obj = await self.profile_agent.align_profile_with_item(
+                item_understanding=item_understanding_obj,
+                user_profile=user_profile_obj,
+                target_segment_id=target_segment_id,
+                cost_accumulator=costs,
+            )
+            wm.personalization_brief = personalization_brief_obj.model_dump()
+            (out_root / "personalization_brief.json").write_text(
+                personalization_brief_obj.model_dump_json(indent=2), encoding="utf-8"
+            )
+            log_event(
+                "macro_2_5_personalization",
+                "macro_gate",
+                {
+                    "mode": personalization_brief_obj.mode,
+                    "user_id": personalization_brief_obj.user_id,
+                    "candidate_audiences_count": (
+                        len(item_understanding_obj.candidate_audiences) if item_understanding_obj else 0
+                    ),
+                    "matched_segment_id": personalization_brief_obj.matched_segment_id,
+                    "matched_segment_label": personalization_brief_obj.matched_segment_label,
+                    "match_score": personalization_brief_obj.match_score,
+                },
+            )
+
         # Build UnifiedToolRegistry BEFORE planning so dynamically registered plugin/ComfyUI tools are visible to Planner!
         registry = UnifiedToolRegistry(
             client=self.client,
@@ -314,6 +388,7 @@ class DAGReActOrchestrator:
             extra_reference_images=extra_reference_images,
             max_parallel_media_override=effective_max_parallel,
             default_aspect_ratio=effective_default_ar,
+            user_context=user_context,
         )
         if self.tool_registrar is not None:
             self.tool_registrar(registry)
@@ -349,6 +424,17 @@ class DAGReActOrchestrator:
             vd_guide = base_vd_guide
 
         # --- Dynamic Decomposition: Complex Prompt -> Multi-Stage DAG ---
+        personalization_ctx_str = ""
+        if wm.personalization_brief:
+            pb = wm.personalization_brief
+            personalization_ctx_str = (
+                "PERSONALIZATION & AUDIENCE CONDITIONING (apply to copy tone and visual styling while strictly honoring Product Lock & Fact Guard):\n"
+                f"- Mode: {pb.get('mode')} | Matched Cohort: {pb.get('matched_segment_label')} ({pb.get('matched_segment_id')})\n"
+                f"- Highlighted Verified Angles: {json.dumps(pb.get('highlighted_angles') or [], ensure_ascii=False)}\n"
+                f"- Copy Conditioning: {pb.get('copy_conditioning', '')}\n"
+                f"- Visual Conditioning: {pb.get('visual_conditioning', '')}\n"
+                f"- Avoid Angles: {json.dumps(pb.get('avoid_angles') or [], ensure_ascii=False)}"
+            )
         if prebuilt_plan is not None:
             raw_plan = prebuilt_plan
         else:
@@ -365,6 +451,7 @@ class DAGReActOrchestrator:
                 multi_turn_context=multi_turn_context,
                 allow_ask_human=allow_ask_human,
                 visual_director_guide=vd_guide,
+                personalization_context=personalization_ctx_str,
             )
 
         plan = ensure_mandatory_prereads_in_plan(raw_plan, skill_bundle.merged_policy.mandatory_prereads)
@@ -734,6 +821,9 @@ class DAGReActOrchestrator:
             "needs_human_review": needs_human_review,
             "ask_human_request": ask_human_pending,
             "cost_summary": costs.model_dump(),
+            "item_understanding": wm.item_understanding,
+            "user_profile": wm.user_profile,
+            "personalization_brief": wm.personalization_brief,
             "reference_ledger": [r.model_dump() for r in wm.reference_ledger],
             "plan": plan.model_dump(),
             "task_outputs": task_outputs,

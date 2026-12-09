@@ -173,7 +173,11 @@ flowchart LR
 - **新模型一键适配（`adapt_new_model.py`）**：基于 L0 零成本门禁与 6 项视觉黄金探针自动生成 `ModelCapabilityFingerprint`，零代码重算 Pareto 路由矩阵，并通过 Leave-One-Crutch-Out 消融 + AB/BA 盲评自动卸载新模型不再需要的过时提示词补丁。
 - **离线轨迹聚类与技能沉淀**：`rsi_proposer.py` 过滤基础设施噪声并提出作用域隔离的 Harness 改进候选，同时支持将高频复现规律沉淀至 `SKILL.md`。
 
-### 5. 高并发批处理与预算熔断
+### 5. 商品理解与用户画像个性化联动（`agents/`）
+- **ItemUnderstandingAgent（`agents/item_agent.py`）**：基于 Coupang `EvidenceFactSheet`、商品参考图与评论证据，提纯已验证卖点、视觉 DNA 与合规缺口，并输出带证据支撑的排序**潜在候选人群（`candidate_audiences`）**（含场景、决策驱动点、文案调性与视觉风格偏好）。
+- **UserProfileAgent（`agents/profile_agent.py`）**：基于用户点击、购买、搜索与显式偏好信号生成隐私安全的用户画像与兴趣标签（支持冷启动零消耗兜底），并将 `UserProfileResult × ItemUnderstandingResult` 对齐为 **`PersonalizationBrief`**（支持单用户个性化 `user_personalized` 与按候选人群定向 `cohort_targeted` 双模式），自动注入下游文本、图像与视频生成链路，同时严格受制于事实护栏与 Auto-Judge 合规质检。
+
+### 6. 高并发批处理与预算熔断
 - `AsyncBatchRunner`（`scripts/run_batch.py`）基于 `DAGReActOrchestrator` 运行多 SKU Coupang 批次，内置并发信号量、已通过 SKU 断点续跑（`skipped_passed`）以及硬美元预算熔断器（`--max-budget-usd`，触发后剩余任务标记 `skipped_budget_cap`）。
 
 ---
@@ -216,11 +220,15 @@ aigc_agent/
 │   │   ├── compiler.py              # 人工 SOP 文档 -> SKILL.md 离线编译器
 │   │   ├── skill_engine.py          # 渐进式 Skill 路由、组合与 SkillPolicyGuard 沙箱
 │   │   └── skill_evolver.py         # L4 离线 Skill 演进与 Diff 审批
-│   └── harness/                     # Harness 演进、评测探针与底模升级适配
-│       ├── genome.py                # 不可变内核 + 可剪枝 Crutch + DGM Pareto Archive
-│       ├── eval_suite.py            # L0 门禁与 6 项视觉黄金探针能力指纹评测
-│       ├── model_upgrade_adapter.py # 新底模 Pareto 路由切换与 Leave-One-Crutch-Out 剪枝
-│       └── rsi_proposer.py          # GEPA 轨迹去噪与 Harness 演进提案器
+│   ├── harness/                     # Harness 演进、评测探针与底模升级适配
+│   │   ├── genome.py                # 不可变内核 + 可剪枝 Crutch + DGM Pareto Archive
+│   │   ├── eval_suite.py            # L0 门禁与 6 项视觉黄金探针能力指纹评测
+│   │   ├── model_upgrade_adapter.py # 新底模 Pareto 路由切换与 Leave-One-Crutch-Out 剪枝
+│   │   └── rsi_proposer.py          # GEPA 轨迹去噪与 Harness 演进提案器
+│   └── agents/                      # 商品理解与用户画像个性化代理
+│       ├── schemas.py               # ItemUnderstandingResult / CandidateAudienceSegment / UserProfileResult / PersonalizationBrief
+│       ├── item_agent.py            # ItemUnderstandingAgent（卖点提纯 + 候选目标人群产出）
+│       └── profile_agent.py         # UserProfileAgent（用户兴趣画像 + 人群/商品对齐条件化）
 ├── scripts/                         # 命令行入口（批处理、SOP 编译、校准、模型适配等）
 └── tests/                           # 50 项离线单元测试与端到端回归测试
 ```
