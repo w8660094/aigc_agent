@@ -6,6 +6,8 @@
 
 ## 系统架构概览
 
+![运行时组件和入口](docs/images/architecture/01-architecture.webp)
+
 ```mermaid
 flowchart LR
     Pack["Coupang 商品包<br/>product.json + reviews"] --> Orch
@@ -30,6 +32,114 @@ flowchart LR
 ```
 
 完整分层架构图、三模态 Judge 流水线、多模态 SOP 闭环与代码模块索引请参阅 **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)**。
+
+### 工程师版架构配图
+
+先看 `PlanTask` 如何按依赖分层。下图中的同层任务并行执行，后续层等待前置层结束。
+
+![任务依赖如何变成运行层](docs/images/architecture/05-dag.webp)
+
+质检未通过时，`ReActDecisionAgent` 根据质检结论选择返修动作。用完重试次数的任务进入人工复核。
+
+![一次质检失败后如何进入下一次尝试](docs/images/architecture/14-react.webp)
+
+按主题展开其余配图。离线回归图中的执行层和分数来自仓库的 mock 测试。
+
+<details>
+
+<summary>输入契约与规则组合</summary>
+
+![商品包如何进入事实表](docs/images/architecture/02-evidence.webp)
+
+![一份 Skill 的三个消费方](docs/images/architecture/03-sop.webp)
+
+![多个 Skill 的约束如何合并](docs/images/architecture/04-skill-merge.webp)
+
+</details>
+
+<details>
+
+<summary>DAG、工具和生成链路</summary>
+
+![工具分派和模型回退发生在哪里](docs/images/architecture/06-routing.webp)
+
+![商品参考图和共享锚点](docs/images/architecture/07-reference.webp)
+
+![评论预处理如何进入文本任务](docs/images/architecture/08-text-generation.webp)
+
+![Track A 和 Track B 的验收差异](docs/images/architecture/09-typography.webp)
+
+![视频产生和视频评估的接口](docs/images/architecture/10-video.webp)
+
+</details>
+
+<details>
+
+<summary>评估算子、短路与返修</summary>
+
+![先执行便宜的检查，再聚合结果](docs/images/architecture/11-judge-pipeline.webp)
+
+![结构化规则先筛掉明确的错误](docs/images/architecture/12-text-judge.webp)
+
+![读懂图像评估的证据和分数](docs/images/architecture/13-image-judge.webp)
+
+</details>
+
+<details>
+
+<summary>批处理、持久化和人工介入</summary>
+
+![SKU 级并发和预算检查](docs/images/architecture/15-batch.webp)
+
+![运行目录里的五个调试入口](docs/images/architecture/16-artifacts.webp)
+
+![工作记忆、长期记忆和会话状态](docs/images/architecture/17-memory.webp)
+
+![人工答复以后由新提示重新规划](docs/images/architecture/18-session.webp)
+
+![审校 API 写回哪些字段](docs/images/architecture/19-review.webp)
+
+</details>
+
+<details>
+
+<summary>配置治理、模型升级和源码导航</summary>
+
+![HarnessGenome 是带版本的执行配置](docs/images/architecture/20-harness.webp)
+
+![黄金探针、重排路由和单项消融](docs/images/architecture/21-upgrade.webp)
+
+![从重复失败生成候选改进](docs/images/architecture/22-rsi.webp)
+
+![按需要定位四个核心模块](docs/images/architecture/23-module-map.webp)
+
+</details>
+
+<details>
+
+<summary>动手回放一次离线回归</summary>
+
+![从失败任务查到产物](docs/images/architecture/24-run-trace.webp)
+
+![实际日志显示了哪四个执行层](docs/images/architecture/25-offline-run.webp)
+
+![实际日志显示了哪两种返修](docs/images/architecture/26-offline-repair.webp)
+
+</details>
+
+<details>
+
+<summary>评分和排序的计算细节</summary>
+
+![用 Jaccard 判定列表项重复](docs/images/architecture/27-jaccard.webp)
+
+![用首帧向量检查后续帧漂移](docs/images/architecture/28-drift.webp)
+
+![图型模型排序如何使用成本和时延](docs/images/architecture/29-routing-rank.webp)
+
+![质检聚合同时考虑硬否决和连续分数](docs/images/architecture/30-score-fusion.webp)
+
+</details>
 
 ---
 
