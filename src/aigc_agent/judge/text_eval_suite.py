@@ -36,7 +36,7 @@ COUPANG_TEXT_CALIBRATION_POLICY = SOPEvaluationPolicy(
 COUPANG_SAMPLE_FACTS: Dict[str, Any] = {
     "platform": "coupang",
     "title_raw": "매트 블랙 헤어집게핀 6종 세트",
-    "attributes_verified": {
+    "attributes": {
         "material": "플라스틱",
         "color": "매트 블랙",
         "count": "6개입",

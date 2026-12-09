@@ -91,11 +91,19 @@ def merge_text_specs(base: TextTaskEvalSpec, overlay: TextTaskEvalSpec) -> TextT
     overlap_vals = [v for v in (base.max_item_overlap_ratio, overlay.max_item_overlap_ratio) if v is not None]
     weights = dict(base.rubric_weights)
     weights.update(overlay.rubric_weights)
+    min_c = _tightest_min(base.min_chars, overlay.min_chars)
+    max_c = _tightest_max(base.max_chars, overlay.max_chars)
+    if min_c is not None and max_c is not None and min_c > max_c:
+        min_c = max_c
+    min_i = _tightest_min(base.min_items, overlay.min_items)
+    max_i = _tightest_max(base.max_items, overlay.max_items)
+    if min_i is not None and max_i is not None and min_i > max_i:
+        min_i = max_i
     return TextTaskEvalSpec(
-        min_chars=_tightest_min(base.min_chars, overlay.min_chars),
-        max_chars=_tightest_max(base.max_chars, overlay.max_chars),
-        min_items=_tightest_min(base.min_items, overlay.min_items),
-        max_items=_tightest_max(base.max_items, overlay.max_items),
+        min_chars=min_c,
+        max_chars=max_c,
+        min_items=min_i,
+        max_items=max_i,
         required_language=lang,
         banned_terms=_union_str(base.banned_terms, overlay.banned_terms),
         banned_regex=_union_str(base.banned_regex, overlay.banned_regex),
@@ -129,11 +137,15 @@ def merge_video_specs(base: VideoEvalSpec, overlay: VideoEvalSpec) -> VideoEvalS
     """Least-privilege / strictest-union merge of two VideoEvalSpecs."""
     min_durs = [v for v in (base.min_duration_sec, overlay.min_duration_sec) if v is not None]
     max_durs = [v for v in (base.max_duration_sec, overlay.max_duration_sec) if v is not None]
+    min_d = max(min_durs) if min_durs else None
+    max_d = min(max_durs) if max_durs else None
+    if min_d is not None and max_d is not None and min_d > max_d:
+        min_d = max_d
     weights = dict(base.rubric_weights)
     weights.update(overlay.rubric_weights)
     return VideoEvalSpec(
-        min_duration_sec=max(min_durs) if min_durs else None,
-        max_duration_sec=min(max_durs) if max_durs else None,
+        min_duration_sec=min_d,
+        max_duration_sec=max_d,
         require_silent=base.require_silent or overlay.require_silent,
         required_aspect_ratio=overlay.required_aspect_ratio or base.required_aspect_ratio,
         min_motion_delta=max(base.min_motion_delta, overlay.min_motion_delta),

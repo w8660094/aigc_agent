@@ -423,7 +423,10 @@ class UnifiedToolRegistry:
         async def _small_handler(params: Dict[str, Any]) -> Dict[str, Any]:
             if not self.small_model:
                 raise RuntimeError(f"SmallModelExecutor not configured for '{tool_name}'.")
-            res = await self.small_model.call(model_name, params)
+            fn = getattr(self.small_model, "invoke", None) or getattr(self.small_model, "call", None)
+            if fn is None:
+                raise AttributeError("Configured small_model_executor has neither 'invoke' nor 'call' method.")
+            res = await fn(model_name, params)
             self.wm.add_message("tool", f"small_model:{model_name} executed")
             return res
 

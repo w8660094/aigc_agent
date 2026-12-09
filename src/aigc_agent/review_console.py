@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -402,8 +403,13 @@ def create_review_app(
         run_dirs = _discover_run_dirs(outputs_roots)
         if run_id not in run_dirs:
             raise HTTPException(status_code=404, detail="SKU run not found")
-        target = (run_dirs[run_id] / rel_path).resolve()
-        if not str(target).startswith(str(run_dirs[run_id].resolve())) or not target.exists():
+        base_dir = run_dirs[run_id].resolve()
+        target = (base_dir / rel_path).resolve()
+        try:
+            contained = os.path.commonpath([str(base_dir), str(target)]) == str(base_dir)
+        except ValueError:
+            contained = False
+        if not contained or not target.exists() or not target.is_file():
             raise HTTPException(status_code=404, detail="Asset not found")
         return FileResponse(target)
 
@@ -468,7 +474,15 @@ def create_review_app(
         img_dir = run_dir / "ai_images"
         base_path: Optional[Path] = None
         if req.base_image_rel:
-            base_path = (run_dir / req.base_image_rel).resolve()
+            base_dir = run_dir.resolve()
+            cand_path = (base_dir / req.base_image_rel).resolve()
+            try:
+                contained = os.path.commonpath([str(base_dir), str(cand_path)]) == str(base_dir)
+            except ValueError:
+                contained = False
+            if not contained:
+                raise HTTPException(status_code=400, detail="Invalid base_image_rel outside run directory")
+            base_path = cand_path
         else:
             for cand in ("hero_clean_raw.png", "scene_base.png", "lifestyle_scene_raw.png"):
                 if (img_dir / cand).exists():

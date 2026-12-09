@@ -146,10 +146,11 @@ def render_korean_vector_overlay(
     pad_x = int(w * 0.020)
     pad_y = int(h * 0.016)
 
+    norm_pos = (position or "auto").strip().lower().replace("_", "-")
     corners = (
         ["top-left", "top-right", "bottom-left", "bottom-right"]
-        if position == "auto"
-        else [position, "top-left", "bottom-left", "top-right", "bottom-right"]
+        if norm_pos == "auto"
+        else [norm_pos, "top-left", "bottom-left", "top-right", "bottom-right"]
     )
     # Deduplicate preserving order
     seen_c = set()
@@ -168,11 +169,12 @@ def render_korean_vector_overlay(
         max_text_w = int(w * max_w_ratio)
 
         h_lines = _wrap_korean_text(probe_draw, headline_ko, f_bold, max_text_w)
-        s_lines = _wrap_korean_text(probe_draw, subheadline_ko, f_reg, max_text_w)
+        has_sub = bool((subheadline_ko or "").strip())
+        s_lines = _wrap_korean_text(probe_draw, subheadline_ko, f_reg, max_text_w) if has_sub else []
 
         line_gap_h = int(h_px * 0.28)
         line_gap_s = int(s_px * 0.32)
-        section_gap = int(h_px * 0.38)
+        section_gap = int(h_px * 0.38) if has_sub else 0
 
         h_dims = [probe_draw.textbbox((0, 0), ln, font=f_bold) for ln in h_lines]
         s_dims = [probe_draw.textbbox((0, 0), ln, font=f_reg) for ln in s_lines]
@@ -181,7 +183,7 @@ def render_korean_vector_overlay(
         s_widths = [b[2] - b[0] for b in s_dims]
         s_heights = [b[3] - b[1] for b in s_dims]
 
-        tw = max(h_widths + s_widths)
+        tw = max(h_widths + s_widths) if (h_widths or s_widths) else 10
         th = (
             sum(h_heights)
             + line_gap_h * max(0, len(h_lines) - 1)

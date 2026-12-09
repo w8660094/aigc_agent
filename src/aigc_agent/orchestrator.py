@@ -729,6 +729,10 @@ class DAGReActOrchestrator:
 
                 # --- Autonomous Micro-ReAct Repair Decision ---
                 remaining = (max_retries + 1) - attempt
+                if remaining <= 0:
+                    needs_human_review = True
+                    break
+
                 decision = await self.react_decider.decide_repair(
                     task=task,
                     verdict=verdict,
@@ -751,12 +755,21 @@ class DAGReActOrchestrator:
                     },
                 )
 
-                if decision.action == "abort_to_dlq" or remaining <= 0:
+                if decision.action == "abort_to_dlq":
                     needs_human_review = True
                     break
 
                 if cur_tool in ("generate_korean_copy", "generate_text_artifact"):
                     cur_params["critic_feedback"] = verdict.suggested_fix
+                elif cur_tool == "generate_video":
+                    # Never dispatch image-only surgical_edit / vector overlay on an MP4 video!
+                    if decision.action == "switch_model" and decision.target_model:
+                        cur_params["model"] = decision.target_model
+                    else:
+                        cur_params.update(decision.refined_params)
+                    cur_params["prompt"] = (
+                        f"{cur_params.get('prompt', '')}\nVIDEO FIX FROM CRITIC: {verdict.suggested_fix}"
+                    )
                 elif decision.action == "surgical_edit" and result.get("path"):
                     cur_tool = "semantic_ocr_text_edit"
                     cur_params["target_image_path"] = result["path"]
@@ -889,12 +902,17 @@ class DAGReActOrchestrator:
 
         if status == "completed":
             all_verdicts = [v for vs in task_verdicts.values() for v in vs]
+            ep_task_type: Any = (
+                "video"
+                if costs.video_calls > 0
+                else ("image" if costs.image_calls > 0 else "text")
+            )
             await self.memory.record_episodic_case(
                 EpisodicCase(
                     sku_key=fact_sheet.product_key,
                     category_leaf=fact_sheet.category_leaf,
                     outcome="positive" if not needs_human_review else "negative",
-                    task_type="image",
+                    task_type=ep_task_type,
                     model_id=self.image_model or "dynamic_router",
                     prompt_or_rule=plan.plan_summary,
                     lesson_summary=(
@@ -936,6 +954,10 @@ class ThreadOrchestrator:
         prebuilt_plan: Optional[ExecutionPlan] = None,
         enable_progressive_routing: bool = True,
         quality_tier: Optional[QualityTier] = None,
+        user_context: Optional[Dict[str, Any]] = None,
+        target_segment_id: Optional[str] = None,
+        enable_item_understanding: bool = False,
+        enable_user_profiling: bool = False,
     ) -> Dict[str, Any]:
         if thread_id and self.store.exists(thread_id):
             state = self.store.load(thread_id)
@@ -981,6 +1003,10 @@ class ThreadOrchestrator:
             thread_id=state.thread_id,
             turn_index=turn_index,
             quality_tier=quality_tier,
+            user_context=user_context,
+            target_segment_id=target_segment_id,
+            enable_item_understanding=enable_item_understanding,
+            enable_user_profiling=enable_user_profiling,
         )
 
         state.product_key = res.get("product_key") or state.product_key
@@ -996,7 +1022,11 @@ class ThreadOrchestrator:
                     one_id=str(out["one_id"]),
                     alias=tid,
                     turn_index=turn_index,
-                    kind="image" if str(out["path"]).endswith((".png", ".jpg", ".webp")) else "artifact",
+                    kind=(
+                        "image"
+                        if str(out["path"]).lower().endswith((".png", ".jpg", ".jpeg", ".webp"))
+                        else ("video" if str(out["path"]).lower().endswith((".mp4", ".mov", ".webm")) else "artifact")
+                    ),
                     path=str(out["path"]),
                     model_id=str(out.get("model") or ""),
                     summary=f"qc_passed={out.get('qc_passed')} score={out.get('qc_score')}",

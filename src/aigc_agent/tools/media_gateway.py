@@ -197,6 +197,23 @@ class OpenLuxClient:
                 pass
         return "1:1"
 
+    @staticmethod
+    def _aspect_ratio_to_openai_size(aspect_ratio: str, fallback_size: str = "1024x1024") -> str:
+        """Map an aspect_ratio (e.g. '16:9', '9:16', '3:4') to OpenAI-compatible WxH size."""
+        ar = (aspect_ratio or "1:1").strip()
+        if ar == "1:1":
+            return fallback_size if "x" in fallback_size else "1024x1024"
+        mapping = {
+            "16:9": "1536x1024",
+            "4:3": "1536x1024",
+            "3:2": "1536x1024",
+            "9:16": "1024x1536",
+            "3:4": "1024x1536",
+            "2:3": "1024x1536",
+            "4:5": "1024x1536",
+        }
+        return mapping.get(ar, fallback_size if "x" in fallback_size else "1024x1024")
+
     async def _call_gemini_native_image(
         self,
         client: httpx.AsyncClient,
@@ -283,6 +300,7 @@ class OpenLuxClient:
         out_path = Path(output_path).expanduser().resolve()
         out_path.parent.mkdir(parents=True, exist_ok=True)
         ar = self._size_to_aspect_ratio(size, aspect_ratio)
+        eff_size = self._aspect_ratio_to_openai_size(ar, fallback_size=size) if aspect_ratio else size
 
         last_err: Optional[Exception] = None
         async with httpx.AsyncClient(timeout=self.timeout) as client:
@@ -304,7 +322,7 @@ class OpenLuxClient:
                             "model": candidate,
                             "prompt": prompt,
                             "n": 1,
-                            "size": size,
+                            "size": eff_size,
                             "response_format": "b64_json",
                         },
                     )
@@ -316,7 +334,7 @@ class OpenLuxClient:
                                 "model": candidate,
                                 "prompt": prompt,
                                 "n": 1,
-                                "size": size,
+                                "size": eff_size,
                             },
                         )
                     resp.raise_for_status()
@@ -363,6 +381,7 @@ class OpenLuxClient:
         mime, _ = mimetypes.guess_type(str(ref_path))
         mime = mime or "image/jpeg"
         ar = self._size_to_aspect_ratio(size, aspect_ratio)
+        eff_size = self._aspect_ratio_to_openai_size(ar, fallback_size=size) if aspect_ratio else size
 
         last_err: Optional[Exception] = None
         async with httpx.AsyncClient(timeout=self.timeout) as client:
@@ -388,7 +407,7 @@ class OpenLuxClient:
                         "model": candidate,
                         "prompt": prompt,
                         "n": "1",
-                        "size": size,
+                        "size": eff_size,
                     }
                     resp = await client.post(
                         f"{self.base_url}/v1/images/edits",
@@ -594,8 +613,11 @@ class OpenLuxClient:
         Never silently falls back to T2V-only models (e.g., wan3.0-video) because T2V ignores
         the product start frame and causes product identity hallucination.
         """
+        primary = primary_model or os.getenv("DEFAULT_VIDEO_MODEL") or "doubao-seedance-2-5-flash-261115"
+        primary_kind = "wan_i2v" if "wan" in primary.lower() else "seedance"
         attempts = [
-            ("seedance", primary_model or os.getenv("DEFAULT_VIDEO_MODEL") or "doubao-seedance-2-5-flash-261115"),
+            (primary_kind, primary),
+            ("seedance", "doubao-seedance-2-5-flash-261115"),
             ("seedance", "doubao-seedance-2-5-260628"),
             ("wan_i2v", "wan2.6-i2v"),
         ]
