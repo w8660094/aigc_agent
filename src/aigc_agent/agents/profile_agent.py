@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 from typing import Any, Dict, List, Optional, Union
 
+from ..kb.store import KnowledgeBaseRegistry
 from ..tools.media_gateway import OpenLuxClient
 from ..tools.model_router import CostAccumulator, ModelCatalogRouter
 from .schemas import (
@@ -19,8 +20,8 @@ class UserProfileAgent:
 
     Responsibilities:
     1. `build_profile(user_context)`: distills heterogeneous user behavior signals (clicks, purchases,
-       search queries, saved items, explicit preferences) into structured `UserProfileResult`
-       (persona, interest_tags, style_preferences, price_sensitivity, decision_triggers, taboo_angles).
+       search queries, saved items, explicit preferences) grounded in `dwd_user_behavior_events` KB schema
+       into structured `UserProfileResult`.
     2. `align_profile_with_item(profile, item_understanding, target_segment_id)`:
        matches the user profile against `ItemUnderstandingResult.candidate_audiences` (or selects a
        requested cohort in cohort-only mode) and synthesizes a fact-safe `PersonalizationBrief`
@@ -32,15 +33,18 @@ class UserProfileAgent:
         client: OpenLuxClient,
         llm_model: Optional[str] = None,
         model_router: Optional[ModelCatalogRouter] = None,
+        kb_registry: Optional[KnowledgeBaseRegistry] = None,
     ) -> None:
         self.client = client
         self.llm_model = llm_model
         self.model_router = model_router or ModelCatalogRouter()
+        self.kb = kb_registry
 
     async def build_profile(
         self,
         user_context: Union[UserBehaviorContext, Dict[str, Any]],
         cost_accumulator: Optional[CostAccumulator] = None,
+        kb_context: str = "",
     ) -> UserProfileResult:
         ctx = (
             user_context
@@ -86,7 +90,16 @@ class UserProfileAgent:
             "3. Calibrate `confidence` (0..1) honestly based on signal richness.\n"
             f"Return STRICT JSON matching schema:\n{schema_json}"
         )
-        user_msg = f"USER BEHAVIOR CONTEXT:\n{ctx.model_dump_json(indent=2)}\nSet `user_id` to '{ctx.user_id}'."
+        resolved_kb = kb_context
+        if not resolved_kb and self.kb is not None:
+            resolved_kb, _ = self.kb.build_role_context(
+                "profile_agent",
+                query="dwd_user_behavior_events personalization audience cold_start",
+                top_k=2,
+                max_chars=1600,
+            )
+        kb_section = f"{resolved_kb}\n\n" if resolved_kb else ""
+        user_msg = f"{kb_section}USER BEHAVIOR CONTEXT:\n{ctx.model_dump_json(indent=2)}\nSet `user_id` to '{ctx.user_id}'."
 
         try:
             res = await self.client.chat_json(

@@ -1,0 +1,60 @@
+table_name: dwd_coupang_item_reviews
+domain: ecommerce_reviews
+layer: dwd
+primary_key: "review_id"
+grain: "One row per deduplicated Coupang customer review"
+description: "Coupang 商品用户评价明细表，供 preprocess_reviews 工具、ItemUnderstandingAgent、review_summary 生成及 TextAutoJudgeEngine 交叉核验使用。"
+join_keys:
+  - product_id
+  - item_id
+recommended_agents:
+  - item_agent
+  - text_generator
+  - judge
+tags:
+  - coupang
+  - reviews
+  - review_summary
+  - sentiment
+  - pii
+common_pitfalls:
+  - "评论正文可能包含买家手机号、邮箱或个人昵称，送入生成器或输出到 review_summary 前必须执行 PII 脱敏（forbid_pii=true）。"
+  - "不能只按时间倒序截断前 N 条高星好评：若存在高频负面吐槽（发货延迟、包装破损、做工瑕疵、尺码偏小），必须按负面配额保留并在 review_summary 中如实客观体现。"
+  - "评论中出现的具体数值（如 '85% 만족'）可引用，但严禁凭空编造评论中不存在的满意度百分比或物流承诺（如 '익일 배송'）。"
+columns:
+  - name: review_id
+    data_type: string
+    nullable: false
+    trust_level: system_key
+    description: "评论唯一主键 ID"
+  - name: product_id
+    data_type: string
+    nullable: false
+    trust_level: system_key
+    description: "关联 Coupang 商品主 ID（外键 -> coupang_product_pack.product_id）"
+  - name: rating
+    data_type: int
+    nullable: false
+    trust_level: verified_fact
+    description: "买家打分（1~5 星），<=3 星视为中差评重点关注池"
+    example: "3"
+  - name: content
+    data_type: string
+    nullable: false
+    trust_level: pii_must_redact
+    description: "买家原始评价文本，可能含联系方式等敏感 PII，必须经正则脱敏"
+  - name: helpful_cnt
+    data_type: int
+    nullable: true
+    trust_level: derived_metric
+    description: "其他买家点赞'有帮助'次数，用于筛选高信息密度代表评论"
+  - name: has_photo
+    data_type: boolean
+    nullable: true
+    trust_level: verified_fact
+    description: "是否附带实拍晒图"
+  - name: created_at
+    data_type: timestamp
+    nullable: false
+    trust_level: system_key
+    description: "评论发布时间（UTC）"

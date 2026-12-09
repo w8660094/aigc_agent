@@ -1,0 +1,76 @@
+table_name: dwd_aigc_assets_and_lineage
+domain: aigc_governance
+layer: dwd
+primary_key: "one_id"
+grain: "One row per generated multimodal artifact (text_json / image / image_vector_overlay / video) + evaluation verdict"
+description: "AIGC 生成资产、血缘 DAG、三模态 Auto-Judge 评估结果与四层记忆治理表结构（对应 lineage.json、orchestrator_result.json 与 SQLite memory.db）。"
+join_keys:
+  - one_id
+  - sku_key
+  - parent_one_ids
+  - harness_genome_id
+recommended_agents:
+  - planner
+  - judge
+  - data_analyst
+tags:
+  - lineage
+  - assets
+  - memory
+  - harness
+  - evaluation
+  - sqlite
+common_pitfalls:
+  - "每个生成产物必须分配全局唯一 one_id，并正确串联 parent_one_ids / ancestor_one_ids，确保多轮编辑与矢量叠加可完整溯源。"
+  - "evolve_signals 表仅用于离线聚类 Harness/Skill 改进候选，严禁用于自动修改 Auto-Judge 评判逻辑（No Judge RSI）。"
+columns:
+  - name: one_id
+    data_type: string
+    nullable: false
+    trust_level: system_key
+    description: "全局资产唯一标识（前缀 one_）"
+  - name: sku_key
+    data_type: string
+    nullable: false
+    trust_level: system_key
+    description: "关联商品主键（platform:product_id:item_id）"
+  - name: kind
+    data_type: string
+    nullable: false
+    trust_level: verified_fact
+    description: "资产类型枚举：source | anchor | image | image_vector_overlay | video | text_json"
+  - name: tool_id
+    data_type: string
+    nullable: false
+    trust_level: verified_fact
+    description: "产出该资产的工具名（如 generate_text_artifact、generate_image、generate_video）"
+  - name: model_id
+    data_type: string
+    nullable: true
+    trust_level: verified_fact
+    description: "实际路由执行的底层模型 ID"
+  - name: qc_passed
+    data_type: boolean
+    nullable: false
+    trust_level: derived_metric
+    description: "三模态 Auto-Judge 最终质检是否通过；False 时需触发 ReAct 修复或进入 DLQ"
+  - name: qc_score
+    data_type: float
+    nullable: false
+    trust_level: derived_metric
+    description: "加权 Rubric 最终得分（0.0~1.0），受硬否决 fail_score_cap 封顶"
+  - name: harness_genome_id
+    data_type: string
+    nullable: true
+    trust_level: system_key
+    description: "本次运行加载的 HarnessGenome 版本号，用于模型升级效果回溯与一键回滚"
+  - name: semantic_memories
+    data_type: "sqlite_table(memory.db)"
+    nullable: true
+    trust_level: verified_fact
+    description: "L2 长期语义记忆表（按 global -> platform -> category -> seller 四级作用域继承）"
+  - name: episodic_cases
+    data_type: "sqlite_table(memory.db)"
+    nullable: true
+    trust_level: derived_metric
+    description: "L3 情节记忆表（记录历史高分正例与质检失败负例）"

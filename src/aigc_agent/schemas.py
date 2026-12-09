@@ -151,6 +151,7 @@ class RunTraceEvent(BaseModel):
     event_type: Literal[
         "macro_gate",
         "skill_routing",
+        "kb_lookup",
         "model_route",
         "react_thought",
         "tool_call",

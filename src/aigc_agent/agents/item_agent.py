@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from ..kb.store import KnowledgeBaseRegistry
 from ..schemas import EvidenceFactSheet
 from ..tools.media_gateway import OpenLuxClient, encode_image_data_uri
 from ..tools.model_router import CostAccumulator, ModelCatalogRouter
@@ -13,8 +14,8 @@ from .schemas import CandidateAudienceSegment, ItemUnderstandingResult
 class ItemUnderstandingAgent:
     """Multimodal Item Understanding Agent for Coupang commerce generation.
 
-    Consumes structured `EvidenceFactSheet` (+ optional reference product image & preprocessed review digest)
-    to produce:
+    Consumes structured `EvidenceFactSheet` (+ optional reference product image, preprocessed review digest,
+    and Data Catalog / Playbook rules from `KnowledgeBaseRegistry`) to produce:
     1. Grounded product positioning, verified selling angles, visual style DNA, and compliance gaps.
     2. Ranked `candidate_audiences` (2..5 concrete customer cohorts with scenarios, decision drivers,
        copy tone, visual style preferences, and grounding evidence) for downstream cohort targeting
@@ -27,11 +28,13 @@ class ItemUnderstandingAgent:
         llm_model: Optional[str] = None,
         vlm_model: Optional[str] = None,
         model_router: Optional[ModelCatalogRouter] = None,
+        kb_registry: Optional[KnowledgeBaseRegistry] = None,
     ) -> None:
         self.client = client
         self.llm_model = llm_model
         self.vlm_model = vlm_model
         self.model_router = model_router or ModelCatalogRouter()
+        self.kb = kb_registry
 
     async def analyze(
         self,
@@ -41,9 +44,19 @@ class ItemUnderstandingAgent:
         raw_reviews: Optional[List[str]] = None,
         max_audiences: int = 4,
         cost_accumulator: Optional[CostAccumulator] = None,
+        kb_context: str = "",
     ) -> ItemUnderstandingResult:
         eff_reviews = list(raw_reviews or fact_sheet.raw_reviews or [])[:25]
         schema_json = json.dumps(ItemUnderstandingResult.model_json_schema(), ensure_ascii=False)
+        resolved_kb = kb_context
+        if not resolved_kb and self.kb is not None:
+            resolved_kb, _ = self.kb.build_role_context(
+                "item_agent",
+                query=f"coupang_product_pack dwd_coupang_item_reviews audience {fact_sheet.category_leaf} {fact_sheet.title_raw}",
+                top_k=3,
+                max_chars=2000,
+            )
+        kb_section = f"\n{resolved_kb}\n" if resolved_kb else ""
         sys_prompt = (
             "You are a Senior E-Commerce Merchandising & Audience Strategist (Item Understanding Agent).\n"
             "Analyze the Coupang product evidence (and reference product photo if provided) to build a 100% fact-grounded "
@@ -69,6 +82,7 @@ class ItemUnderstandingAgent:
         )
 
         user_text = (
+            f"{kb_section}"
             f"PRODUCT EVIDENCE FACT SHEET:\n{fact_sheet.model_dump_json(indent=2)}\n"
             f"{reviews_block}\n"
             f"Set `product_key` to '{fact_sheet.product_key}'."

@@ -14,8 +14,9 @@
 
 ```mermaid
 flowchart TB
-    subgraph L1["1. 数据接入与业务 SOP 契约层 (Ingestion & sop/)"]
+    subgraph L1["1. 数据接入、知识库与业务 SOP 契约层 (Ingestion, kb/ & sop/)"]
         CP["Coupang 商品包接入<br/>coupang_pack.py<br/>EvidenceFactSheet + raw_reviews"]
+        KB["企业知识库与数据表目录<br/>kb/store.py + knowledge_base/<br/>YAML 数据表词典(字段可信度/避坑) + 领域指南"]
         SOPDoc["人工业务 SOP 文档<br/>(生成标准 + 评估红线)"]
         SOPComp["离线 SOP 编译器<br/>sop/compiler.py / import_sop.py"]
         SkillMD["声明式 SKILL.md 资产库<br/>Markdown 生成规范 + tool_policy<br/>+ evaluation_policy (Text/Image/Video)"]
@@ -63,6 +64,9 @@ flowchart TB
 
     CP --> Batch --> Orch
     CP --> ItemAg
+    KB -. "前置按角色召回" .-> ItemAg
+    KB -. "前置按角色召回" .-> ProfAg
+    KB -. "渐进式索引 / kb_search / kb_describe_table" .-> Orch
     ProfAg --> Orch
     SkillMD --> Router --> Orch
     Mem <--> Orch
@@ -237,3 +241,5 @@ sequenceDiagram
 | **`agents/`（商品与用户理解）** | `src/aigc_agent/agents/schemas.py` | `CandidateAudienceSegment`、`ItemUnderstandingResult`、`UserProfileResult`、`PersonalizationBrief` 数据契约 |
 | | `src/aigc_agent/agents/item_agent.py` | `ItemUnderstandingAgent`：基于商品事实/参考图/评论产出卖点提纯与排序候选人群 |
 | | `src/aigc_agent/agents/profile_agent.py` | `UserProfileAgent`：产出用户兴趣画像，并与候选人群对齐为下游生成条件化指令 |
+| **`kb/`（知识库与数据目录）** | `src/aigc_agent/kb/schemas.py` | `DataColumnSpec`、`DataTableSpec`（含字段可信度等级与避坑提示）、`KnowledgeDoc`、`KBSearchHit` |
+| | `src/aigc_agent/kb/store.py` + `knowledge_base/` | `KnowledgeBaseRegistry`：加载 YAML 数据表词典与领域指南，提供渐进式索引、中韩英检索与按角色召回 |

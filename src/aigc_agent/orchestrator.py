@@ -9,6 +9,7 @@ from typing import Any, Callable, Dict, List, Optional
 from .agents.item_agent import ItemUnderstandingAgent
 from .agents.profile_agent import UserProfileAgent
 from .agents.schemas import ItemUnderstandingResult, PersonalizationBrief, UserProfileResult
+from .kb.store import KnowledgeBaseRegistry
 from .judge.image_judge import AutoJudgeEngine
 from .coupang_pack import load_coupang_product_pack
 from .judge.text_judge import TextAutoJudgeEngine
@@ -86,6 +87,7 @@ class DAGReActOrchestrator:
         judge_registrar: Optional[Callable[[AutoJudgeEngine], None]] = None,
         text_judge_registrar: Optional[Callable[[TextAutoJudgeEngine], None]] = None,
         video_judge_registrar: Optional[Callable[[VideoAutoJudgeEngine], None]] = None,
+        kb_registry: Optional[KnowledgeBaseRegistry] = None,
     ) -> None:
         self.client = client
         self.skills = skill_registry
@@ -114,11 +116,12 @@ class DAGReActOrchestrator:
         self.quality_tier: QualityTier = quality_tier
         self.tool_registrar = tool_registrar
         self.skill_router = ProgressiveSkillRouter(skill_registry, client, llm_model=llm_model)
+        self.kb = kb_registry
         self.item_agent = ItemUnderstandingAgent(
-            client, llm_model=llm_model, vlm_model=vlm_model, model_router=self.model_router
+            client, llm_model=llm_model, vlm_model=vlm_model, model_router=self.model_router, kb_registry=kb_registry
         )
         self.profile_agent = UserProfileAgent(
-            client, llm_model=llm_model, model_router=self.model_router
+            client, llm_model=llm_model, model_router=self.model_router, kb_registry=kb_registry
         )
         self.planner = DynamicTaskPlanner(client, llm_model=llm_model)
         self.react_decider = ReActDecisionAgent(client, llm_model=llm_model)
@@ -304,6 +307,36 @@ class DAGReActOrchestrator:
             },
         )
 
+        # --- Macro Gate 2.2: Progressive Knowledge Base Grounding (Data Catalog + Domain Rules) ---
+        planner_kb_context = ""
+        if self.kb is not None:
+            kb_index = self.kb.list_catalog_index()
+            kb_query = f"{user_prompt} {fact_sheet.category_leaf} {fact_sheet.title_raw} coupang_product_pack"
+            role_kb_block, planner_cites = self.kb.build_role_context(
+                "planner", query=kb_query, top_k=2, max_chars=1800
+            )
+            wm.kb_citations.extend(planner_cites)
+            for c in planner_cites:
+                wm.kb_notes.append(f"[{c['doc_id']}] {c['title']} (namespace={c['namespace']})")
+            compact_index_lines = [
+                f"- {it['doc_id']} ({it['namespace']}): {it['summary'][:90]}"
+                for it in kb_index[:10]
+            ]
+            planner_kb_context = (
+                "AVAILABLE KNOWLEDGE BASE INDEX (call `kb_describe_table` or `kb_search` if you need exact column specs):\n"
+                + "\n".join(compact_index_lines)
+                + (f"\n\n{role_kb_block}" if role_kb_block else "")
+            )
+            log_event(
+                "macro_2_2_kb_grounding",
+                "kb_lookup",
+                {
+                    "indexed_docs": len(kb_index),
+                    "indexed_tables": self.kb.list_tables(),
+                    "proactive_citations": [c["doc_id"] for c in planner_cites],
+                },
+            )
+
         # --- Macro Gate 2.5: Parallel Item Understanding + User Profiling -> PersonalizationBrief ---
         should_run_item = enable_item_understanding or (target_segment_id is not None) or (user_context is not None)
         should_run_profile = enable_user_profiling or (user_context is not None)
@@ -389,6 +422,7 @@ class DAGReActOrchestrator:
             max_parallel_media_override=effective_max_parallel,
             default_aspect_ratio=effective_default_ar,
             user_context=user_context,
+            kb_registry=self.kb,
         )
         if self.tool_registrar is not None:
             self.tool_registrar(registry)
@@ -452,6 +486,7 @@ class DAGReActOrchestrator:
                 allow_ask_human=allow_ask_human,
                 visual_director_guide=vd_guide,
                 personalization_context=personalization_ctx_str,
+                kb_context=planner_kb_context,
             )
 
         plan = ensure_mandatory_prereads_in_plan(raw_plan, skill_bundle.merged_policy.mandatory_prereads)
@@ -824,6 +859,7 @@ class DAGReActOrchestrator:
             "item_understanding": wm.item_understanding,
             "user_profile": wm.user_profile,
             "personalization_brief": wm.personalization_brief,
+            "kb_citations": wm.kb_citations,
             "reference_ledger": [r.model_dump() for r in wm.reference_ledger],
             "plan": plan.model_dump(),
             "task_outputs": task_outputs,

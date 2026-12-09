@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field
 from ..agents.item_agent import ItemUnderstandingAgent
 from ..agents.profile_agent import UserProfileAgent
 from ..agents.schemas import ItemUnderstandingResult, UserProfileResult
+from ..kb.store import KnowledgeBaseRegistry, render_table_markdown
 from ..judge.critics import build_semantic_text_edit_prompt, verify_track_b_ocr_regions, vlm_semantic_ocr
 from .media_gateway import ComfyUIWorkflowExecutor, OpenLuxClient, SmallModelExecutor, encode_image_data_uri
 from ..memory.store import EpisodicCase, WorkingMemory
@@ -113,6 +114,7 @@ class UnifiedToolRegistry:
         max_parallel_media_override: Optional[int] = None,
         default_aspect_ratio: str = "1:1",
         user_context: Optional[Dict[str, Any]] = None,
+        kb_registry: Optional[KnowledgeBaseRegistry] = None,
     ) -> None:
         self.client = client
         self.skills = skill_registry
@@ -137,11 +139,12 @@ class UnifiedToolRegistry:
         self.quality_tier: QualityTier = quality_tier
         self.default_aspect_ratio = default_aspect_ratio or "1:1"
         self.user_context = dict(user_context or {}) if user_context else None
+        self.kb = kb_registry
         self.item_agent = ItemUnderstandingAgent(
-            client=client, llm_model=llm_model, vlm_model=vlm_model, model_router=self.model_router
+            client=client, llm_model=llm_model, vlm_model=vlm_model, model_router=self.model_router, kb_registry=kb_registry
         )
         self.profile_agent = UserProfileAgent(
-            client=client, llm_model=llm_model, model_router=self.model_router
+            client=client, llm_model=llm_model, model_router=self.model_router, kb_registry=kb_registry
         )
         policy_max_parallel = max(1, policy_guard.skill.tool_policy.max_parallel_media)
         if max_parallel_media_override is not None:
@@ -171,6 +174,28 @@ class UnifiedToolRegistry:
                     parameters_schema={"relative_path": "str"},
                 ),
                 self._tool_read_skill_file,
+            ),
+            (
+                ToolDefinition(
+                    name="kb_search",
+                    description="Search the Enterprise Knowledge Base (Data Catalog tables, compliance guides, audience playbooks) on demand ($0).",
+                    executor_type=ToolExecutorType.LOCAL_DETERMINISTIC,
+                    parameters_schema={
+                        "query": "str",
+                        "namespace": "optional 'data_catalog'|'domain_guide'|'compliance'|'playbook'",
+                        "top_k": "optional int (default 3)",
+                    },
+                ),
+                self._tool_kb_search,
+            ),
+            (
+                ToolDefinition(
+                    name="kb_describe_table",
+                    description="Inspect full column-level Data Dictionary schema, trust levels, join keys, and common pitfalls of a data table in the Knowledge Base ($0).",
+                    executor_type=ToolExecutorType.LOCAL_DETERMINISTIC,
+                    parameters_schema={"table_name": "str (e.g. 'coupang_product_pack', 'dwd_coupang_item_reviews', 'dwd_user_behavior_events')"},
+                ),
+                self._tool_kb_describe_table,
             ),
             (
                 ToolDefinition(
@@ -1369,3 +1394,73 @@ class UnifiedToolRegistry:
             f"align_personalization_brief -> mode={brief.mode}, segment={brief.matched_segment_id} ({brief.matched_segment_label})",
         )
         return data
+
+    async def _tool_kb_search(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        """On-demand $0 Enterprise Knowledge Base search across Data Catalog tables and domain guides."""
+        query = str(params.get("query") or "")
+        namespace = params.get("namespace")
+        top_k = max(1, min(8, int(params.get("top_k") or 3)))
+        if self.kb is None:
+            return {"query": query, "hits": [], "note": "KnowledgeBaseRegistry not configured.", "cost_usd": 0.0}
+        hits = self.kb.search(query=query, namespace=namespace, top_k=top_k)
+        out_hits: List[Dict[str, Any]] = []
+        for h in hits:
+            hd = h.model_dump()
+            out_hits.append(hd)
+            self.wm.kb_citations.append(
+                {
+                    "doc_id": h.doc_id,
+                    "title": h.title,
+                    "namespace": h.namespace,
+                    "table_name": h.table_name,
+                    "score": h.score,
+                    "via": "tool:kb_search",
+                }
+            )
+            self.wm.kb_notes.append(f"[{h.doc_id}] {h.summary}: {h.snippet[:260]}")
+        self.wm.add_message("tool", f"kb_search('{query[:50]}') -> {len(out_hits)} hit(s)")
+        return {"query": query, "hits": out_hits, "cost_usd": 0.0}
+
+    async def _tool_kb_describe_table(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        """On-demand $0 column-level Data Dictionary lookup (columns, trust levels, join keys, pitfalls)."""
+        table_name = str(params.get("table_name") or "").strip()
+        if self.kb is None:
+            return {
+                "table_name": table_name,
+                "found": False,
+                "available_tables": [],
+                "note": "KnowledgeBaseRegistry not configured.",
+                "cost_usd": 0.0,
+            }
+        spec = self.kb.get_table_schema(table_name)
+        if spec is None:
+            return {
+                "table_name": table_name,
+                "found": False,
+                "available_tables": self.kb.list_tables(),
+                "cost_usd": 0.0,
+            }
+        md = render_table_markdown(spec, compact=False)
+        risky = [f"{c.name}({c.trust_level})" for c in spec.risky_columns()]
+        self.wm.kb_citations.append(
+            {
+                "doc_id": f"table:{spec.table_name}",
+                "title": f"Data Table `{spec.table_name}` ({spec.domain})",
+                "namespace": "data_catalog",
+                "table_name": spec.table_name,
+                "via": "tool:kb_describe_table",
+            }
+        )
+        pitfall_hint = "; ".join(spec.common_pitfalls[:2])
+        self.wm.kb_notes.append(
+            f"[table:{spec.table_name}] pk={spec.primary_key}; risky_cols={risky}; pitfalls={pitfall_hint}"
+        )
+        self.wm.add_message("tool", f"kb_describe_table({spec.table_name}) -> {len(spec.columns)} columns")
+        return {
+            "table_name": spec.table_name,
+            "found": True,
+            "schema": spec.model_dump(),
+            "markdown": md,
+            "risky_columns": risky,
+            "cost_usd": 0.0,
+        }

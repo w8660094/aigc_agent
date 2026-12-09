@@ -1,0 +1,61 @@
+table_name: dwd_user_behavior_events
+domain: user_personalization
+layer: dwd
+primary_key: "event_id"
+grain: "One row per anonymized user interaction event (click / search / favorite / purchase)"
+description: "脱敏用户行为明细与画像输入表（对应 UserBehaviorContext），用于 UserProfileAgent 建模用户兴趣标签、审美偏好与价格敏感度。"
+join_keys:
+  - user_id
+  - product_id
+recommended_agents:
+  - profile_agent
+  - planner
+tags:
+  - user_profile
+  - personalization
+  - behavior
+  - clicks
+  - purchases
+  - cold_start
+common_pitfalls:
+  - "严禁将用户真实姓名、手机号、收货地址等 PII 注入 Prompt 或持久化到输出文案中，仅使用匿名化 user_id。"
+  - "冷启动用户（所有行为列表均为空）应走低置信度零 LLM 消耗兜底逻辑（confidence <= 0.2），切勿强行脑补极端人群画像。"
+  - "行为信号权重参考：recent_purchases > explicit_preferences > saved_items > search_queries > recent_clicks。"
+  - "个性化只能调节切入角度、文案语气与场景视觉风格，绝不允许为了迎合用户偏好而虚构商品规格或隐藏差评。"
+columns:
+  - name: user_id
+    data_type: string
+    nullable: false
+    trust_level: system_key
+    description: "匿名化用户唯一 ID"
+    example: "u_minji_01"
+  - name: recent_purchases
+    data_type: "array<string>"
+    nullable: true
+    trust_level: verified_fact
+    description: "近期成交商品标题/类目列表（最高置信度兴趣与价格带信号）"
+  - name: search_queries
+    data_type: "array<string>"
+    nullable: true
+    trust_level: verified_fact
+    description: "近期站内搜索词（反映显性意图与场景需求，如 '출근 집게핀 무광'）"
+  - name: recent_clicks
+    data_type: "array<string>"
+    nullable: true
+    trust_level: verified_fact
+    description: "近期点击浏览商品列表（反映视觉风格与类目兴趣倾向）"
+  - name: saved_items
+    data_type: "array<string>"
+    nullable: true
+    trust_level: verified_fact
+    description: "加购与收藏夹商品列表"
+  - name: explicit_preferences
+    data_type: "array<string>"
+    nullable: true
+    trust_level: verified_fact
+    description: "用户显式声明的风格/阅读偏好（如 '无夸张营销'、'无彩色极简'）"
+  - name: demographics
+    data_type: "map<string, any>"
+    nullable: true
+    trust_level: pii_must_redact
+    description: "粗粒度人群标签（如 broad age_band），严禁包含精细个人隐私字段"

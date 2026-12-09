@@ -11,6 +11,7 @@ from dotenv import load_dotenv
 
 from aigc_agent.batch_runner import AsyncBatchRunner, discover_product_packs
 from aigc_agent.harness.genome import HarnessArchive
+from aigc_agent.kb import KnowledgeBaseRegistry
 from aigc_agent.judge.l1_operators import register_default_l1_text_operators, register_default_l1_visual_operators
 from aigc_agent.tools.media_gateway import OpenLuxClient
 from aigc_agent.memory.store import LongTermMemoryStore
@@ -41,6 +42,8 @@ async def main() -> None:
     await memory.init_schema()
     archive_dir = REPO_ROOT / "data/harness_archive"
     archive = HarnessArchive(archive_dir) if archive_dir.exists() else None
+    kb_dir = REPO_ROOT / "knowledge_base"
+    kb = KnowledgeBaseRegistry(kb_dir) if kb_dir.exists() else None
 
     orch = DAGReActOrchestrator(
         client=OpenLuxClient(),
@@ -49,6 +52,7 @@ async def main() -> None:
         harness_archive=archive,
         judge_registrar=register_default_l1_visual_operators if args.with_l1_judges else None,
         text_judge_registrar=register_default_l1_text_operators if args.with_l1_judges else None,
+        kb_registry=kb,
     )
     runner = AsyncBatchRunner(
         orchestrator=orch,

@@ -1,0 +1,94 @@
+table_name: coupang_product_pack
+domain: ecommerce_catalog
+layer: json_contract
+primary_key: "platform:product_id:item_id"
+grain: "One row/document per Coupang SKU item snapshot (korea-ecommerce-product-pack-v1)"
+description: "Coupang 公开采集商品主数据包契约（product.json），是商品理解、多模态生成与事实防幻觉校验的核心上游事实源。"
+join_keys:
+  - product_id
+  - item_id
+  - seller.id
+recommended_agents:
+  - item_agent
+  - planner
+  - text_generator
+  - judge
+tags:
+  - coupang
+  - product
+  - catalog
+  - fact_sheet
+  - attributes
+common_pitfalls:
+  - "严禁将 description 字段当做商品事实来源：该字段为 Coupang 页面拼接的 SEO 营销话术，存在高幻觉风险。"
+  - "当 coverage.detail_images_found 为 false 时，严禁推测或编造尺寸(cm/mm)、克重(g)、材质子类(ABS/亚克力)或未证实功能(超强固定力)。"
+  - "price 与 rating 属于高波动快照字段（volatile_no_media），禁止硬编码烧录到商品主图、卖点图或视频画面中。"
+  - "当 brand 在 coverage.missing_fields 中时，禁止自行音译英文/中文品牌名，须保留原始韩文 token。"
+columns:
+  - name: product_id
+    data_type: string
+    nullable: false
+    trust_level: system_key
+    description: "Coupang 商品主 ID（SPU 级标识）"
+    example: "6561756988"
+  - name: item_id
+    data_type: string
+    nullable: false
+    trust_level: system_key
+    description: "Coupang 具体规格 SKU ID"
+    example: "14691032201"
+  - name: title
+    data_type: string
+    nullable: false
+    trust_level: verified_fact
+    description: "原始韩文商品标题，包含品类词、颜色、件数等核心事实"
+    example: "엑스비지 무광 집게핀 4종 세트"
+  - name: category_path
+    data_type: "array<string>"
+    nullable: false
+    trust_level: verified_fact
+    description: "Coupang 多级类目路径，用于渐进式 Skill 路由锁定品类合规红线"
+    example: "['패션잡화', '헤어액세서리', '머리핀/머리끈']"
+  - name: attributes
+    data_type: "map<string, string>"
+    nullable: true
+    trust_level: verified_fact
+    description: "平台结构化商品属性字典（材质、色系、季节、件数等），最高优先级事实源"
+    example: "{'소재': '플라스틱', '색상계열': '블랙계열', '계절': '봄'}"
+  - name: selected_options
+    data_type: "map<string, string>"
+    nullable: true
+    trust_level: verified_fact
+    description: "当前选中 SKU 选项规格"
+    example: "{'색상': '블랙'}"
+  - name: description
+    data_type: string
+    nullable: true
+    trust_level: seo_noise_untrusted
+    description: "页面抓取的 SEO 营销描述长文本，仅可作背景参考，严禁作为事实依据"
+    usage_notes: "coupang_pack.py 默认忽略此字段，防止幻觉传播。"
+  - name: price
+    data_type: "struct{original, sale, final, discount_percent}"
+    nullable: true
+    trust_level: volatile_no_media
+    description: "采集时刻价格与折扣快照，波动频繁，严禁写入图像/视频素材"
+  - name: rating
+    data_type: "struct{average, count}"
+    nullable: true
+    trust_level: volatile_no_media
+    description: "采集时刻评分与评价数快照，禁止在主图/视频中硬编码"
+  - name: coverage
+    data_type: "struct{status, detail_images_found, missing_fields}"
+    nullable: false
+    trust_level: derived_metric
+    description: "数据完整度元信息，直接驱动 ForbiddenClaims 动态收紧禁词与禁推项"
+  - name: images
+    data_type: "array<struct{local_path, url}>"
+    nullable: false
+    trust_level: verified_fact
+    description: "本地实拍商品主图列表，第一张默认作为视觉锚点（Product Lock）"
+  - name: reviews
+    data_type: "array<struct{rating, content}>"
+    nullable: true
+    trust_level: verified_fact
+    description: "内嵌买家评论列表，接入后须经 preprocess_reviews 去重、PII 脱敏与正负平衡采样"

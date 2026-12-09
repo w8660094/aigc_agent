@@ -15,6 +15,8 @@ from .spec import SOPEvaluationPolicy, TextTaskEvalSpec, VisualEvalSpec
 
 DEFAULT_SOP_TOOLS: List[str] = [
     "read_skill_file",
+    "kb_search",
+    "kb_describe_table",
     "curate_references",
     "preprocess_reviews",
     "understand_item",

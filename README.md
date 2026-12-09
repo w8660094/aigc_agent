@@ -177,7 +177,15 @@ flowchart LR
 - **ItemUnderstandingAgent（`agents/item_agent.py`）**：基于 Coupang `EvidenceFactSheet`、商品参考图与评论证据，提纯已验证卖点、视觉 DNA 与合规缺口，并输出带证据支撑的排序**潜在候选人群（`candidate_audiences`）**（含场景、决策驱动点、文案调性与视觉风格偏好）。
 - **UserProfileAgent（`agents/profile_agent.py`）**：基于用户点击、购买、搜索与显式偏好信号生成隐私安全的用户画像与兴趣标签（支持冷启动零消耗兜底），并将 `UserProfileResult × ItemUnderstandingResult` 对齐为 **`PersonalizationBrief`**（支持单用户个性化 `user_personalized` 与按候选人群定向 `cohort_targeted` 双模式），自动注入下游文本、图像与视频生成链路，同时严格受制于事实护栏与 Auto-Judge 合规质检。
 
-### 6. 高并发批处理与预算熔断
+### 6. 企业知识库与数据目录模块（`kb/` + `knowledge_base/`）
+- **数据目录（`knowledge_base/data_catalog/*.yaml`）**：结构化沉淀每张核心业务/治理表的表级与列级元数据（`coupang_product_pack`、`dwd_coupang_item_reviews`、`dwd_user_behavior_events`、`dwd_aigc_assets_and_lineage`），显式标注字段可信度等级（`verified_fact` / `seo_noise_untrusted` / `volatile_no_media` / `pii_must_redact`）、主键/关联键与常见踩坑红线。
+- **领域与合规指南（`knowledge_base/domain_guides/*.md`）**：沉淀 Coupang 合规红线与候选人群/视觉条件化手册。
+- **三层渐进式交互机制（零上下文膨胀）**：
+  1. **前置按角色精准召回**：`Planner`、`ItemUnderstandingAgent`、`UserProfileAgent` 自动通过 `KnowledgeBaseRegistry.build_role_context()` 召回本角色相关数据表契约与字段风险警示；
+  2. **执行期按需查询工具**：`UnifiedToolRegistry` 内置 \$0 工具 `kb_search` 与 `kb_describe_table`，支持 DAG 按需查表结构与业务规范并自动注入下游生成 Guard；
+  3. **全链路引用审计**：每次检索自动写入 `WorkingMemory.kb_citations`、`trace.json`（`kb_lookup` 事件）与 `orchestrator_result.json`。
+
+### 7. 高并发批处理与预算熔断
 - `AsyncBatchRunner`（`scripts/run_batch.py`）基于 `DAGReActOrchestrator` 运行多 SKU Coupang 批次，内置并发信号量、已通过 SKU 断点续跑（`skipped_passed`）以及硬美元预算熔断器（`--max-budget-usd`，触发后剩余任务标记 `skipped_budget_cap`）。
 
 ---
@@ -190,6 +198,9 @@ aigc_agent/
 │   ├── ARCHITECTURE.md              # 系统全景架构图（Mermaid）与代码模块索引
 │   └── LOVART_REVERSE_ENGINEERING.md # Lovart 2.0 逆向调研拆解与架构借鉴对照
 ├── skills/                          # 声明式品类 / 活动 / 风格 SKILL.md 与核心参考文档
+├── knowledge_base/                  # 企业知识库资产（YAML 数据表目录 + Markdown 领域指南）
+│   ├── data_catalog/                # 核心数据表词典（字段类型、可信度等级、主键与避坑规范）
+│   └── domain_guides/               # Coupang 合规规范与人群/视觉条件化手册
 ├── src/aigc_agent/
 │   ├── schemas.py                   # 全局数据契约（EvidenceFactSheet / CriticVerdict / Lineage）
 │   ├── coupang_pack.py              # Coupang 商品包与评论解析
@@ -225,10 +236,13 @@ aigc_agent/
 │   │   ├── eval_suite.py            # L0 门禁与 6 项视觉黄金探针能力指纹评测
 │   │   ├── model_upgrade_adapter.py # 新底模 Pareto 路由切换与 Leave-One-Crutch-Out 剪枝
 │   │   └── rsi_proposer.py          # GEPA 轨迹去噪与 Harness 演进提案器
-│   └── agents/                      # 商品理解与用户画像个性化代理
-│       ├── schemas.py               # ItemUnderstandingResult / CandidateAudienceSegment / UserProfileResult / PersonalizationBrief
-│       ├── item_agent.py            # ItemUnderstandingAgent（卖点提纯 + 候选目标人群产出）
-│       └── profile_agent.py         # UserProfileAgent（用户兴趣画像 + 人群/商品对齐条件化）
+│   ├── agents/                      # 商品理解与用户画像个性化代理
+│   │   ├── schemas.py               # ItemUnderstandingResult / CandidateAudienceSegment / UserProfileResult / PersonalizationBrief
+│   │   ├── item_agent.py            # ItemUnderstandingAgent（卖点提纯 + 候选目标人群产出）
+│   │   └── profile_agent.py         # UserProfileAgent（用户兴趣画像 + 人群/商品对齐条件化）
+│   └── kb/                          # 企业知识库与数据目录引擎
+│       ├── schemas.py               # DataColumnSpec / DataTableSpec / KnowledgeDoc / KBSearchHit
+│       └── store.py                 # KnowledgeBaseRegistry（渐进式索引 / 中韩英双语检索 / 按角色召回）
 ├── scripts/                         # 命令行入口（批处理、SOP 编译、校准、模型适配等）
 └── tests/                           # 50 项离线单元测试与端到端回归测试
 ```
