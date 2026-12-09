@@ -12,7 +12,7 @@ from typing import Any, Dict, List, Optional
 import httpx
 from pydantic import BaseModel, Field
 
-from .schemas import ToolExecutorType
+from ..schemas import ToolExecutorType
 
 
 from PIL import Image

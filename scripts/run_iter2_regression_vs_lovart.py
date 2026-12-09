@@ -8,10 +8,10 @@ from pathlib import Path
 from dotenv import load_dotenv
 from PIL import Image
 
-from aigc_agent.media_gateway import OpenLuxClient
-from aigc_agent.memory import LongTermMemoryStore
+from aigc_agent.tools.media_gateway import OpenLuxClient
+from aigc_agent.memory.store import LongTermMemoryStore
 from aigc_agent.orchestrator import DAGReActOrchestrator
-from aigc_agent.skill_engine import SkillRegistry
+from aigc_agent.sop.skill_engine import SkillRegistry
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]

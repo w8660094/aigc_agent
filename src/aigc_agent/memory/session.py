@@ -8,7 +8,7 @@ from uuid import uuid4
 
 from pydantic import BaseModel, Field
 
-from .schemas import EvidenceFactSheet, ReferenceLedgerItem, RunTraceEvent, utc_now_iso
+from ..schemas import EvidenceFactSheet, ReferenceLedgerItem, RunTraceEvent, utc_now_iso
 
 
 class ClarificationQuestion(BaseModel):

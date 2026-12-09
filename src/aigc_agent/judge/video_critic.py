@@ -8,8 +8,8 @@ from typing import Any, Dict, List, Optional
 
 from PIL import Image, ImageDraw
 
-from .media_gateway import OpenLuxClient, SmallModelExecutor, encode_image_data_uri
-from .schemas import CriticIssue, CriticVerdict, EvidenceFactSheet
+from ..tools.media_gateway import OpenLuxClient, SmallModelExecutor, encode_image_data_uri
+from ..schemas import CriticIssue, CriticVerdict, EvidenceFactSheet
 
 
 def get_ffmpeg_binary() -> str:

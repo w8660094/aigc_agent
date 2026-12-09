@@ -8,12 +8,12 @@ from typing import Any, Callable, Coroutine, Dict, List, Literal, Optional, Set,
 
 from pydantic import BaseModel, Field
 
-from .auto_judge import PairwiseJudgeResult
+from .image_judge import PairwiseJudgeResult
 from .critics import DIM_WEIGHT_RE, HANZI_RE, VOLATILE_NUM_RE
-from .judge_operators import COST_TIER_ORDER, JudgeCostTier, JudgeOperatorOutput, JudgeRole
-from .media_gateway import OpenLuxClient
-from .schemas import CriticIssue, CriticVerdict
-from .sop_spec import TextTaskEvalSpec
+from .operators import COST_TIER_ORDER, JudgeCostTier, JudgeOperatorOutput, JudgeRole
+from ..tools.media_gateway import OpenLuxClient
+from ..schemas import CriticIssue, CriticVerdict
+from ..sop.spec import TextTaskEvalSpec
 
 
 PII_PHONE_RE = re.compile(r"(?:\+?\d{1,3}[-\s]?)?(?:010|011|1[3-9]\d)[-\s]?\d{3,4}[-\s]?\d{4}")

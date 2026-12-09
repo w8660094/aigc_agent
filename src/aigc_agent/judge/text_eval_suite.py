@@ -2,9 +2,9 @@ from __future__ import annotations
 
 from typing import Any, Dict, List
 
-from .auto_judge import CalibrationMetrics, compute_calibration_metrics
-from .sop_spec import SOPEvaluationPolicy, TextTaskEvalSpec
-from .text_auto_judge import TextAutoJudgeEngine
+from .image_judge import CalibrationMetrics, compute_calibration_metrics
+from ..sop.spec import SOPEvaluationPolicy, TextTaskEvalSpec
+from .text_judge import TextAutoJudgeEngine
 
 
 COUPANG_TEXT_CALIBRATION_POLICY = SOPEvaluationPolicy(

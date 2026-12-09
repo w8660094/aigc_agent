@@ -6,8 +6,8 @@ from typing import Any, Dict, List, Literal, Optional
 
 from pydantic import BaseModel, Field
 
-from .media_gateway import OpenLuxClient
-from .memory import EpisodicCase, WorkingMemory
+from .tools.media_gateway import OpenLuxClient
+from .memory.store import EpisodicCase, WorkingMemory
 from .schemas import CriticVerdict, EvidenceFactSheet
 
 

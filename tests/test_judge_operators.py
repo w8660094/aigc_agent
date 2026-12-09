@@ -6,9 +6,9 @@ from typing import Any, Dict
 
 from PIL import Image, ImageDraw
 
-from aigc_agent.auto_judge import AutoJudgeEngine
+from aigc_agent.judge.image_judge import AutoJudgeEngine
 from aigc_agent.coupang_pack import load_coupang_product_pack
-from aigc_agent.judge_operators import (
+from aigc_agent.judge.operators import (
     JudgeExecutionContext,
     JudgeOperatorOutput,
     JudgeOperatorSpec,

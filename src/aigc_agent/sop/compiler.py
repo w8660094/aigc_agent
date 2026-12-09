@@ -8,9 +8,9 @@ from typing import Any, Dict, List, Literal, Optional
 import yaml
 from pydantic import BaseModel, Field
 
-from .media_gateway import OpenLuxClient
+from ..tools.media_gateway import OpenLuxClient
 from .skill_engine import CompiledSkill, SkillKind, SkillRegistry
-from .sop_spec import SOPEvaluationPolicy, TextTaskEvalSpec, VisualEvalSpec
+from .spec import SOPEvaluationPolicy, TextTaskEvalSpec, VisualEvalSpec
 
 
 DEFAULT_SOP_TOOLS: List[str] = [

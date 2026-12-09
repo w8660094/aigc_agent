@@ -10,12 +10,12 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 from aigc_agent.batch_runner import AsyncBatchRunner, discover_product_packs
-from aigc_agent.harness_genome import HarnessArchive
-from aigc_agent.l1_judge_operators import register_default_l1_text_operators, register_default_l1_visual_operators
-from aigc_agent.media_gateway import OpenLuxClient
-from aigc_agent.memory import LongTermMemoryStore
+from aigc_agent.harness.genome import HarnessArchive
+from aigc_agent.judge.l1_operators import register_default_l1_text_operators, register_default_l1_visual_operators
+from aigc_agent.tools.media_gateway import OpenLuxClient
+from aigc_agent.memory.store import LongTermMemoryStore
 from aigc_agent.orchestrator import DAGReActOrchestrator
-from aigc_agent.skill_engine import SkillRegistry
+from aigc_agent.sop.skill_engine import SkillRegistry
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]

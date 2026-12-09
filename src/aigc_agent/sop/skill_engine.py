@@ -8,8 +8,8 @@ from typing import Any, Dict, List, Literal, Optional, Set, Tuple
 import yaml
 from pydantic import BaseModel, Field
 
-from .schemas import EvidenceFactSheet
-from .sop_spec import SOPEvaluationPolicy, TextTaskEvalSpec, merge_evaluation_policies, merge_text_specs
+from ..schemas import EvidenceFactSheet
+from .spec import SOPEvaluationPolicy, TextTaskEvalSpec, merge_evaluation_policies, merge_text_specs
 
 
 SkillKind = Literal["category", "campaign", "style", "workflow"]

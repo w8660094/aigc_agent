@@ -10,11 +10,11 @@ from dotenv import load_dotenv
 REPO = Path(__file__).resolve().parents[1]
 load_dotenv(REPO / ".env")
 
-from aigc_agent.auto_judge import AutoJudgeEngine, compute_calibration_metrics
+from aigc_agent.judge.image_judge import AutoJudgeEngine, compute_calibration_metrics
 from aigc_agent.coupang_pack import load_coupang_product_pack
-from aigc_agent.critics import vlm_critique_image
-from aigc_agent.eval_suite import GOLDEN_VISUAL_PROBES
-from aigc_agent.media_gateway import OpenLuxClient
+from aigc_agent.judge.critics import vlm_critique_image
+from aigc_agent.harness.eval_suite import GOLDEN_VISUAL_PROBES
+from aigc_agent.tools.media_gateway import OpenLuxClient
 from aigc_agent.schemas import VisualInventory
 
 SAMPLE_JSON = REPO / "tests/fixtures/coupang_pid_6561756988_product.json"

@@ -10,7 +10,7 @@ import aiosqlite
 import yaml
 from pydantic import BaseModel, Field
 
-from .schemas import utc_now_iso
+from ..schemas import utc_now_iso
 from .skill_engine import SkillRegistry, _parse_frontmatter
 
 

@@ -10,10 +10,10 @@ from typing import Any, Callable, Coroutine, Dict, List, Optional, Tuple, Union
 from PIL import Image, ImageChops, ImageStat
 from pydantic import BaseModel, Field
 
-from .judge_operators import COST_TIER_ORDER, JudgeCostTier, JudgeOperatorOutput, JudgeRole
-from .media_gateway import OpenLuxClient, SmallModelExecutor, encode_image_data_uri
-from .schemas import CriticIssue, CriticVerdict, EvidenceFactSheet
-from .sop_spec import VideoEvalSpec
+from .operators import COST_TIER_ORDER, JudgeCostTier, JudgeOperatorOutput, JudgeRole
+from ..tools.media_gateway import OpenLuxClient, SmallModelExecutor, encode_image_data_uri
+from ..schemas import CriticIssue, CriticVerdict, EvidenceFactSheet
+from ..sop.spec import VideoEvalSpec
 from .video_critic import compute_frame_drift_metrics, extract_5frame_contact_sheet, get_ffmpeg_binary
 
 

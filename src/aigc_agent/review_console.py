@@ -9,13 +9,13 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
-from .harness_genome import HarnessArchive
-from .memory import LongTermMemoryStore
+from .harness.genome import HarnessArchive
+from .memory.store import LongTermMemoryStore
 from .orchestrator import ThreadOrchestrator
-from .session import ThreadSessionStore
-from .skill_engine import SkillRegistry
-from .skill_evolver import SkillSelfEvolver
-from .vector_layout import render_korean_vector_overlay
+from .memory.session import ThreadSessionStore
+from .sop.skill_engine import SkillRegistry
+from .sop.skill_evolver import SkillSelfEvolver
+from .tools.vector_layout import render_korean_vector_overlay
 
 
 class HumanReviewUpdateRequest(BaseModel):

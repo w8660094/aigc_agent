@@ -10,10 +10,10 @@ from dotenv import load_dotenv
 REPO = Path(__file__).resolve().parents[1]
 load_dotenv(REPO / ".env")
 
-from aigc_agent.l1_judge_operators import register_default_l1_text_operators
-from aigc_agent.media_gateway import OpenLuxClient
-from aigc_agent.text_auto_judge import TextAutoJudgeEngine
-from aigc_agent.text_eval_suite import COUPANG_TEXT_GOLD_CASES, run_text_calibration
+from aigc_agent.judge.l1_operators import register_default_l1_text_operators
+from aigc_agent.tools.media_gateway import OpenLuxClient
+from aigc_agent.judge.text_judge import TextAutoJudgeEngine
+from aigc_agent.judge.text_eval_suite import COUPANG_TEXT_GOLD_CASES, run_text_calibration
 
 
 async def _main() -> None:

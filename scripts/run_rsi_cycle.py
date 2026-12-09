@@ -7,9 +7,9 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
-from aigc_agent.harness_genome import HarnessArchive
-from aigc_agent.media_gateway import OpenLuxClient
-from aigc_agent.rsi_proposer import GEPATraceCurator, MetaHarnessRSIProposer
+from aigc_agent.harness.genome import HarnessArchive
+from aigc_agent.tools.media_gateway import OpenLuxClient
+from aigc_agent.harness.rsi_proposer import GEPATraceCurator, MetaHarnessRSIProposer
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]

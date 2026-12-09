@@ -9,11 +9,11 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
-from aigc_agent.media_gateway import OpenLuxClient
-from aigc_agent.memory import LongTermMemoryStore, SemanticMemoryItem
+from aigc_agent.tools.media_gateway import OpenLuxClient
+from aigc_agent.memory.store import LongTermMemoryStore, SemanticMemoryItem
 from aigc_agent.runtime import DesignAgentRuntime
 from aigc_agent.schemas import TypographyMode
-from aigc_agent.skill_engine import SkillRegistry
+from aigc_agent.sop.skill_engine import SkillRegistry
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]

@@ -7,19 +7,19 @@ from typing import Any, Dict, List, Literal, Optional
 from PIL import Image
 from pydantic import BaseModel, Field
 
-from .auto_judge import AutoJudgeEngine
-from .coupang_pack import load_coupang_product_pack
-from .critics import (
+from ..judge.image_judge import AutoJudgeEngine
+from ..coupang_pack import load_coupang_product_pack
+from ..judge.critics import (
     verify_korean_text_fields,
     verify_track_b_ocr_regions,
     vlm_critique_image,
     vlm_semantic_ocr,
 )
-from .harness_genome import HarnessGenome, ModelCapabilityFingerprint
-from .media_gateway import OpenLuxClient
-from .model_router import CostAccumulator, ModelCatalogRouter
-from .schemas import EvidenceFactSheet, KoreanAIFieldsOutput, VideoScript15s
-from .skill_engine import SkillPolicyGuard, SkillRegistry, ToolPolicyViolation, compose_skills
+from .genome import HarnessGenome, ModelCapabilityFingerprint
+from ..tools.media_gateway import OpenLuxClient
+from ..tools.model_router import CostAccumulator, ModelCatalogRouter
+from ..schemas import EvidenceFactSheet, KoreanAIFieldsOutput, VideoScript15s
+from ..sop.skill_engine import SkillPolicyGuard, SkillRegistry, ToolPolicyViolation, compose_skills
 
 
 EvalSplit = Literal["train", "holdout", "all"]
@@ -324,7 +324,7 @@ async def run_l2_visual_capability_probes(
     costs = CostAccumulator()
     fact_sheet, ref_path = load_coupang_product_pack(sample_product_json, sample_image)
     if fact_sheet.visual_inventory is None:
-        from .schemas import VisualInventory
+        from ..schemas import VisualInventory
 
         fact_sheet.visual_inventory = VisualInventory(
             anchor_image_path=str(ref_path),

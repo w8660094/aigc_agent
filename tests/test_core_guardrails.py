@@ -11,16 +11,16 @@ from PIL import Image, ImageDraw
 
 from aigc_agent.batch_runner import AsyncBatchRunner, BatchSKUItem
 from aigc_agent.coupang_pack import load_coupang_product_pack
-from aigc_agent.critics import (
+from aigc_agent.judge.critics import (
     build_semantic_text_edit_prompt,
     verify_korean_text_fields,
     verify_track_b_ocr_regions,
 )
-from aigc_agent.memory import EpisodicCase, LongTermMemoryStore, SemanticMemoryItem, WorkingMemory
+from aigc_agent.memory.store import EpisodicCase, LongTermMemoryStore, SemanticMemoryItem, WorkingMemory
 from aigc_agent.schemas import KoreanAIFieldsOutput, TypographyMode, VideoScene, VideoScript15s
-from aigc_agent.skill_engine import SkillPolicyGuard, SkillRegistry, ToolPolicyViolation
-from aigc_agent.vector_layout import render_korean_vector_overlay
-from aigc_agent.video_critic import (
+from aigc_agent.sop.skill_engine import SkillPolicyGuard, SkillRegistry, ToolPolicyViolation
+from aigc_agent.tools.vector_layout import render_korean_vector_overlay
+from aigc_agent.judge.video_critic import (
     compute_frame_drift_metrics,
     extract_5frame_contact_sheet,
     get_ffmpeg_binary,

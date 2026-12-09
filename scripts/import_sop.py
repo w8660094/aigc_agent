@@ -7,8 +7,8 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
-from aigc_agent.media_gateway import OpenLuxClient
-from aigc_agent.sop_compiler import SOPCompiler
+from aigc_agent.tools.media_gateway import OpenLuxClient
+from aigc_agent.sop.compiler import SOPCompiler
 
 REPO = Path(__file__).resolve().parents[1]
 load_dotenv(REPO / ".env")

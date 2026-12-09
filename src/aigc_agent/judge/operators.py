@@ -6,8 +6,8 @@ from typing import Any, Callable, Coroutine, Dict, List, Literal, Optional, Unio
 
 from pydantic import BaseModel, Field
 
-from .schemas import CriticIssue, EvidenceFactSheet
-from .sop_spec import VisualEvalSpec
+from ..schemas import CriticIssue, EvidenceFactSheet
+from ..sop.spec import VisualEvalSpec
 
 
 JudgeRole = Literal["hard_veto", "weighted_scorer", "advisory", "tiebreaker"]

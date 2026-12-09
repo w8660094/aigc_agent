@@ -10,8 +10,8 @@ from uuid import uuid4
 from pydantic import BaseModel, Field
 
 from .eval_suite import run_l0_deterministic_gate
-from .harness_genome import CrutchModule, HarnessArchive, HarnessGenome
-from .media_gateway import OpenLuxClient
+from .genome import CrutchModule, HarnessArchive, HarnessGenome
+from ..tools.media_gateway import OpenLuxClient
 
 
 NOISE_PATTERNS = (

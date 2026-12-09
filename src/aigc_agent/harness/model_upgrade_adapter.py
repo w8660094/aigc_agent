@@ -7,20 +7,20 @@ from uuid import uuid4
 
 from pydantic import BaseModel, Field
 
-from .auto_judge import AutoJudgeEngine
+from ..judge.image_judge import AutoJudgeEngine
 from .eval_suite import (
     GOLDEN_VISUAL_PROBES,
     EvalSuiteReport,
     run_l0_deterministic_gate,
     run_l2_visual_capability_probes,
 )
-from .harness_genome import (
+from .genome import (
     HarnessArchive,
     HarnessGenome,
     ModelCapabilityFingerprint,
 )
-from .media_gateway import OpenLuxClient
-from .model_router import ModelCatalogRouter
+from ..tools.media_gateway import OpenLuxClient
+from ..tools.model_router import ModelCatalogRouter
 
 
 class CrutchAblationResult(BaseModel):

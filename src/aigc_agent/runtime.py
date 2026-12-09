@@ -7,15 +7,15 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from .coupang_pack import load_coupang_product_pack
-from .critics import (
+from .judge.critics import (
     build_semantic_text_edit_prompt,
     verify_korean_text_fields,
     verify_track_b_ocr_regions,
     vlm_critique_image,
     vlm_semantic_ocr,
 )
-from .media_gateway import OpenLuxClient, SmallModelExecutor, encode_image_data_uri
-from .memory import EpisodicCase, LongTermMemoryStore, WorkingMemory
+from .tools.media_gateway import OpenLuxClient, SmallModelExecutor, encode_image_data_uri
+from .memory.store import EpisodicCase, LongTermMemoryStore, WorkingMemory
 from .schemas import (
     EnrichedBundleResult,
     EvidenceFactSheet,
@@ -26,15 +26,15 @@ from .schemas import (
     TypographyMode,
     VisualInventory,
 )
-from .skill_engine import (
+from .sop.skill_engine import (
     ComposedSkillBundle,
     ProgressiveSkillRouter,
     SkillPolicyGuard,
     SkillRegistry,
     compose_skills,
 )
-from .vector_layout import render_korean_vector_overlay
-from .video_critic import (
+from .tools.vector_layout import render_korean_vector_overlay
+from .judge.video_critic import (
     compute_frame_drift_metrics,
     extract_5frame_contact_sheet,
     strip_audio_track,

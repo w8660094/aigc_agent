@@ -160,7 +160,7 @@ flowchart LR
 ### 3. 三模态可插拔分层 Auto-Judge（Immutable Judge）
 文本、图像、视频三大评估引擎采用统一的角色分类（`hard_veto` / `weighted_scorer` / `advisory` / `tiebreaker`）与成本分层短路机制（低层一票否决命中即刻短路，不消耗后续大模型调用）：
 
-| 模态引擎 | L0 确定性硬否决（\$0） | L1 轻量算子包（`l1_judge_operators.py`） | L2 大模型语义裁判 | L3 消偏盲评 |
+| 模态引擎 | L0 确定性硬否决（\$0） | L1 轻量算子包（`judge/l1_operators.py`） | L2 大模型语义裁判 | L3 消偏盲评 |
 | :--- | :--- | :--- | :--- | :--- |
 | **文本** (`TextAutoJudgeEngine`) | 字数/条数、语种纯度、违禁词/正则、PII、源事实数字核验、USP Jaccard 去重 | O(N) Aho-Corasick 合规词库、字符 n-gram 语义去重、`review_summary` 高频负面覆盖守卫 | 5 维加权 Rubric + SOP 语义硬红线 | AB/BA 交换位置消偏 `pairwise_compare_texts` |
 | **图像** (`AutoJudgeEngine`) | 文件完整性、分辨率、像素方差、严格画幅比例 | 过曝纯白/欠曝纯黑 CV 守卫、SmallModel NSFW 与水印拦截 | OCR 逐字合规防火墙 + 5 维 Rubric + Callout CoVe 空间核验 | AB/BA 交换位置消偏 `pairwise_compare_images` |
@@ -182,33 +182,46 @@ flowchart LR
 
 ```text
 aigc_agent/
-├── docs/                        # 系统架构图与技术设计文档
-│   └── ARCHITECTURE.md          # 系统全景架构图（Mermaid）与代码模块索引
-├── skills/                      # 声明式品类 / 活动 / 风格 SKILL.md 与核心参考文档
+├── docs/                            # 系统架构图与技术设计文档
+│   └── ARCHITECTURE.md              # 系统全景架构图（Mermaid）与代码模块索引
+├── skills/                          # 声明式品类 / 活动 / 风格 SKILL.md 与核心参考文档
 ├── src/aigc_agent/
-│   ├── coupang_pack.py          # Coupang 商品包与评论解析（EvidenceFactSheet）
-│   ├── sop_spec.py              # 多模态 SOP 评估契约（Text / Image / Video）
-│   ├── sop_compiler.py          # 人工 SOP 文档 -> SKILL.md 离线编译器
-│   ├── skill_engine.py          # 渐进式 Skill 路由、组合与权限沙箱
-│   ├── orchestrator.py          # DAGReActOrchestrator 与多轮会话编排
-│   ├── planner.py               # 动态任务规划、拓扑分层与 ReAct 决策器
-│   ├── tool_registry.py         # 多模态内置工具与插件注册中心
-│   ├── model_router.py          # 文本 / 图像 / 视频多模型路由与成本记账
-│   ├── media_gateway.py         # OpenLux 多模态网关与 ComfyUI / SmallModel 执行器
-│   ├── text_auto_judge.py       # 文本 Auto-Judge 与 AB/BA Pairwise 裁判
-│   ├── auto_judge.py            # 图像 Auto-Judge（OCR 防火墙 / Rubric / CoVe / Pairwise）
-│   ├── video_auto_judge.py      # 视频 Auto-Judge（FFmpeg 静音探针 / 5 帧漂移 / VLM Rubric）
-│   ├── judge_operators.py       # 视觉可插拔算子注册与分层短路引擎
-│   ├── l1_judge_operators.py    # 文本与视觉 L1 轻量算子包
-│   ├── batch_runner.py          # 多 SKU 异步批处理、断点续跑与预算熔断
-│   ├── harness_genome.py        # Harness 基因库、DGM Pareto 档案与模型绑定
-│   ├── eval_suite.py            # 视觉黄金探针与能力指纹评测
-│   ├── text_eval_suite.py       # Coupang 文本黄金校准评测集
-│   ├── model_upgrade_adapter.py # 新底模适配与 Leave-One-Crutch-Out 剪枝
-│   ├── rsi_proposer.py          # GEPA 轨迹去噪与 Harness 演进提案器
-│   └── memory.py                # SQLite 四层记忆存储
-├── scripts/                     # 命令行入口（批处理、SOP 编译、校准、模型适配等）
-└── tests/                       # 50 项离线单元测试与端到端回归测试
+│   ├── schemas.py                   # 全局数据契约（EvidenceFactSheet / CriticVerdict / Lineage）
+│   ├── coupang_pack.py              # Coupang 商品包与评论解析
+│   ├── planner.py                   # 动态 DAG 规划、拓扑分层与 ReAct 决策器
+│   ├── orchestrator.py              # DAGReActOrchestrator 与 ThreadOrchestrator
+│   ├── batch_runner.py              # 多 SKU 异步批处理、断点续跑与预算熔断
+│   ├── runtime.py                   # 单品运行器（兼容层）
+│   ├── review_console.py            # 轻量 Web 审校台（可选）
+│   ├── judge/                       # 独立三模态可插拔 Auto-Judge 子系统
+│   │   ├── operators.py             # 视觉算子注册与成本分层短路管线
+│   │   ├── l1_operators.py          # 文本 & 视觉 L1 轻量算子包（AC词库/语义去重/负面覆盖/曝光/NSFW）
+│   │   ├── text_judge.py            # 文本 Auto-Judge 与 AB/BA Pairwise 裁判
+│   │   ├── image_judge.py           # 图像 Auto-Judge（OCR 防火墙 / Rubric / CoVe / Pairwise）
+│   │   ├── video_judge.py           # 视频 Auto-Judge（FFmpeg 静音探针 / 5 帧漂移 / VLM Rubric）
+│   │   ├── critics.py               # 确定性文本核验、OCR 语义差异检测与底层校验
+│   │   ├── video_critic.py          # FFmpeg 静音剥离、5 帧 Contact Sheet 与帧间漂移
+│   │   └── text_eval_suite.py       # Coupang 文本黄金校准评测集
+│   ├── tools/                       # 工具沙箱、排版渲染、模型路由与多模态网关
+│   │   ├── registry.py              # UnifiedToolRegistry（preprocess_reviews / text / image / video）
+│   │   ├── model_router.py          # 文本 / 图像 / I2V 视频多模型路由与 CostAccumulator
+│   │   ├── media_gateway.py         # OpenLux 多模态网关与 ComfyUI / SmallModel 执行器
+│   │   └── vector_layout.py         # Track A 避让前景 Mask 韩文矢量排版引擎
+│   ├── memory/                      # 四层记忆与多轮会话状态管理
+│   │   ├── store.py                 # WorkingMemory 与 SQLite LongTermMemoryStore（L2/L3/L4）
+│   │   └── session.py               # ThreadSessionStore、ask_human 挂起恢复与 SSE 事件总线
+│   ├── sop/                         # 业务 SOP 契约、编译与 Skill 引擎
+│   │   ├── spec.py                  # 统一多模态评估契约（Text / Image / Video）与最严并集合并
+│   │   ├── compiler.py              # 人工 SOP 文档 -> SKILL.md 离线编译器
+│   │   ├── skill_engine.py          # 渐进式 Skill 路由、组合与 SkillPolicyGuard 沙箱
+│   │   └── skill_evolver.py         # L4 离线 Skill 演进与 Diff 审批
+│   └── harness/                     # Harness 演进、评测探针与底模升级适配
+│       ├── genome.py                # 不可变内核 + 可剪枝 Crutch + DGM Pareto Archive
+│       ├── eval_suite.py            # L0 门禁与 6 项视觉黄金探针能力指纹评测
+│       ├── model_upgrade_adapter.py # 新底模 Pareto 路由切换与 Leave-One-Crutch-Out 剪枝
+│       └── rsi_proposer.py          # GEPA 轨迹去噪与 Harness 演进提案器
+├── scripts/                         # 命令行入口（批处理、SOP 编译、校准、模型适配等）
+└── tests/                           # 50 项离线单元测试与端到端回归测试
 ```
 
 ---

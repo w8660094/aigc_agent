@@ -8,14 +8,14 @@ from typing import Any, Dict, List
 from fastapi.testclient import TestClient
 from PIL import Image
 
-from aigc_agent.memory import LongTermMemoryStore, WorkingMemory
-from aigc_agent.model_router import CostAccumulator, ModelCatalogRouter
+from aigc_agent.memory.store import LongTermMemoryStore, WorkingMemory
+from aigc_agent.tools.model_router import CostAccumulator, ModelCatalogRouter
 from aigc_agent.orchestrator import DAGReActOrchestrator, ThreadOrchestrator
 from aigc_agent.review_console import create_review_app
 from aigc_agent.schemas import EvidenceFactSheet, ForbiddenClaims
-from aigc_agent.session import SessionEventBus, ThreadSessionStore
-from aigc_agent.skill_engine import SkillPolicyGuard, SkillRegistry
-from aigc_agent.tool_registry import UnifiedToolRegistry
+from aigc_agent.memory.session import SessionEventBus, ThreadSessionStore
+from aigc_agent.sop.skill_engine import SkillPolicyGuard, SkillRegistry
+from aigc_agent.tools.registry import UnifiedToolRegistry
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]

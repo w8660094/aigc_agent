@@ -16,7 +16,7 @@ from .critics import (
     verify_track_b_ocr_regions,
     vlm_semantic_ocr,
 )
-from .judge_operators import (
+from .operators import (
     JudgeCostTier,
     JudgeExecutionContext,
     JudgeOperatorHandler,
@@ -24,9 +24,9 @@ from .judge_operators import (
     JudgeOperatorRegistry,
     JudgeOperatorSpec,
 )
-from .media_gateway import OpenLuxClient, encode_image_data_uri
-from .schemas import CriticIssue, CriticVerdict, EvidenceFactSheet
-from .sop_spec import VisualEvalSpec
+from ..tools.media_gateway import OpenLuxClient, encode_image_data_uri
+from ..schemas import CriticIssue, CriticVerdict, EvidenceFactSheet
+from ..sop.spec import VisualEvalSpec
 
 
 ArchetypeName = str

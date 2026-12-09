@@ -8,7 +8,7 @@ from uuid import uuid4
 import aiosqlite
 from pydantic import BaseModel, Field
 
-from .schemas import CriticVerdict, EvidenceFactSheet, ReferenceLedgerItem, utc_now_iso
+from ..schemas import CriticVerdict, EvidenceFactSheet, ReferenceLedgerItem, utc_now_iso
 
 
 MemoryDimension = Literal["domain_context", "workflow_preference", "aesthetic_memory"]

@@ -6,16 +6,16 @@ from typing import Any, Dict, List
 
 from PIL import Image
 
-from aigc_agent.auto_judge import AutoJudgeEngine
-from aigc_agent.judge_operators import JudgeOperatorOutput
-from aigc_agent.memory import LongTermMemoryStore
+from aigc_agent.judge.image_judge import AutoJudgeEngine
+from aigc_agent.judge.operators import JudgeOperatorOutput
+from aigc_agent.memory.store import LongTermMemoryStore
 from aigc_agent.orchestrator import DAGReActOrchestrator
 from aigc_agent.planner import ExecutionPlan, PlanTask
 from aigc_agent.schemas import CriticIssue, EvidenceFactSheet, ForbiddenClaims
-from aigc_agent.skill_engine import SkillRegistry, compose_skills
-from aigc_agent.sop_compiler import CompiledSOPDraft, SOPCompiler
-from aigc_agent.sop_spec import SOPEvaluationPolicy, TextTaskEvalSpec, VisualEvalSpec
-from aigc_agent.text_auto_judge import TextAutoJudgeEngine, TextJudgeContext
+from aigc_agent.sop.skill_engine import SkillRegistry, compose_skills
+from aigc_agent.sop.compiler import CompiledSOPDraft, SOPCompiler
+from aigc_agent.sop.spec import SOPEvaluationPolicy, TextTaskEvalSpec, VisualEvalSpec
+from aigc_agent.judge.text_judge import TextAutoJudgeEngine, TextJudgeContext
 
 
 def _make_fact_sheet() -> EvidenceFactSheet:

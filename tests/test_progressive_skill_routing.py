@@ -8,10 +8,10 @@ from typing import Any, Dict, List
 import pytest
 from PIL import Image
 
-from aigc_agent.memory import LongTermMemoryStore
+from aigc_agent.memory.store import LongTermMemoryStore
 from aigc_agent.orchestrator import DAGReActOrchestrator
 from aigc_agent.schemas import EvidenceFactSheet, ForbiddenClaims
-from aigc_agent.skill_engine import (
+from aigc_agent.sop.skill_engine import (
     CompiledSkill,
     ProgressiveSkillRouter,
     SkillPolicyGuard,

@@ -7,11 +7,11 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 
 from PIL import Image, ImageStat
 
-from .auto_judge import AutoJudgeEngine
-from .judge_operators import JudgeExecutionContext, JudgeOperatorOutput, JudgeOperatorSpec
-from .media_gateway import SmallModelExecutor
-from .schemas import CriticIssue
-from .text_auto_judge import TextAutoJudgeEngine, TextJudgeContext, TextJudgeOperatorSpec
+from .image_judge import AutoJudgeEngine
+from .operators import JudgeExecutionContext, JudgeOperatorOutput, JudgeOperatorSpec
+from ..tools.media_gateway import SmallModelExecutor
+from ..schemas import CriticIssue
+from .text_judge import TextAutoJudgeEngine, TextJudgeContext, TextJudgeOperatorSpec
 
 
 # ==============================================================================

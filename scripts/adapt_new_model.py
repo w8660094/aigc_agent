@@ -7,9 +7,9 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
-from aigc_agent.harness_genome import HarnessArchive
-from aigc_agent.media_gateway import OpenLuxClient
-from aigc_agent.model_upgrade_adapter import ModelUpgradeAdapter
+from aigc_agent.harness.genome import HarnessArchive
+from aigc_agent.tools.media_gateway import OpenLuxClient
+from aigc_agent.harness.model_upgrade_adapter import ModelUpgradeAdapter
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]

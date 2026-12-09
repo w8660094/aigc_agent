@@ -9,23 +9,23 @@ from typing import Any, Dict, List
 
 from PIL import Image
 
-from aigc_agent.auto_judge import AutoJudgeEngine
+from aigc_agent.judge.image_judge import AutoJudgeEngine
 from aigc_agent.batch_runner import AsyncBatchRunner, BatchSKUItem
 from aigc_agent.coupang_pack import load_coupang_product_pack
-from aigc_agent.l1_judge_operators import (
+from aigc_agent.judge.l1_operators import (
     AhoCorasickMatcher,
     register_default_l1_text_operators,
     register_default_l1_visual_operators,
 )
-from aigc_agent.memory import LongTermMemoryStore
+from aigc_agent.memory.store import LongTermMemoryStore
 from aigc_agent.orchestrator import DAGReActOrchestrator
 from aigc_agent.planner import ExecutionPlan, PlanTask
 from aigc_agent.schemas import EvidenceFactSheet, ForbiddenClaims
-from aigc_agent.skill_engine import SkillRegistry
-from aigc_agent.sop_spec import VideoEvalSpec
-from aigc_agent.text_auto_judge import TextAutoJudgeEngine
-from aigc_agent.video_auto_judge import VideoAutoJudgeEngine, probe_video_metadata
-from aigc_agent.video_critic import get_ffmpeg_binary
+from aigc_agent.sop.skill_engine import SkillRegistry
+from aigc_agent.sop.spec import VideoEvalSpec
+from aigc_agent.judge.text_judge import TextAutoJudgeEngine
+from aigc_agent.judge.video_judge import VideoAutoJudgeEngine, probe_video_metadata
+from aigc_agent.judge.video_critic import get_ffmpeg_binary
 
 
 def _make_sample_image(path: Path, size: tuple[int, int] = (512, 512), solid_color: tuple[int, int, int] | None = None) -> Path:

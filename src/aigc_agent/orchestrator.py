@@ -6,15 +6,15 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
-from .auto_judge import AutoJudgeEngine
+from .judge.image_judge import AutoJudgeEngine
 from .coupang_pack import load_coupang_product_pack
-from .text_auto_judge import TextAutoJudgeEngine
-from .video_auto_judge import VideoAutoJudgeEngine
-from .critics import verify_korean_text_fields, verify_track_b_ocr_regions, vlm_critique_image, vlm_semantic_ocr
-from .harness_genome import HarnessArchive, HarnessGenome
-from .media_gateway import ComfyUIWorkflowExecutor, OpenLuxClient, SmallModelExecutor
-from .memory import EpisodicCase, LongTermMemoryStore, WorkingMemory
-from .model_router import CostAccumulator, ModelCatalogRouter, QualityTier
+from .judge.text_judge import TextAutoJudgeEngine
+from .judge.video_judge import VideoAutoJudgeEngine
+from .judge.critics import verify_korean_text_fields, verify_track_b_ocr_regions, vlm_critique_image, vlm_semantic_ocr
+from .harness.genome import HarnessArchive, HarnessGenome
+from .tools.media_gateway import ComfyUIWorkflowExecutor, OpenLuxClient, SmallModelExecutor
+from .memory.store import EpisodicCase, LongTermMemoryStore, WorkingMemory
+from .tools.model_router import CostAccumulator, ModelCatalogRouter, QualityTier
 from .planner import (
     DynamicTaskPlanner,
     ExecutionPlan,
@@ -33,7 +33,7 @@ from .schemas import (
     RunTraceEvent,
     utc_now_iso,
 )
-from .session import (
+from .memory.session import (
     AskHumanRequest,
     SessionEventBus,
     ThreadAssetRecord,
@@ -41,14 +41,14 @@ from .session import (
     ThreadSessionStore,
     ThreadTurnRecord,
 )
-from .skill_engine import (
+from .sop.skill_engine import (
     ComposedSkillBundle,
     ProgressiveSkillRouter,
     SkillPolicyGuard,
     SkillRegistry,
     compose_skills,
 )
-from .tool_registry import UnifiedToolRegistry, resolve_template_refs
+from .tools.registry import UnifiedToolRegistry, resolve_template_refs
 
 
 class DAGReActOrchestrator:

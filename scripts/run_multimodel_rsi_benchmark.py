@@ -10,10 +10,10 @@ from dotenv import load_dotenv
 REPO = Path(__file__).resolve().parents[1]
 load_dotenv(REPO / ".env")
 
-from aigc_agent.harness_genome import HarnessArchive
-from aigc_agent.media_gateway import OpenLuxClient
-from aigc_agent.model_router import ModelCatalogRouter
-from aigc_agent.model_upgrade_adapter import ModelUpgradeAdapter
+from aigc_agent.harness.genome import HarnessArchive
+from aigc_agent.tools.media_gateway import OpenLuxClient
+from aigc_agent.tools.model_router import ModelCatalogRouter
+from aigc_agent.harness.model_upgrade_adapter import ModelUpgradeAdapter
 
 SAMPLE_JSON = REPO / "tests/fixtures/coupang_pid_6561756988_product.json"
 SAMPLE_IMG = REPO / "tests/fixtures/coupang_6561756988_main.jpg"

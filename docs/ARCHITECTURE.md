@@ -14,27 +14,27 @@
 
 ```mermaid
 flowchart TB
-    subgraph L1["1. 数据接入与业务 SOP 契约层 (Ingestion & SOP Contract)"]
+    subgraph L1["1. 数据接入与业务 SOP 契约层 (Ingestion & sop/)"]
         CP["Coupang 商品包接入<br/>coupang_pack.py<br/>EvidenceFactSheet + raw_reviews"]
         SOPDoc["人工业务 SOP 文档<br/>(生成标准 + 评估红线)"]
-        SOPComp["离线 SOP 编译器<br/>sop_compiler.py / import_sop.py"]
+        SOPComp["离线 SOP 编译器<br/>sop/compiler.py / import_sop.py"]
         SkillMD["声明式 SKILL.md 资产库<br/>Markdown 生成规范 + tool_policy<br/>+ evaluation_policy (Text/Image/Video)"]
         SOPDoc --> SOPComp --> SkillMD
     end
 
-    subgraph L2["2. 路由、记忆与 Harness 基因层 (Routing, Memory & Harness)"]
-        Router["两阶段渐进式 Skill 路由与组合<br/>skill_engine.py<br/>最小权限 + 最严合规并集 compose_skills"]
-        Mem["四层记忆存储<br/>memory.py (SQLite)<br/>Working / Semantic / Episodic / Evolve"]
-        Genome["HarnessGenome & Archive<br/>harness_genome.py<br/>Immutable Invariants + Scoped Crutches<br/>(model_key <-> genome_id 热加载/回滚)"]
-        ModelRouter["动态模型路由与成本记账<br/>model_router.py<br/>ModelCatalogRouter + CostAccumulator"]
+    subgraph L2["2. 路由、记忆与 Harness 基因层 (sop/ + memory/ + harness/)"]
+        Router["两阶段渐进式 Skill 路由与组合<br/>sop/skill_engine.py<br/>最小权限 + 最严合规并集 compose_skills"]
+        Mem["四层记忆与会话管理<br/>memory/store.py + memory/session.py<br/>Working / Semantic / Episodic / Evolve / SSE"]
+        Genome["HarnessGenome & Archive<br/>harness/genome.py<br/>Immutable Invariants + Scoped Crutches<br/>(model_key <-> genome_id 热加载/回滚)"]
+        ModelRouter["动态模型路由与成本记账<br/>tools/model_router.py<br/>ModelCatalogRouter + CostAccumulator"]
     end
 
-    subgraph L3["3. 编排、工具执行与批量调度层 (Orchestration, Tools & Batch)"]
+    subgraph L3["3. 编排、工具执行与批量调度层 (Orchestration & tools/)"]
         Batch["异步多 SKU 批处理调度器<br/>batch_runner.py / run_batch.py<br/>断点续跑 + max_budget_usd 硬熔断 + DLQ"]
-        Orch["DAGReActOrchestrator & ThreadOrchestrator<br/>orchestrator.py + planner.py + session.py<br/>拓扑并行分层执行 + 有界 Micro-ReAct 自愈"]
-        ToolReg["UnifiedToolRegistry 工具沙箱<br/>tool_registry.py (SkillPolicyGuard 强制校验)"]
+        Orch["DAGReActOrchestrator & ThreadOrchestrator<br/>orchestrator.py + planner.py<br/>拓扑并行分层执行 + 有界 Micro-ReAct 自愈"]
+        ToolReg["UnifiedToolRegistry 工具沙箱<br/>tools/registry.py (SkillPolicyGuard 强制校验)"]
 
-        subgraph Tools["内置多模态工具集 (Built-in Tools)"]
+        subgraph Tools["内置多模态工具集 (tools/)"]
             TRev["preprocess_reviews<br/>去重/PII脱敏/主题聚类/正负平衡"]
             TTxt["generate_text_artifact / generate_korean_copy<br/>title / usp / product_summary / review_summary"]
             TImg["curate_references / generate_image / edit_image<br/>touch_edit / render_vector_overlay / semantic_ocr_text_edit"]
@@ -42,18 +42,18 @@ flowchart TB
             TExt["可扩展插件: ComfyUI / SmallModel / ask_human"]
         end
 
-        Gateway["OpenLuxClient 多模态网关<br/>media_gateway.py<br/>LLM / VLM(gpt-5.4) / Image / I2V Video"]
+        Gateway["OpenLuxClient 多模态网关<br/>tools/media_gateway.py<br/>LLM / VLM(gpt-5.4) / Image / I2V Video"]
     end
 
-    subgraph L4["4. 三模态可插拔分层 Auto-Judge 层 (Immutable Human-Engineered Judges)"]
-        TJ["TextAutoJudgeEngine<br/>text_auto_judge.py + l1_judge_operators.py<br/>L0确定性 -> L1(AC/去重/负面覆盖) -> L2 Rubric"]
-        IJ["AutoJudgeEngine (Image)<br/>auto_judge.py + judge_operators.py + l1_judge_operators.py<br/>L0画幅 -> L1(曝光/NSFW/水印) -> L2(OCR防火墙+Rubric+CoVe)"]
-        VJ["VideoAutoJudgeEngine<br/>video_auto_judge.py + video_critic.py<br/>L0(FFmpeg探针/静音) -> L1(5帧静止/漂移) -> L2 5帧时序Rubric"]
+    subgraph L4["4. 三模态可插拔分层 Auto-Judge 层 (judge/)"]
+        TJ["TextAutoJudgeEngine<br/>judge/text_judge.py + judge/l1_operators.py<br/>L0确定性 -> L1(AC/去重/负面覆盖) -> L2 Rubric"]
+        IJ["AutoJudgeEngine (Image)<br/>judge/image_judge.py + judge/operators.py + judge/l1_operators.py<br/>L0画幅 -> L1(曝光/NSFW/水印) -> L2(OCR防火墙+Rubric+CoVe)"]
+        VJ["VideoAutoJudgeEngine<br/>judge/video_judge.py + judge/video_critic.py<br/>L0(FFmpeg探针/静音) -> L1(5帧静止/漂移) -> L2 5帧时序Rubric"]
     end
 
-    subgraph L5["5. 离线自进化、模型升级与 Judge 校准层 (Offline Evolution & Calibration)"]
-        RSI["Harness RSI 闭环 (不含 Judge)<br/>rsi_proposer.py / run_rsi_cycle.py<br/>GEPA 去噪 -> Scoped Crutch 提案 -> 回归验证"]
-        Upgrade["新底模低成本升级适配器<br/>model_upgrade_adapter.py / adapt_new_model.py<br/>L0+L2 6探针 -> Pareto路由 -> Leave-One-Crutch-Out 剪枝"]
+    subgraph L5["5. 离线自进化、模型升级与 Judge 校准层 (harness/ + judge/)"]
+        RSI["Harness RSI 闭环 (不含 Judge)<br/>harness/rsi_proposer.py / run_rsi_cycle.py<br/>GEPA 去噪 -> Scoped Crutch 提案 -> 回归验证"]
+        Upgrade["新底模低成本升级适配器<br/>harness/model_upgrade_adapter.py / adapt_new_model.py<br/>L0+L2 6探针 -> Pareto路由 -> Leave-One-Crutch-Out 剪枝"]
         Calib["离线 Judge 黄金校准基准<br/>calibrate_auto_judge.py (15图)<br/>calibrate_text_auto_judge.py (12文)<br/>Accuracy / FPR / FNR / Spearman ρ"]
         Console["治理与审核台 (可选)<br/>review_console.py (FastAPI)"]
     end
@@ -85,7 +85,7 @@ flowchart TB
 
 ```mermaid
 flowchart LR
-    RawSOP["人工业务 SOP 文档<br/>(Markdown / 文本)"] --> Compiler["SOPCompiler<br/>sop_compiler.py"]
+    RawSOP["人工业务 SOP 文档<br/>(Markdown / 文本)"] --> Compiler["SOPCompiler<br/>sop/compiler.py"]
     Compiler --> Draft["CompiledSOPDraft<br/>结构化拆解 + Schema 校验"]
 
     Draft --> Unmapped["unmappable_rules<br/>(如内部 KC API 核验)<br/>交由工程侧注册自定义 L1 算子"]
@@ -94,7 +94,7 @@ flowchart LR
     subgraph SkillStruct["SKILL.md 单一事实来源"]
         Body["Markdown Body<br/>(生成指令与风格规范)"]
         TPol["extended.tool_policy<br/>(工具白名单/必读文档/重试上限)"]
-        EPol["extended.evaluation_policy<br/>SOPEvaluationPolicy (sop_spec.py)"]
+        EPol["extended.evaluation_policy<br/>SOPEvaluationPolicy (sop/spec.py)"]
         EPol --> TSpec["text_tasks:<br/>*, title, usp,<br/>product_summary, review_summary"]
         EPol --> VSpec["visual_archetypes:<br/>*, hero_multi_item,<br/>callout_tag, infographic, tryon"]
         EPol --> VidSpec["video_archetypes:<br/>*, product_loop,<br/>hero_motion, tryon_motion"]
@@ -201,28 +201,31 @@ sequenceDiagram
 
 ## 5. 核心代码模块索引（Codebase Map）
 
-| 架构分层 | 模块文件 | 核心职责 |
+| 领域子包 | 模块文件 | 核心职责 |
 | :--- | :--- | :--- |
-| **数据与 Schema** | `src/aigc_agent/coupang_pack.py` | Coupang `product.json` 解析为 `EvidenceFactSheet`（含缺失字段防幻觉禁令与 `raw_reviews`） |
-| | `src/aigc_agent/schemas.py` | 全局数据契约（`EvidenceFactSheet`、`CriticVerdict`、`LineageNode`、`RunTraceEvent`） |
-| **SOP 与 Skill** | `src/aigc_agent/sop_spec.py` | 统一多模态评估契约 `SOPEvaluationPolicy`（`TextTaskEvalSpec` / `VisualEvalSpec` / `VideoEvalSpec`）及最严并集合并 |
-| | `src/aigc_agent/sop_compiler.py` / `scripts/import_sop.py` | 离线 SOP 编译器：人工 SOP 文档 → `SKILL.md` 落盘与双向校验 + `unmappable_rules` 报告 |
-| | `src/aigc_agent/skill_engine.py` | 两阶段渐进式 Skill 路由、多 Skill 最小权限组合、`SkillPolicyGuard` 沙箱 |
-| **编排与批处理** | `src/aigc_agent/orchestrator.py` | `DAGReActOrchestrator` + `ThreadOrchestrator`（多模态并行 DAG、有界 Micro-ReAct 自愈、Genome 热加载） |
+| **顶层编排与数据契约** | `src/aigc_agent/schemas.py` | 全局数据契约（`EvidenceFactSheet`、`CriticVerdict`、`LineageNode`、`RunTraceEvent`） |
+| | `src/aigc_agent/coupang_pack.py` | Coupang `product.json` 解析为 `EvidenceFactSheet`（含缺失字段防幻觉禁令与 `raw_reviews`） |
 | | `src/aigc_agent/planner.py` | `DynamicTaskPlanner`、拓扑分层（`topological_layers`）、`ReActDecisionAgent` |
+| | `src/aigc_agent/orchestrator.py` | `DAGReActOrchestrator` + `ThreadOrchestrator`（多模态并行 DAG、有界 Micro-ReAct 自愈、Genome 热加载） |
 | | `src/aigc_agent/batch_runner.py` / `scripts/run_batch.py` | 异步多 SKU 批处理调度（支持断点续跑、`max_budget_usd` 预算熔断、DLQ 统计） |
-| | `src/aigc_agent/session.py` | 多轮会话持久化、`ask_human` 挂起恢复、SSE 实时事件总线 |
-| **工具与网关** | `src/aigc_agent/tool_registry.py` | `UnifiedToolRegistry`（`preprocess_reviews`、`generate_text_artifact`、`generate_image`、`generate_video`、`touch_edit`、`render_vector_overlay` 等） |
-| | `src/aigc_agent/model_router.py` | `ModelCatalogRouter`（文本/图像/I2V 视频多模型 Pareto 路由）与 `CostAccumulator` |
-| | `src/aigc_agent/media_gateway.py` | `OpenLuxClient`（多模态 LLM/VLM 自动路由、I2I/T2I、Seedance/Wan I2V）、`ComfyUIWorkflowExecutor`、`SmallModelExecutor` |
-| | `src/aigc_agent/vector_layout.py` | Track A 避让前景 Mask 的确定性韩文矢量排版渲染引擎 |
-| **三模态 Auto-Judge** | `src/aigc_agent/judge_operators.py` | 视觉可插拔算子注册中心（`JudgeOperatorRegistry`：L0→L1→L2 排序、硬否决短路、加权融合） |
-| | `src/aigc_agent/auto_judge.py` | 视觉 `AutoJudgeEngine`（完整性/画幅、OCR 合规防火墙、5 维 Rubric + Callout CoVe、AB/BA Pairwise） |
-| | `src/aigc_agent/text_auto_judge.py` | 文本 `TextAutoJudgeEngine`（L0 确定性 SOP 硬否决、L2 5 维 Rubric、AB/BA `pairwise_compare_texts`） |
-| | `src/aigc_agent/video_auto_judge.py` / `video_critic.py` | 视频 `VideoAutoJudgeEngine`（L0 FFmpeg 探针/静音核验、L1 5 帧静止/漂移检测、L2 5 帧时序 Rubric） |
-| | `src/aigc_agent/l1_judge_operators.py` | 文本/视觉 L1 算子包（$O(N)$ AC 自动机禁词库、语义去重、评论高频负面覆盖守卫、曝光/NSFW/水印拦截） |
-| **记忆、RSI 与校准** | `src/aigc_agent/memory.py` | 四层记忆 SQLite 存储（Working / Semantic / Episodic / L4 Evolve Signals） |
-| | `src/aigc_agent/harness_genome.py` | 不可变安全内核 + 可剪枝 Scoped `CrutchModule` + DGM Pareto `HarnessArchive` |
-| | `src/aigc_agent/eval_suite.py` / `model_upgrade_adapter.py` | 视觉 6 Golden Probes、新底模指纹评估、零代码 Pareto 路由与 Leave-One-Crutch-Out 剪枝 |
-| | `src/aigc_agent/rsi_proposer.py` / `skill_evolver.py` | GEPA 噪声过滤、Scoped Harness 补丁提案与正向工作流 Skill 蒸馏（严禁修改 Judge） |
-| | `src/aigc_agent/text_eval_suite.py` / `scripts/calibrate_*.py` | 图像（15 真实图）与文本（12 Coupang 样本）离线 Auto-Judge 黄金校准基准 |
+| **`judge/`（三模态 Auto-Judge）** | `src/aigc_agent/judge/operators.py` | 视觉可插拔算子注册中心（`JudgeOperatorRegistry`：L0→L1→L2 排序、硬否决短路、加权融合） |
+| | `src/aigc_agent/judge/l1_operators.py` | 文本/视觉 L1 算子包（$O(N)$ AC 自动机禁词库、语义去重、评论高频负面覆盖守卫、曝光/NSFW/水印拦截） |
+| | `src/aigc_agent/judge/text_judge.py` | 文本 `TextAutoJudgeEngine`（L0 确定性 SOP 硬否决、L2 5 维 Rubric、AB/BA `pairwise_compare_texts`） |
+| | `src/aigc_agent/judge/image_judge.py` | 视觉 `AutoJudgeEngine`（完整性/画幅、OCR 合规防火墙、5 维 Rubric + Callout CoVe、AB/BA Pairwise） |
+| | `src/aigc_agent/judge/video_judge.py` / `video_critic.py` | 视频 `VideoAutoJudgeEngine`（L0 FFmpeg 探针/静音核验、L1 5 帧静止/漂移检测、L2 5 帧时序 Rubric） |
+| | `src/aigc_agent/judge/critics.py` | 确定性韩文文本核验与 Track B 语义 OCR 差异检测 |
+| | `src/aigc_agent/judge/text_eval_suite.py` / `scripts/calibrate_*.py` | 图像（15 真实图）与文本（12 Coupang 样本）离线 Auto-Judge 黄金校准基准 |
+| **`tools/`（工具与网关）** | `src/aigc_agent/tools/registry.py` | `UnifiedToolRegistry`（`preprocess_reviews`、`generate_text_artifact`、`generate_image`、`generate_video`、`touch_edit` 等） |
+| | `src/aigc_agent/tools/model_router.py` | `ModelCatalogRouter`（文本/图像/I2V 视频多模型 Pareto 路由）与 `CostAccumulator` |
+| | `src/aigc_agent/tools/media_gateway.py` | `OpenLuxClient`（多模态 LLM/VLM 自动路由、I2I/T2I、Seedance/Wan I2V）、`ComfyUIWorkflowExecutor`、`SmallModelExecutor` |
+| | `src/aigc_agent/tools/vector_layout.py` | Track A 避让前景 Mask 的确定性韩文矢量排版渲染引擎 |
+| **`memory/`（记忆与会话）** | `src/aigc_agent/memory/store.py` | `WorkingMemory` 与四层记忆 SQLite 存储（Semantic / Episodic / L4 Evolve Signals） |
+| | `src/aigc_agent/memory/session.py` | 多轮会话持久化（`ThreadSessionStore`）、`ask_human` 挂起恢复、SSE 实时事件总线 |
+| **`sop/`（SOP 与 Skill）** | `src/aigc_agent/sop/spec.py` | 统一多模态评估契约 `SOPEvaluationPolicy`（`TextTaskEvalSpec` / `VisualEvalSpec` / `VideoEvalSpec`）及最严并集合并 |
+| | `src/aigc_agent/sop/compiler.py` / `scripts/import_sop.py` | 离线 SOP 编译器：人工 SOP 文档 → `SKILL.md` 落盘与双向校验 + `unmappable_rules` 报告 |
+| | `src/aigc_agent/sop/skill_engine.py` | 两阶段渐进式 Skill 路由、多 Skill 最小权限组合、`SkillPolicyGuard` 沙箱 |
+| | `src/aigc_agent/sop/skill_evolver.py` | L4 离线 Skill 演进与 Diff 审批发布 |
+| **`harness/`（演进与升级）** | `src/aigc_agent/harness/genome.py` | 不可变安全内核 + 可剪枝 Scoped `CrutchModule` + DGM Pareto `HarnessArchive` |
+| | `src/aigc_agent/harness/eval_suite.py` | 视觉 L0 门禁与 6 项黄金探针能力指纹评测 |
+| | `src/aigc_agent/harness/model_upgrade_adapter.py` | 新底模零代码 Pareto 路由与 Leave-One-Crutch-Out 剪枝 |
+| | `src/aigc_agent/harness/rsi_proposer.py` | GEPA 噪声过滤、Scoped Harness 补丁提案与正向工作流 Skill 蒸馏（严禁修改 Judge） |

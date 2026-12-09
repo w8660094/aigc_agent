@@ -9,11 +9,11 @@ from typing import Any, Callable, Coroutine, Dict, List, Optional
 
 from pydantic import BaseModel, Field
 
-from .critics import build_semantic_text_edit_prompt, verify_track_b_ocr_regions, vlm_semantic_ocr
+from ..judge.critics import build_semantic_text_edit_prompt, verify_track_b_ocr_regions, vlm_semantic_ocr
 from .media_gateway import ComfyUIWorkflowExecutor, OpenLuxClient, SmallModelExecutor, encode_image_data_uri
-from .memory import EpisodicCase, WorkingMemory
+from ..memory.store import EpisodicCase, WorkingMemory
 from .model_router import CostAccumulator, ModelCatalogRouter, QualityTier
-from .schemas import (
+from ..schemas import (
     EvidenceFactSheet,
     KoreanAIFieldsOutput,
     LineageNode,
@@ -22,11 +22,11 @@ from .schemas import (
     ToolExecutorType,
     VisualInventory,
 )
-from .session import AskHumanRequest, ClarificationQuestion
-from .skill_engine import SkillPolicyGuard, SkillRegistry
-from .text_auto_judge import PII_EMAIL_RE, PII_PHONE_RE
+from ..memory.session import AskHumanRequest, ClarificationQuestion
+from ..sop.skill_engine import SkillPolicyGuard, SkillRegistry
+from ..judge.text_judge import PII_EMAIL_RE, PII_PHONE_RE
 from .vector_layout import render_korean_vector_overlay
-from .video_critic import strip_audio_track
+from ..judge.video_critic import strip_audio_track
 
 
 REF_TOKEN_RE = re.compile(r"\{\{([a-zA-Z0-9_]+)\.([a-zA-Z0-9_]+)\}\}")

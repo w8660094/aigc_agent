@@ -5,8 +5,8 @@ import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from .media_gateway import OpenLuxClient, encode_image_data_uri
-from .schemas import CriticIssue, CriticVerdict, EvidenceFactSheet, KoreanAIFieldsOutput
+from ..tools.media_gateway import OpenLuxClient, encode_image_data_uri
+from ..schemas import CriticIssue, CriticVerdict, EvidenceFactSheet, KoreanAIFieldsOutput
 
 
 HANZI_RE = re.compile(r"[\u4e00-\u9fff]+")
