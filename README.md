@@ -183,7 +183,8 @@ flowchart LR
 ```text
 aigc_agent/
 ├── docs/                            # 系统架构图与技术设计文档
-│   └── ARCHITECTURE.md              # 系统全景架构图（Mermaid）与代码模块索引
+│   ├── ARCHITECTURE.md              # 系统全景架构图（Mermaid）与代码模块索引
+│   └── LOVART_REVERSE_ENGINEERING.md # Lovart 2.0 逆向调研拆解与架构借鉴对照
 ├── skills/                          # 声明式品类 / 活动 / 风格 SKILL.md 与核心参考文档
 ├── src/aigc_agent/
 │   ├── schemas.py                   # 全局数据契约（EvidenceFactSheet / CriticVerdict / Lineage）
@@ -291,6 +292,7 @@ python3 -m venv .venv
 ## 相关文档
 
 - [系统全景架构图（docs/ARCHITECTURE.md）](docs/ARCHITECTURE.md)
+- [Lovart 2.0 逆向调研与架构借鉴报告（docs/LOVART_REVERSE_ENGINEERING.md）](docs/LOVART_REVERSE_ENGINEERING.md)
 - [Harness 演进与底模升级适配设计（docs/Harness_RSI_and_Model_Upgrade_Architecture.md）](docs/Harness_RSI_and_Model_Upgrade_Architecture.md)
 - [无头多模态框架设计蓝图（docs/AIGC_Agent_Framework_Blueprint.md）](docs/AIGC_Agent_Framework_Blueprint.md)
 - [多模态设计 Agent 架构调研报告（docs/AIGC_Design_Agent_Architecture_Report.md）](docs/AIGC_Design_Agent_Architecture_Report.md)
