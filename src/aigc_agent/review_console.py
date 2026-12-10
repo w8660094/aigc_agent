@@ -49,6 +49,9 @@ class ThreadTurnRequest(BaseModel):
     extra_reference_images: List[Dict[str, str]] = Field(default_factory=list)
     allow_ask_human: bool = False
     user_override_note: Optional[str] = None
+    project_ids: Optional[List[str]] = None
+    write_project_ids: Optional[List[str]] = None
+    auto_write_project_lesson: bool = False
 
 
 class ThreadResumeRequest(BaseModel):
@@ -562,6 +565,9 @@ def create_review_app(
                 extra_reference_images=req.extra_reference_images,
                 allow_ask_human=req.allow_ask_human,
                 user_override_note=req.user_override_note,
+                project_ids=req.project_ids,
+                write_project_ids=req.write_project_ids,
+                auto_write_project_lesson=req.auto_write_project_lesson,
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc))

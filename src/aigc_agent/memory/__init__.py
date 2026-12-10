@@ -1,5 +1,14 @@
 """Four-Tier Memory Store (Working / Semantic / Episodic / Evolve) & Multi-Turn Session State."""
 
+from .project_memory import (
+    ProjectMemoryCategory,
+    ProjectMemoryEntry,
+    ProjectMemoryHit,
+    ProjectMemoryRecallResult,
+    ProjectMemoryStore,
+    ProjectMemoryWriteResult,
+    validate_project_id,
+)
 from .session import (
     AskHumanRequest,
     ClarificationQuestion,
@@ -16,6 +25,12 @@ __all__ = [
     "ClarificationQuestion",
     "EpisodicCase",
     "LongTermMemoryStore",
+    "ProjectMemoryCategory",
+    "ProjectMemoryEntry",
+    "ProjectMemoryHit",
+    "ProjectMemoryRecallResult",
+    "ProjectMemoryStore",
+    "ProjectMemoryWriteResult",
     "SemanticMemoryItem",
     "SessionEventBus",
     "ThreadAssetRecord",
@@ -23,4 +38,5 @@ __all__ = [
     "ThreadSessionStore",
     "ThreadTurnRecord",
     "WorkingMemory",
+    "validate_project_id",
 ]

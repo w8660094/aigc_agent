@@ -42,6 +42,8 @@ extended:
       - "read_skill_file"
       - "kb_search"
       - "kb_describe_table"
+      - "project_memory_read"
+      - "project_memory_write"
       - "curate_references"
       - "preprocess_reviews"
       - "understand_item"

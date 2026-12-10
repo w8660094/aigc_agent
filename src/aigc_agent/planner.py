@@ -162,6 +162,7 @@ class DynamicTaskPlanner:
         visual_director_guide: str = "",
         personalization_context: str = "",
         kb_context: str = "",
+        project_memory_context: str = "",
         cost_accumulator: Optional[CostAccumulator] = None,
         model_router: Optional[ModelCatalogRouter] = None,
     ) -> ExecutionPlan:
@@ -223,7 +224,8 @@ class DynamicTaskPlanner:
             f"HAS_REFERENCE_IMAGE: {has_reference_image}\n"
             f"{multi_turn_context}\n"
             f"{personalization_context}\n"
-            f"{kb_context}\n\n"
+            f"{kb_context}\n"
+            f"{project_memory_context}\n\n"
             f"PRODUCT EVIDENCE:\n{fact_sheet.model_dump_json(indent=2) if fact_sheet else '{}'}\n\n"
             f"Return STRICT JSON matching ExecutionPlan schema:\n{schema_json}"
         )

@@ -53,6 +53,9 @@ class WorkingMemory(BaseModel):
     personalization_brief: Optional[Dict[str, Any]] = None
     kb_citations: List[Dict[str, Any]] = Field(default_factory=list)
     kb_notes: List[str] = Field(default_factory=list)
+    project_memory_context: str = ""
+    project_memory_citations: List[Dict[str, Any]] = Field(default_factory=list)
+    project_memory_writes: List[Dict[str, Any]] = Field(default_factory=list)
     artifacts: Dict[str, Dict[str, Any]] = Field(default_factory=dict)
     critic_log: List[CriticVerdict] = Field(default_factory=list)
     remaining_auto_corrections: Dict[str, int] = Field(
@@ -115,6 +118,8 @@ class WorkingMemory(BaseModel):
         if self.kb_notes:
             notes_str = "\n".join(f"- {n}" for n in self.kb_notes[-5:])
             base += f"\n=== RETRIEVED KNOWLEDGE BASE NOTES (DATA CATALOG & DOMAIN RULES) ===\n{notes_str}\n"
+        if self.project_memory_context:
+            base += f"\n{self.project_memory_context[:1800]}\n"
         return base
 
 

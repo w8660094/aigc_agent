@@ -16,6 +16,7 @@ from ..agents.schemas import ItemUnderstandingResult, UserProfileResult
 from ..kb.store import KnowledgeBaseRegistry, render_table_markdown
 from ..judge.critics import build_semantic_text_edit_prompt, verify_track_b_ocr_regions, vlm_semantic_ocr
 from .media_gateway import ComfyUIWorkflowExecutor, OpenLuxClient, SmallModelExecutor, encode_image_data_uri
+from ..memory.project_memory import ProjectMemoryStore
 from ..memory.store import EpisodicCase, WorkingMemory
 from .model_router import CostAccumulator, ModelCatalogRouter, QualityTier
 from ..schemas import (
@@ -116,6 +117,9 @@ class UnifiedToolRegistry:
         default_aspect_ratio: str = "1:1",
         user_context: Optional[Dict[str, Any]] = None,
         kb_registry: Optional[KnowledgeBaseRegistry] = None,
+        project_memory: Optional[ProjectMemoryStore] = None,
+        read_project_ids: Optional[List[str]] = None,
+        write_project_ids: Optional[List[str]] = None,
     ) -> None:
         self.client = client
         self.skills = skill_registry
@@ -141,6 +145,9 @@ class UnifiedToolRegistry:
         self.default_aspect_ratio = default_aspect_ratio or "1:1"
         self.user_context = dict(user_context or {}) if user_context else None
         self.kb = kb_registry
+        self.project_memory = project_memory
+        self.read_project_ids: List[str] = list(read_project_ids or [])
+        self.write_project_ids: Optional[List[str]] = list(write_project_ids) if write_project_ids is not None else None
         self.item_agent = ItemUnderstandingAgent(
             client=client, llm_model=llm_model, vlm_model=vlm_model, model_router=self.model_router, kb_registry=kb_registry
         )
@@ -197,6 +204,37 @@ class UnifiedToolRegistry:
                     parameters_schema={"table_name": "str (e.g. 'coupang_product_pack', 'dwd_coupang_item_reviews', 'dwd_user_behavior_events')"},
                 ),
                 self._tool_kb_describe_table,
+            ),
+            (
+                ToolDefinition(
+                    name="project_memory_read",
+                    description="Simultaneously read/search persistent project memories across 1..N projects with precedence-based conflict resolution ($0).",
+                    executor_type=ToolExecutorType.LOCAL_DETERMINISTIC,
+                    parameters_schema={
+                        "project_ids": "optional list[str] (ordered general->specific; defaults to bound session projects)",
+                        "query": "optional str (bilingual ZH/KO/EN keywords)",
+                        "categories": "optional list['brand_guideline'|'decision'|'preference'|'fact'|'lesson'|'asset_ref']",
+                        "top_k": "optional int (default 8)",
+                    },
+                ),
+                self._tool_project_memory_read,
+            ),
+            (
+                ToolDefinition(
+                    name="project_memory_write",
+                    description="Write or idempotently upsert a structured project memory entry into 1..N authorized target projects simultaneously ($0).",
+                    executor_type=ToolExecutorType.LOCAL_DETERMINISTIC,
+                    parameters_schema={
+                        "project_ids": "optional list[str] or str (target projects; defaults to authorized writable projects)",
+                        "content": "str (concise, reusable memory rule/decision/fact/lesson)",
+                        "category": "optional 'brand_guideline'|'decision'|'preference'|'fact'|'lesson'|'asset_ref'",
+                        "title": "optional str",
+                        "memory_key": "optional str (stable slot key for idempotent overwrite & cross-project override)",
+                        "tags": "optional list[str]",
+                        "importance": "optional float (0..1, default 0.7)",
+                    },
+                ),
+                self._tool_project_memory_write,
             ),
             (
                 ToolDefinition(
@@ -1561,5 +1599,120 @@ class UnifiedToolRegistry:
             "schema": spec.model_dump(),
             "markdown": md,
             "risky_columns": risky,
+            "cost_usd": 0.0,
+        }
+
+    async def _tool_project_memory_read(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        """On-demand $0 multi-project memory retrieval with precedence-based conflict resolution."""
+        if self.project_memory is None:
+            return {
+                "project_ids": [],
+                "hits": [],
+                "context_block": "",
+                "note": "ProjectMemoryStore not configured.",
+                "cost_usd": 0.0,
+            }
+        raw_pids = params.get("project_ids")
+        if isinstance(raw_pids, str):
+            requested = [raw_pids]
+        elif isinstance(raw_pids, list):
+            requested = [str(p) for p in raw_pids if str(p).strip()]
+        else:
+            requested = list(self.read_project_ids)
+
+        if self.read_project_ids:
+            allowed_read = set(self.read_project_ids)
+            unauthorized = [p for p in requested if p not in allowed_read]
+            if unauthorized:
+                raise PermissionError(
+                    f"Read denied for project(s) {unauthorized}; authorized readable projects: {self.read_project_ids}"
+                )
+
+        if not requested:
+            return {
+                "project_ids": [],
+                "hits": [],
+                "context_block": "",
+                "note": "No project_ids specified or bound.",
+                "cost_usd": 0.0,
+            }
+
+        query = str(params.get("query") or "")
+        categories = params.get("categories")
+        top_k = max(1, min(20, int(params.get("top_k") or 8)))
+        res = await self.project_memory.recall_multi_project(
+            project_ids=requested,
+            query=query,
+            categories=categories,
+            top_k=top_k,
+        )
+        if res.context_block:
+            if self.wm.project_memory_context:
+                self.wm.project_memory_context = f"{self.wm.project_memory_context}\n\n{res.context_block}"
+            else:
+                self.wm.project_memory_context = res.context_block
+        for cit in res.citations:
+            self.wm.project_memory_citations.append({**cit, "via": "tool:project_memory_read"})
+        self.wm.add_message(
+            "tool",
+            f"project_memory_read({res.project_ids}, q='{query[:40]}') -> {len(res.hits)} hit(s)",
+        )
+        return {
+            **res.model_dump(),
+            "cost_usd": 0.0,
+        }
+
+    async def _tool_project_memory_write(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        """On-demand $0 atomic write/upsert to 1..N authorized target projects."""
+        if self.project_memory is None:
+            return {
+                "written_projects": [],
+                "entries": [],
+                "note": "ProjectMemoryStore not configured.",
+                "cost_usd": 0.0,
+            }
+        raw_pids = params.get("project_ids")
+        if isinstance(raw_pids, str):
+            target_pids = [raw_pids]
+        elif isinstance(raw_pids, list):
+            target_pids = [str(p) for p in raw_pids if str(p).strip()]
+        else:
+            target_pids = list(self.write_project_ids or [])
+
+        if not target_pids:
+            raise PermissionError("No writable target project_ids specified or authorized.")
+
+        valid_cats = ("brand_guideline", "decision", "preference", "fact", "lesson", "asset_ref")
+        cat_raw = str(params.get("category") or "fact").strip().lower()
+        cat = cat_raw if cat_raw in valid_cats else "fact"
+        res = await self.project_memory.upsert_memory(
+            project_ids=target_pids,
+            content=str(params.get("content") or ""),
+            category=cat,  # type: ignore[arg-type]
+            title=str(params.get("title") or ""),
+            memory_key=params.get("memory_key"),
+            tags=list(params.get("tags") or []),
+            importance=float(params.get("importance") if params.get("importance") is not None else 0.7),
+            source="agent",
+            author=str(params.get("author") or "agent_tool"),
+            metadata={"sku_key": self.wm.fact_sheet.product_key},
+            allowed_write_project_ids=self.write_project_ids,
+        )
+        for e in res.entries:
+            self.wm.project_memory_writes.append(
+                {
+                    "memory_id": e.memory_id,
+                    "project_id": e.project_id,
+                    "memory_key": e.memory_key,
+                    "category": e.category,
+                    "version": e.version,
+                }
+            )
+        self.wm.add_message(
+            "tool",
+            f"project_memory_write({res.written_projects}) -> {len(res.entries)} entry(ies)",
+        )
+        return {
+            **res.model_dump(),
             "cost_usd": 0.0,
         }

@@ -17,6 +17,7 @@ from .judge.video_judge import VideoAutoJudgeEngine
 from .judge.critics import verify_korean_text_fields, verify_track_b_ocr_regions, vlm_critique_image, vlm_semantic_ocr
 from .harness.genome import HarnessArchive, HarnessGenome
 from .tools.media_gateway import ComfyUIWorkflowExecutor, OpenLuxClient, SmallModelExecutor
+from .memory.project_memory import ProjectMemoryStore
 from .memory.store import EpisodicCase, LongTermMemoryStore, WorkingMemory
 from .tools.model_router import CostAccumulator, ModelCatalogRouter, QualityTier
 from .planner import (
@@ -88,6 +89,7 @@ class DAGReActOrchestrator:
         text_judge_registrar: Optional[Callable[[TextAutoJudgeEngine], None]] = None,
         video_judge_registrar: Optional[Callable[[VideoAutoJudgeEngine], None]] = None,
         kb_registry: Optional[KnowledgeBaseRegistry] = None,
+        project_memory: Optional[ProjectMemoryStore] = None,
     ) -> None:
         self.client = client
         self.skills = skill_registry
@@ -117,6 +119,10 @@ class DAGReActOrchestrator:
         self.tool_registrar = tool_registrar
         self.skill_router = ProgressiveSkillRouter(skill_registry, client, llm_model=llm_model)
         self.kb = kb_registry
+        self.project_memory = project_memory or ProjectMemoryStore(
+            db_path=memory_store.db_path,
+            export_root=memory_store.db_path.parent / "project_memories",
+        )
         self.item_agent = ItemUnderstandingAgent(
             client, llm_model=llm_model, vlm_model=vlm_model, model_router=self.model_router, kb_registry=kb_registry
         )
@@ -180,6 +186,9 @@ class DAGReActOrchestrator:
         target_segment_id: Optional[str] = None,
         enable_item_understanding: bool = False,
         enable_user_profiling: bool = False,
+        project_ids: Optional[List[str]] = None,
+        write_project_ids: Optional[List[str]] = None,
+        auto_write_project_lesson: bool = False,
     ) -> Dict[str, Any]:
         t0 = time.monotonic()
         out_root = Path(output_dir).expanduser().resolve()
@@ -321,6 +330,46 @@ class DAGReActOrchestrator:
             },
         )
 
+        # --- Macro Gate 2.1: Multi-Project Scoped Memory Recall (general -> specific precedence) ---
+        read_pids = [p.strip() for p in (project_ids or []) if p and p.strip()]
+        if write_project_ids is not None:
+            eff_write_pids: Optional[List[str]] = [p.strip() for p in write_project_ids if p and p.strip()]
+        elif read_pids:
+            # Safe default (read-many, write-most-specific): prevent accidental mutation of read-only parent projects
+            eff_write_pids = [read_pids[-1]]
+        else:
+            eff_write_pids = None
+
+        planner_project_mem_context = ""
+        if read_pids and self.project_memory is not None:
+            pm_recall = await self.project_memory.recall_multi_project(
+                project_ids=read_pids,
+                query=f"{user_prompt} {fact_sheet.category_leaf} {fact_sheet.title_raw}",
+                top_k=10,
+                max_chars=2200,
+                resolve_conflicts=True,
+            )
+            wm.project_memory_context = pm_recall.context_block
+            wm.project_memory_citations.extend(
+                [{**c, "via": "macro_2_1_proactive"} for c in pm_recall.citations]
+            )
+            if pm_recall.context_block:
+                planner_project_mem_context = (
+                    f"{pm_recall.context_block}\n"
+                    f"(Writable project scope for `project_memory_write`: {eff_write_pids or []})"
+                )
+            log_event(
+                "macro_2_1_project_memory",
+                "macro_gate",
+                {
+                    "read_project_ids": read_pids,
+                    "write_project_ids": eff_write_pids or [],
+                    "recalled_hits": len(pm_recall.hits),
+                    "per_project_counts": pm_recall.per_project_counts,
+                    "conflicts_resolved": len(pm_recall.conflicts_resolved),
+                },
+            )
+
         # --- Macro Gate 2.2: Progressive Knowledge Base Grounding (Data Catalog + Domain Rules) ---
         planner_kb_context = ""
         if self.kb is not None:
@@ -437,6 +486,9 @@ class DAGReActOrchestrator:
             default_aspect_ratio=effective_default_ar,
             user_context=user_context,
             kb_registry=self.kb,
+            project_memory=self.project_memory,
+            read_project_ids=read_pids,
+            write_project_ids=eff_write_pids,
         )
         if self.tool_registrar is not None:
             self.tool_registrar(registry)
@@ -501,6 +553,7 @@ class DAGReActOrchestrator:
                 visual_director_guide=vd_guide,
                 personalization_context=personalization_ctx_str,
                 kb_context=planner_kb_context,
+                project_memory_context=planner_project_mem_context,
                 cost_accumulator=costs,
                 model_router=self.model_router,
             )
@@ -934,6 +987,10 @@ class DAGReActOrchestrator:
             "user_profile": wm.user_profile,
             "personalization_brief": wm.personalization_brief,
             "kb_citations": wm.kb_citations,
+            "project_ids": read_pids,
+            "write_project_ids": eff_write_pids or [],
+            "project_memory_citations": wm.project_memory_citations,
+            "project_memory_writes": wm.project_memory_writes,
             "reference_ledger": [r.model_dump() for r in wm.reference_ledger],
             "plan": plan.model_dump(),
             "task_outputs": task_outputs,
@@ -983,6 +1040,40 @@ class DAGReActOrchestrator:
                     score=min((v.score for v in final_verdicts), default=1.0),
                 )
             )
+            if auto_write_project_lesson and eff_write_pids and self.project_memory is not None:
+                min_sc = min((v.score for v in final_verdicts), default=1.0)
+                lesson_text = (
+                    f"SKU {fact_sheet.product_key} ({plan.plan_summary[:90]}): "
+                    f"status={'passed' if not needs_human_review else 'needs_review'}, "
+                    f"min_score={min_sc:.2f}, skills={skill_bundle.active_skill_names}, cost=${costs.total_cost_usd:.4f}."
+                )
+                auto_res = await self.project_memory.upsert_memory(
+                    project_ids=eff_write_pids,
+                    content=lesson_text,
+                    category="lesson",
+                    title=f"Run outcome for {fact_sheet.product_key}",
+                    tags=[fact_sheet.category_leaf or "ecommerce", "auto_lesson"],
+                    importance=0.65 if not needs_human_review else 0.80,
+                    source="orchestrator_auto",
+                    author="DAGReActOrchestrator",
+                    metadata={"product_key": fact_sheet.product_key, "min_score": min_sc},
+                    allowed_write_project_ids=eff_write_pids,
+                )
+                for e in auto_res.entries:
+                    wm.project_memory_writes.append(
+                        {
+                            "memory_id": e.memory_id,
+                            "project_id": e.project_id,
+                            "memory_key": e.memory_key,
+                            "category": e.category,
+                            "version": e.version,
+                            "via": "auto_write_project_lesson",
+                        }
+                    )
+                summary["project_memory_writes"] = wm.project_memory_writes
+                (out_root / "orchestrator_result.json").write_text(
+                    json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8"
+                )
         return summary
 
 
@@ -1019,6 +1110,9 @@ class ThreadOrchestrator:
         target_segment_id: Optional[str] = None,
         enable_item_understanding: bool = False,
         enable_user_profiling: bool = False,
+        project_ids: Optional[List[str]] = None,
+        write_project_ids: Optional[List[str]] = None,
+        auto_write_project_lesson: bool = False,
     ) -> Dict[str, Any]:
         if thread_id and self.store.exists(thread_id):
             state = self.store.load(thread_id)
@@ -1035,6 +1129,10 @@ class ThreadOrchestrator:
             state.main_image_path = str(main_image_path)
         if extra_reference_images:
             state.extra_reference_images = list(extra_reference_images)
+        if project_ids is not None:
+            state.project_ids = list(project_ids)
+        if write_project_ids is not None:
+            state.write_project_ids = list(write_project_ids)
         if user_override_note:
             state.user_overrides.append(user_override_note)
 
@@ -1069,6 +1167,9 @@ class ThreadOrchestrator:
                 target_segment_id=target_segment_id,
                 enable_item_understanding=enable_item_understanding,
                 enable_user_profiling=enable_user_profiling,
+                project_ids=state.project_ids or None,
+                write_project_ids=state.write_project_ids if state.write_project_ids else write_project_ids,
+                auto_write_project_lesson=auto_write_project_lesson,
             )
         except Exception as exc:
             state.status = "failed"

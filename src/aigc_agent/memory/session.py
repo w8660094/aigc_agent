@@ -64,6 +64,8 @@ class ThreadSessionState(BaseModel):
     product_json_path: Optional[str] = None
     main_image_path: Optional[str] = None
     extra_reference_images: List[Dict[str, str]] = Field(default_factory=list)
+    project_ids: List[str] = Field(default_factory=list)
+    write_project_ids: List[str] = Field(default_factory=list)
     product_key: str = ""
     fact_sheet: Optional[EvidenceFactSheet] = None
     reference_ledger: List[ReferenceLedgerItem] = Field(default_factory=list)
