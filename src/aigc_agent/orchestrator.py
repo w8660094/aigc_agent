@@ -200,13 +200,18 @@ class DAGReActOrchestrator:
 
         # --- Macro Gate 1: Ingest Product Pack OR Zero-Source Creative Brief ---
         ref_img_path: Optional[Path] = None
-        if product_json_path is not None and Path(product_json_path).exists():
-            fact_sheet, ref_img_path = load_coupang_product_pack(product_json_path, main_image_path)
-            if ref_img_path is not None and not ref_img_path.exists():
+        has_valid_pj = bool(str(product_json_path or "").strip()) and Path(str(product_json_path).strip()).is_file()
+        has_valid_img = bool(str(main_image_path or "").strip()) and Path(str(main_image_path).strip()).is_file()
+        if has_valid_pj:
+            fact_sheet, ref_img_path = load_coupang_product_pack(
+                str(product_json_path).strip(),
+                str(main_image_path).strip() if has_valid_img else None,
+            )
+            if ref_img_path is not None and not ref_img_path.is_file():
                 ref_img_path = None
         else:
-            if main_image_path is not None and Path(main_image_path).exists():
-                ref_img_path = Path(main_image_path).expanduser().resolve()
+            if has_valid_img:
+                ref_img_path = Path(str(main_image_path).strip()).expanduser().resolve()
             fact_sheet = EvidenceFactSheet(
                 product_key=f"creative:{thread_id or out_root.name}",
                 platform="custom",
@@ -218,7 +223,12 @@ class DAGReActOrchestrator:
                 forbidden_claims=ForbiddenClaims(),
             )
 
-        has_ref_image = ref_img_path is not None or bool(extra_reference_images)
+        has_valid_extra_refs = any(
+            bool(str(ex.get("path") or "").strip()) and Path(str(ex["path"]).strip()).is_file()
+            for ex in (extra_reference_images or [])
+            if isinstance(ex, dict)
+        )
+        has_ref_image = ref_img_path is not None or has_valid_extra_refs
         source_node = LineageNode(
             sku_key=fact_sheet.product_key,
             kind="source",

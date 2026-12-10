@@ -10,8 +10,12 @@ from ..schemas import CriticIssue, CriticVerdict, EvidenceFactSheet, KoreanAIFie
 
 
 HANZI_RE = re.compile(r"[\u4e00-\u9fff]+")
-LATIN_BRAND_TOKEN_RE = re.compile(r"\b[A-Za-z][A-Za-z0-9\-]{1,}\b")
-DIM_WEIGHT_RE = re.compile(r"\b\d+(?:\.\d+)?\s*(?:cm|mm|m|g|kg|ml|L|인치|센치)\b", re.IGNORECASE)
+# Use ASCII lookarounds instead of \b because Unicode \w includes Hangul/Hanzi (so "X-BG哑光" and "11cm의" have no \b!)
+LATIN_BRAND_TOKEN_RE = re.compile(r"(?<![A-Za-z0-9])[A-Za-z][A-Za-z0-9\-]{1,}(?![A-Za-z0-9])")
+DIM_WEIGHT_RE = re.compile(
+    r"(?<![A-Za-z0-9.])\d+(?:\.\d+)?\s*(?:(?:cm|mm|kg|ml|m|g|L)(?![A-Za-z0-9])|(?:인치|센치))",
+    re.IGNORECASE,
+)
 VOLATILE_NUM_RE = re.compile(r"(?:\d{1,3}(?:,\d{3})+\s*원|\d+%\s*할인|별점\s*\d\.\d|리뷰\s*\d+)")
 # Allowed generic e-commerce Latin tokens in Chinese titles (e.g., SKU/SET/DIY)
 ALLOWED_ZH_LATIN_TOKENS = {"set", "diy", "ins", "uv", "led", "usb", "xl", "xxl", "xs", "ml", "kg"}

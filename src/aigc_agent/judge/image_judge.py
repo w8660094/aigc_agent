@@ -324,12 +324,28 @@ def compute_weighted_rubric_score(
     archetype: str,
     custom_weights: Optional[Dict[str, Dict[str, float]]] = None,
 ) -> float:
-    weights = (custom_weights or {}).get(archetype) or ARCHETYPE_WEIGHTS.get(archetype, ARCHETYPE_WEIGHTS["default"])
-    w_sf = float(weights.get("subject_fidelity", 0.25))
-    w_ae = float(weights.get("archetype_execution", 0.25))
-    w_lc = float(weights.get("layout_and_composition", 0.20))
-    w_cz = float(weights.get("cleanliness_and_zero_contamination", 0.20))
-    w_cp = float(weights.get("commercial_polish", 0.10))
+    dims = (
+        "subject_fidelity",
+        "archetype_execution",
+        "layout_and_composition",
+        "cleanliness_and_zero_contamination",
+        "commercial_polish",
+    )
+    cand = (custom_weights or {}).get(archetype)
+    use_custom = (
+        isinstance(cand, dict)
+        and bool(cand)
+        and all(float(v) >= 0.0 for v in cand.values())
+        and any(k in cand for k in dims)
+        and abs(sum(float(cand.get(k, 0.0)) for k in dims) - 1.0) <= 0.05
+    )
+    weights = cand if use_custom else ARCHETYPE_WEIGHTS.get(archetype, ARCHETYPE_WEIGHTS["default"])
+    assert weights is not None
+    w_sf = float(weights.get("subject_fidelity", 0.0 if use_custom else 0.25))
+    w_ae = float(weights.get("archetype_execution", 0.0 if use_custom else 0.25))
+    w_lc = float(weights.get("layout_and_composition", 0.0 if use_custom else 0.20))
+    w_cz = float(weights.get("cleanliness_and_zero_contamination", 0.0 if use_custom else 0.20))
+    w_cp = float(weights.get("commercial_polish", 0.0 if use_custom else 0.10))
     w_sum = max(1e-6, w_sf + w_ae + w_lc + w_cz + w_cp)
     total = (
         rubric.subject_fidelity * w_sf
@@ -979,12 +995,24 @@ class AutoJudgeEngine:
                 return "A"
             return "tie"
 
-        c_ab = _map_ab(str(res_ab["data"].get("winner", "TIE")))
-        c_ba = _map_ba(str(res_ba["data"].get("winner", "TIE")))
+        d_ab = res_ab["data"] if isinstance(res_ab.get("data"), dict) else {}
+        d_ba = res_ba["data"] if isinstance(res_ba.get("data"), dict) else {}
+        c_ab = _map_ab(str(d_ab.get("winner", "TIE")))
+        c_ba = _map_ba(str(d_ba.get("winner", "TIE")))
         consistent = c_ab == c_ba
         winner: Literal["A", "B", "tie"] = c_ab if consistent else "tie"
+
+        def _safe_conf(raw_val: Any) -> float:
+            try:
+                v = float(raw_val)
+            except (TypeError, ValueError):
+                return 0.7
+            if 1.0 < v <= 100.0:
+                v /= 100.0
+            return max(0.0, min(1.0, v))
+
         conf = (
-            round((float(res_ab["data"].get("confidence", 0.7)) + float(res_ba["data"].get("confidence", 0.7))) / 2.0, 3)
+            round((_safe_conf(d_ab.get("confidence", 0.7)) + _safe_conf(d_ba.get("confidence", 0.7))) / 2.0, 3)
             if consistent
             else 0.0
         )
@@ -994,8 +1022,8 @@ class AutoJudgeEngine:
             pass_ab_choice=c_ab,
             pass_ba_mapped_choice=c_ba,
             confidence=conf,
-            reasoning_ab=str(res_ab["data"].get("reasoning") or ""),
-            reasoning_ba=str(res_ba["data"].get("reasoning") or ""),
+            reasoning_ab=str(d_ab.get("reasoning") or ""),
+            reasoning_ba=str(d_ba.get("reasoning") or ""),
             judge_model=str(res_ab.get("model") or ""),
         )
 

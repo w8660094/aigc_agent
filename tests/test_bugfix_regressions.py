@@ -1560,3 +1560,192 @@ def test_round4_rsi_distill_yaml_safe_session_bus_bounded_and_short_video_sheet(
     info = extract_5frame_contact_sheet(mp4, tmp_path / "frames", tmp_path / "sheet.jpg", duration_sec=0.3, thumb_size=64)
     assert len(info["frame_paths"]) == 5
     assert Path(info["contact_sheet_path"]).is_file()
+
+
+def test_round5_korean_chinese_no_space_regex_catches_attached_dims_percent_and_brand() -> None:
+    """Round 5: Unicode \\b misses Hangul/Hanzi-adjacent tokens ('11cm의', '18g으로', '할인50%', 'X-BG哑光').
+    ASCII lookaround regexes must catch all of them while avoiding false positives on words like '2024model'."""
+    from aigc_agent.judge.critics import DIM_WEIGHT_RE, LATIN_BRAND_TOKEN_RE, verify_korean_text_fields
+    from aigc_agent.judge.text_judge import PERCENT_RE, TextAutoJudgeEngine
+    from aigc_agent.schemas import KoreanAIFieldsOutput, VideoScript15s
+    from aigc_agent.sop.spec import TextTaskEvalSpec
+
+    assert DIM_WEIGHT_RE.search("11cm의 대형 사이즈") is not None
+    assert DIM_WEIGHT_RE.search("초경량 18g으로 편안해요") is not None
+    assert DIM_WEIGHT_RE.search("크기11.5cm") is not None
+    assert DIM_WEIGHT_RE.search("2024model edition") is None
+    assert PERCENT_RE.search("최대할인50% 적용") is not None
+    assert "X-BG" in LATIN_BRAND_TOKEN_RE.findall("X-BG哑光抓夹4件套")
+
+    fact_sheet, _ = load_coupang_product_pack(SAMPLE_JSON, REPO_ROOT / "tests/fixtures/coupang_6561756988_main.jpg")
+    dirty = KoreanAIFieldsOutput(
+        platform="coupang",
+        product_id="6561756988",
+        ai_title_ko="무광 집게핀 4종 세트",
+        ai_title_zh="X-BG哑光抓夹4件套",
+        ai_summary_ko="11cm의 크기와 18g으로 제작된 집게핀 세트예요.",
+        ai_selling_points_ko=["포인트1", "포인트2", "포인트3"],
+        ai_video_script_15s_ko=VideoScript15s(),
+        ai_hero_headline_ko="무광 블랙 집게핀 4종",
+        ai_hero_subheadline_ko="데일리 4가지 디자인",
+        missing_data_guard_notes_ko=[],
+    )
+    v = verify_korean_text_fields(dirty, fact_sheet)
+    codes = {i.code for i in v.issues}
+    assert "FABRICATED_NUMERIC_SPEC" in codes
+    assert "BRAND_TRANSLITERATION_LEAK" in codes
+
+    t_res = asyncio.run(
+        TextAutoJudgeEngine(client=None).evaluate_text(
+            task_type="title",
+            generated_output="무광 블랙 헤어집게핀 4종 특가할인50% 세트",
+            source_facts={"title_raw": "무광 블랙 헤어집게핀 4종"},
+            sop_spec=TextTaskEvalSpec(required_language="ko", forbid_unverified_numbers=True),
+        )
+    )
+    assert t_res.passed is False
+    assert any(i.code == "FABRICATED_PERCENTAGE" for i in t_res.issues)
+
+
+def test_round5_partial_custom_weights_no_dilution_and_negative_weights_rejected() -> None:
+    """Round 5: Partial custom_weights summing to 1.0 must NOT dilute with omitted default weights,
+    and negative custom weights must be rejected cleanly back to defaults across all 3 Judges."""
+    from aigc_agent.judge.image_judge import RubricScores, compute_weighted_rubric_score
+    from aigc_agent.judge.text_judge import TextRubricScores, compute_text_weighted_rubric_score
+    from aigc_agent.judge.video_judge import VideoRubricScores, compute_video_weighted_rubric_score
+
+    # Image Judge: 100% weight on subject_fidelity=5 while others=0 must yield 1.0 (not diluted!)
+    img_r = RubricScores(
+        subject_fidelity=5,
+        archetype_execution=0,
+        layout_and_composition=0,
+        cleanliness_and_zero_contamination=0,
+        commercial_polish=0,
+    )
+    assert compute_weighted_rubric_score(img_r, "hero_multi_item", {"hero_multi_item": {"subject_fidelity": 1.0}}) == 1.0
+    # Negative custom weights rejected -> falls back to default hero_multi_item weights (0.30 * 5 / 5 = 0.30)
+    assert (
+        compute_weighted_rubric_score(
+            img_r,
+            "hero_multi_item",
+            {"hero_multi_item": {"subject_fidelity": 2.0, "commercial_polish": -1.0}},
+        )
+        == 0.3
+    )
+
+    # Text Judge: 100% weight on fact_grounding=5 while others=0 must yield 1.0
+    txt_r = TextRubricScores(
+        fact_grounding=5,
+        sop_adherence=0,
+        distinctiveness_and_info_density=0,
+        tone_and_fluency=0,
+        conciseness_and_clarity=0,
+    )
+    assert compute_text_weighted_rubric_score(txt_r, "title", {"fact_grounding": 1.0}) == 1.0
+    assert compute_text_weighted_rubric_score(txt_r, "title", {"fact_grounding": 2.0, "tone_and_fluency": -1.0}) == 0.3
+
+    # Video Judge: 100% weight on subject_fidelity=5 while others=0 must yield 1.0
+    vid_r = VideoRubricScores(
+        subject_fidelity=5,
+        temporal_consistency=0,
+        motion_naturalness=0,
+        sop_adherence=0,
+        commercial_polish=0,
+    )
+    assert compute_video_weighted_rubric_score(vid_r, {"subject_fidelity": 1.0}) == 1.0
+    assert compute_video_weighted_rubric_score(vid_r, {"subject_fidelity": 2.0, "commercial_polish": -1.0}) == 0.3
+
+
+def test_round5_pairwise_judges_safe_confidence_and_evolver_exact_crutch_pruning_and_empty_paths(tmp_path: Path) -> None:
+    """Round 5:
+    1) Pairwise text/image judges tolerate None / non-numeric / percentage confidence without TypeError.
+    2) SkillSelfEvolver.prune_obsolete_crutch uses exact boundary so 'ERR' does NOT delete 'ERR_2'.
+    3) DAGReActOrchestrator tolerates empty string product_json_path='' / main_image_path='' without IsADirectoryError.
+    """
+    from aigc_agent.judge.image_judge import AutoJudgeEngine
+    from aigc_agent.judge.text_judge import TextAutoJudgeEngine
+    from aigc_agent.sop.skill_evolver import SkillSelfEvolver
+
+    # 1. Safe confidence in pairwise_compare_texts & pairwise_compare_images
+    class _WeirdConfClient:
+        async def chat_json(self, **kwargs):
+            user_str = str((kwargs.get("messages") or [{}])[-1].get("content", ""))
+            # Pick A in AB pass and RIGHT (=A) in BA pass
+            is_ab = "CANDIDATE LEFT:\n\"A\"" in user_str or kwargs.get("_ab")
+            return {
+                "model": "test-llm",
+                "data": {"winner": "LEFT" if is_ab else "RIGHT", "confidence": None, "reasoning": "ok"},
+                "usage": {},
+            }
+
+    pw_t = asyncio.run(
+        TextAutoJudgeEngine(_WeirdConfClient()).pairwise_compare_texts(  # type: ignore[arg-type]
+            task_type="title",
+            candidate_a="A",
+            candidate_b="B",
+            source_facts={"title_raw": "T"},
+        )
+    )
+    assert pw_t.winner == "A"
+    assert pw_t.position_consistent is True
+    assert 0.0 <= pw_t.confidence <= 1.0
+
+    # 2. Exact crutch ID pruning in SkillSelfEvolver
+    skills_dir = tmp_path / "skills"
+    sk_dir = skills_dir / "demo-skill"
+    sk_dir.mkdir(parents=True)
+    (sk_dir / "SKILL.md").write_text(
+        "---\n"
+        "name: demo-skill\n"
+        "title: Demo\n"
+        "description: Demo\n"
+        "version: 1.0.0\n"
+        "kind: category\n"
+        "---\n\n"
+        "## 决策规则\n"
+        "- [自进化规则 v1.0.1] Rule 1 <!-- crutch:id=ERR model=default -->\n"
+        "- [自进化规则 v1.0.2] Rule 2 <!-- crutch:id=ERR_2 model=default -->\n",
+        encoding="utf-8",
+    )
+    evolver = SkillSelfEvolver(tmp_path / "ev.db", SkillRegistry(skills_dir))
+    res = evolver.prune_obsolete_crutch("demo-skill", "ERR")
+    assert res["removed"] == 1
+    remaining_md = (sk_dir / "SKILL.md").read_text(encoding="utf-8")
+    assert "crutch:id=ERR " not in remaining_md
+    assert "crutch:id=ERR_2 " in remaining_md
+
+    # 3. Orchestrator handles empty string paths cleanly (falls back to creative brief instead of IsADirectoryError)
+    class _PlanClient:
+        async def chat_json(self, **kwargs):
+            return {"model": "test", "data": {"content": "테스트 상품 요약입니다."}, "usage": {}}
+
+    orch = DAGReActOrchestrator(
+        client=_PlanClient(),  # type: ignore[arg-type]
+        skill_registry=SkillRegistry(REPO_ROOT / "skills"),
+        memory_store=LongTermMemoryStore(tmp_path / "m.db"),
+    )
+    plan = ExecutionPlan(
+        plan_summary="empty path guard",
+        tasks=[
+            PlanTask(
+                task_id="ask",
+                title="Ask",
+                goal="Clarify",
+                tool_name="ask_human",
+                params={"reason": "need info"},
+            )
+        ],
+    )
+    out = asyncio.run(
+        orch.execute_complex_prompt(
+            user_prompt="creative brief",
+            product_json_path="",
+            main_image_path="",
+            output_dir=tmp_path / "empty_path_out",
+            prebuilt_plan=plan,
+            enable_progressive_routing=False,
+            extra_reference_images=[{"path": ""}],
+        )
+    )
+    assert out["status"] == "awaiting_human"
+    assert out["product_key"].startswith("creative:")

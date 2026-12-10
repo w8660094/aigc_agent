@@ -18,7 +18,7 @@ from ..sop.spec import TextTaskEvalSpec
 
 PII_PHONE_RE = re.compile(r"(?:\+?\d{1,3}[-\s]?)?(?:010|011|1[3-9]\d)[-\s]?\d{3,4}[-\s]?\d{4}")
 PII_EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
-PERCENT_RE = re.compile(r"\b\d+(?:\.\d+)?\s*%")
+PERCENT_RE = re.compile(r"(?<![A-Za-z0-9.])\d+(?:\.\d+)?\s*%")
 HANGUL_RE = re.compile(r"[\uac00-\ud7a3]")
 JAPANESE_KANA_RE = re.compile(r"[\u3040-\u30ff]")
 CJK_RE = re.compile(r"[\u4e00-\u9fff\uac00-\ud7a3\u3040-\u30ff]")
@@ -210,12 +210,26 @@ def compute_text_weighted_rubric_score(
     custom_weights: Optional[Dict[str, float]] = None,
 ) -> float:
     base_w = TEXT_TASK_DEFAULT_WEIGHTS.get(task_type, TEXT_TASK_DEFAULT_WEIGHTS["default"])
-    w = custom_weights if (custom_weights and abs(sum(custom_weights.values()) - 1.0) <= 0.05) else base_w
-    w_fg = float(w.get("fact_grounding", 0.30))
-    w_sa = float(w.get("sop_adherence", 0.25))
-    w_di = float(w.get("distinctiveness_and_info_density", 0.20))
-    w_tf = float(w.get("tone_and_fluency", 0.15))
-    w_cc = float(w.get("conciseness_and_clarity", 0.10))
+    dims = (
+        "fact_grounding",
+        "sop_adherence",
+        "distinctiveness_and_info_density",
+        "tone_and_fluency",
+        "conciseness_and_clarity",
+    )
+    use_custom = (
+        bool(custom_weights)
+        and all(float(v) >= 0.0 for v in custom_weights.values())
+        and any(k in custom_weights for k in dims)
+        and abs(sum(float(custom_weights.get(k, 0.0)) for k in dims) - 1.0) <= 0.05
+    )
+    w = custom_weights if use_custom else base_w
+    assert w is not None
+    w_fg = float(w.get("fact_grounding", 0.0 if use_custom else 0.30))
+    w_sa = float(w.get("sop_adherence", 0.0 if use_custom else 0.25))
+    w_di = float(w.get("distinctiveness_and_info_density", 0.0 if use_custom else 0.20))
+    w_tf = float(w.get("tone_and_fluency", 0.0 if use_custom else 0.15))
+    w_cc = float(w.get("conciseness_and_clarity", 0.0 if use_custom else 0.10))
     w_sum = max(1e-6, w_fg + w_sa + w_di + w_tf + w_cc)
     total = (
         rubric.fact_grounding * w_fg
@@ -929,12 +943,24 @@ class TextAutoJudgeEngine:
             u = (raw or "").strip().upper()
             return "B" if u == "LEFT" else ("A" if u == "RIGHT" else "tie")
 
-        c_ab = _map_ab(str(res_ab["data"].get("winner", "TIE")))
-        c_ba = _map_ba(str(res_ba["data"].get("winner", "TIE")))
+        d_ab = res_ab["data"] if isinstance(res_ab.get("data"), dict) else {}
+        d_ba = res_ba["data"] if isinstance(res_ba.get("data"), dict) else {}
+        c_ab = _map_ab(str(d_ab.get("winner", "TIE")))
+        c_ba = _map_ba(str(d_ba.get("winner", "TIE")))
         consistent = c_ab == c_ba
         winner: Literal["A", "B", "tie"] = c_ab if consistent else "tie"
+
+        def _safe_conf(raw_val: Any) -> float:
+            try:
+                v = float(raw_val)
+            except (TypeError, ValueError):
+                return 0.7
+            if 1.0 < v <= 100.0:
+                v /= 100.0
+            return max(0.0, min(1.0, v))
+
         conf = (
-            round((float(res_ab["data"].get("confidence", 0.7)) + float(res_ba["data"].get("confidence", 0.7))) / 2.0, 3)
+            round((_safe_conf(d_ab.get("confidence", 0.7)) + _safe_conf(d_ba.get("confidence", 0.7))) / 2.0, 3)
             if consistent
             else 0.0
         )
@@ -944,7 +970,7 @@ class TextAutoJudgeEngine:
             pass_ab_choice=c_ab,
             pass_ba_mapped_choice=c_ba,
             confidence=conf,
-            reasoning_ab=str(res_ab["data"].get("reasoning") or ""),
-            reasoning_ba=str(res_ba["data"].get("reasoning") or ""),
+            reasoning_ab=str(d_ab.get("reasoning") or ""),
+            reasoning_ba=str(d_ba.get("reasoning") or ""),
             judge_model=str(res_ab.get("model") or ""),
         )

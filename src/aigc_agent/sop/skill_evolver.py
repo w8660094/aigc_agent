@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import difflib
 import json
+import re
 from pathlib import Path
 from typing import Any, Dict, List, Literal, Optional
 from uuid import uuid4
@@ -164,7 +165,9 @@ class SkillSelfEvolver:
                 )
                 banned_terms: List[str] = []
                 if pattern_key.startswith("HUMAN_BANNED_TERM:"):
-                    banned_terms.append(pattern_key.split(":", 1)[1].strip())
+                    term = pattern_key.split(":", 1)[1].strip()
+                    if term:
+                        banned_terms.append(term)
 
                 updated_md, new_ver = _synthesize_updated_skill_markdown(
                     raw_md, proposed_rule, banned_terms, crutch_id=pattern_key
@@ -310,9 +313,9 @@ class SkillSelfEvolver:
         skill = self.skills.get(skill_name)
         skill_path = Path(skill.source_path)
         raw_md = skill_path.read_text(encoding="utf-8")
-        marker = f"crutch:id={crutch_id}"
+        marker_re = re.compile(rf"crutch:id={re.escape(crutch_id)}(?:\s|-->|$)")
         lines = raw_md.splitlines()
-        kept = [ln for ln in lines if marker not in ln]
+        kept = [ln for ln in lines if not marker_re.search(ln)]
         removed_count = len(lines) - len(kept)
         if removed_count == 0:
             return {"skill_name": skill_name, "crutch_id": crutch_id, "removed": 0, "new_version": skill.version}

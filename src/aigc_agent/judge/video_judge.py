@@ -118,16 +118,26 @@ def compute_video_weighted_rubric_score(
     rubric: VideoRubricScores,
     custom_weights: Optional[Dict[str, float]] = None,
 ) -> float:
-    w = (
-        custom_weights
-        if (custom_weights and abs(sum(custom_weights.values()) - 1.0) <= 0.05)
-        else VIDEO_DEFAULT_WEIGHTS
+    dims = (
+        "subject_fidelity",
+        "temporal_consistency",
+        "motion_naturalness",
+        "sop_adherence",
+        "commercial_polish",
     )
-    w_sf = float(w.get("subject_fidelity", 0.30))
-    w_tc = float(w.get("temporal_consistency", 0.25))
-    w_mn = float(w.get("motion_naturalness", 0.20))
-    w_sa = float(w.get("sop_adherence", 0.15))
-    w_cp = float(w.get("commercial_polish", 0.10))
+    use_custom = (
+        bool(custom_weights)
+        and all(float(v) >= 0.0 for v in custom_weights.values())
+        and any(k in custom_weights for k in dims)
+        and abs(sum(float(custom_weights.get(k, 0.0)) for k in dims) - 1.0) <= 0.05
+    )
+    w = custom_weights if use_custom else VIDEO_DEFAULT_WEIGHTS
+    assert w is not None
+    w_sf = float(w.get("subject_fidelity", 0.0 if use_custom else 0.30))
+    w_tc = float(w.get("temporal_consistency", 0.0 if use_custom else 0.25))
+    w_mn = float(w.get("motion_naturalness", 0.0 if use_custom else 0.20))
+    w_sa = float(w.get("sop_adherence", 0.0 if use_custom else 0.15))
+    w_cp = float(w.get("commercial_polish", 0.0 if use_custom else 0.10))
     w_sum = max(1e-6, w_sf + w_tc + w_mn + w_sa + w_cp)
     total = (
         rubric.subject_fidelity * w_sf

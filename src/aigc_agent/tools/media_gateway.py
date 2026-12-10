@@ -260,7 +260,7 @@ class OpenLuxClient:
         parts: List[Dict[str, Any]] = [{"text": prompt}]
         refs = list(reference_paths or [])
         for rp in refs:
-            if not rp.exists():
+            if not rp.is_file():
                 continue
             img = Image.open(rp).convert("RGB")
             img.thumbnail((1280, 1280))
@@ -407,8 +407,11 @@ class OpenLuxClient:
         candidates = [primary] + [m for m in fb_list if m != primary]
         all_refs = [Path(reference_image_path).expanduser().resolve()]
         for ep in extra_reference_image_paths or []:
-            p = Path(ep).expanduser().resolve()
-            if p.exists() and p not in all_refs:
+            ep_str = str(ep or "").strip()
+            if not ep_str:
+                continue
+            p = Path(ep_str).expanduser().resolve()
+            if p.is_file() and p not in all_refs:
                 all_refs.append(p)
         ref_path = all_refs[0]
         out_path = Path(output_path).expanduser().resolve()
@@ -488,6 +491,7 @@ class OpenLuxClient:
                         "output_path": str(out_path),
                         "mode": "i2i_multi" if len(all_refs) > 1 else "i2i",
                         "ref_count": len(all_refs),
+                        "aspect_ratio": ar,
                     }
                 except Exception as exc:
                     last_err = exc
