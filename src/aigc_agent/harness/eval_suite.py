@@ -375,6 +375,7 @@ async def run_l2_visual_capability_probes(
                 extra_refs.append(extra_person_anchor)
 
             try:
+                cost_before = costs.total_cost_usd
                 edit_kwargs: Dict[str, Any] = {
                     "prompt": full_prompt,
                     "reference_image_path": ref_path,
@@ -386,8 +387,7 @@ async def run_l2_visual_capability_probes(
                 if extra_refs:
                     edit_kwargs["extra_reference_image_paths"] = extra_refs
                 await client.edit_image(**edit_kwargs)
-                call_cost = costs.record_image(probe.probe_id, model_id, router)
-                rep_cost += call_cost
+                costs.record_image(probe.probe_id, model_id, router)
 
                 judge_res = await judge.evaluate_image(
                     reference_image_path=ref_path,
@@ -401,7 +401,10 @@ async def run_l2_visual_capability_probes(
                     task_goal=probe.goal,
                     acceptance_criteria=probe.acceptance_criteria,
                     user_prompt=probe.goal,
+                    cost_accumulator=costs,
+                    model_router=router,
                 )
+                rep_cost += max(0.0, costs.total_cost_usd - cost_before)
                 ar_ok = judge_res.deterministic.aspect_ratio_ok
                 ocr_ok = judge_res.deterministic.ocr_ok
                 issues = [f"{i.code}: {i.message}" for i in judge_res.issues]

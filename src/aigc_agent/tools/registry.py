@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import inspect
 import json
 import re
 from pathlib import Path
@@ -385,6 +386,36 @@ class UnifiedToolRegistry:
         self._definitions[definition.name] = definition
         self._handlers[definition.name] = handler
 
+    async def _run_comfy_with_lineage(self, tool_name: str, workflow_name: str, params: Dict[str, Any]) -> Dict[str, Any]:
+        if not self.comfy:
+            raise RuntimeError(f"ComfyUIWorkflowExecutor not configured for '{tool_name}'.")
+        async with self.media_sem:
+            sig = inspect.signature(self.comfy.run_workflow)
+            if "output_dir" in sig.parameters:
+                res = await self.comfy.run_workflow(workflow_name, params, output_dir=self.img_dir)
+            else:
+                res = await self.comfy.run_workflow(workflow_name, params)
+        task_id = str(params.get("_task_id") or tool_name)
+        artifact_path = str(res.get("path") or "") if isinstance(res, dict) else ""
+        if artifact_path and Path(artifact_path).is_file():
+            parent_id = str(params.get("_parent_one_id") or self.source_one_id)
+            node = LineageNode(
+                sku_key=self.wm.fact_sheet.product_key,
+                kind="image",
+                operation_type=f"comfy_{workflow_name}",
+                tool_id=tool_name,
+                model_id=f"comfyui:{workflow_name}",
+                parent_one_ids=[parent_id],
+                ancestor_one_ids=[self.source_one_id, parent_id],
+                step=self._next_step(),
+                artifact_path=artifact_path,
+            )
+            self.lineage.append(node)
+            res["one_id"] = node.one_id
+            self.wm.artifacts[task_id] = {"one_id": node.one_id, "path": artifact_path}
+        self.wm.add_message("tool", f"comfy:{workflow_name} executed")
+        return res
+
     def register_comfy_workflow(
         self,
         tool_name: str,
@@ -394,12 +425,7 @@ class UnifiedToolRegistry:
     ) -> None:
         """Dynamically compile a ComfyUI workflow JSON into an Agent-callable tool."""
         async def _comfy_handler(params: Dict[str, Any]) -> Dict[str, Any]:
-            if not self.comfy:
-                raise RuntimeError(f"ComfyUIWorkflowExecutor not configured for '{tool_name}'.")
-            async with self.media_sem:
-                res = await self.comfy.run_workflow(workflow_name, params)
-                self.wm.add_message("tool", f"comfy:{workflow_name} executed")
-                return res
+            return await self._run_comfy_with_lineage(tool_name, workflow_name, params)
 
         self.register_tool(
             ToolDefinition(
@@ -625,6 +651,8 @@ class UnifiedToolRegistry:
         )
         cost = self.costs.record_llm("generate_korean_copy", res["model"], res.get("usage") or {}, self.model_router)
         parsed = KoreanAIFieldsOutput.model_validate(res["data"])
+        copy_path = self.output_dir / "copy_fields.json"
+        copy_path.write_text(parsed.model_dump_json(indent=2), encoding="utf-8")
         node = LineageNode(
             sku_key=self.wm.fact_sheet.product_key,
             kind="text_json",
@@ -634,14 +662,19 @@ class UnifiedToolRegistry:
             parent_one_ids=[self.source_one_id],
             ancestor_one_ids=[self.source_one_id],
             step=self._next_step(),
-            artifact_path=str(self.output_dir / "ai_fields.json"),
+            artifact_path=str(copy_path),
         )
         self.lineage.append(node)
         out = parsed.model_dump()
         out["one_id"] = node.one_id
+        out["artifact_path"] = str(copy_path)
         out["model"] = res["model"]
         out["cost_usd"] = round(cost, 6)
-        self.wm.artifacts["copy_fields"] = {"one_id": node.one_id, "headline": parsed.ai_hero_headline_ko}
+        self.wm.artifacts["copy_fields"] = {
+            "one_id": node.one_id,
+            "path": str(copy_path),
+            "headline": parsed.ai_hero_headline_ko,
+        }
         self.wm.add_message("tool", f"generate_korean_copy -> title='{parsed.ai_title_ko}'")
         return out
 
@@ -1059,7 +1092,13 @@ class UnifiedToolRegistry:
             for k in ("expected_headline_ko", "headline_ko", "expected_subheadline_ko", "subheadline_ko"):
                 if params.get(k):
                     expected_lines.append(str(params[k]))
-        ocr_regions = await vlm_semantic_ocr(self.client, target_path, vlm_model=self.vlm_model)
+        ocr_regions = await vlm_semantic_ocr(
+            self.client,
+            target_path,
+            vlm_model=self.vlm_model,
+            cost_accumulator=self.costs,
+            model_router=self.model_router,
+        )
         ok, diffs = verify_track_b_ocr_regions(ocr_regions, expected_lines)
         if ok or not diffs:
             return {
@@ -1123,12 +1162,7 @@ class UnifiedToolRegistry:
         }
 
     async def _tool_comfy_layer_separation(self, params: Dict[str, Any]) -> Dict[str, Any]:
-        if not self.comfy:
-            raise RuntimeError("ComfyUIWorkflowExecutor not configured for comfy_layer_separation.")
-        async with self.media_sem:
-            res = await self.comfy.run_workflow("layer_separation", params)
-        self.wm.add_message("tool", "comfy_layer_separation executed")
-        return res
+        return await self._run_comfy_with_lineage("comfy_layer_separation", "layer_separation", params)
 
     async def _tool_ask_human(self, params: Dict[str, Any]) -> Dict[str, Any]:
         raw_qs = params.get("questions") or []

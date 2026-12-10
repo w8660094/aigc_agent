@@ -198,6 +198,7 @@ class SOPCompiler:
             "manifest_hash": loaded.manifest_hash[:12],
             "text_task_keys": sorted(loaded.evaluation_policy.text_tasks.keys()),
             "visual_archetype_keys": sorted(loaded.evaluation_policy.visual_archetypes.keys()),
+            "video_archetype_keys": sorted(loaded.evaluation_policy.video_archetypes.keys()),
             "unmappable_rules": draft.unmappable_rules,
             "draft": draft.model_dump(),
         }

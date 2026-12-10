@@ -169,6 +169,8 @@ async def vlm_semantic_ocr(
     client: OpenLuxClient,
     image_path: str | Path,
     vlm_model: Optional[str] = None,
+    cost_accumulator: Optional[Any] = None,
+    model_router: Optional[Any] = None,
 ) -> List[Dict[str, str]]:
     """Replicates Lovart POST /v1/context/vision/ocr returning semantic position descriptions."""
     uri = encode_image_data_uri(image_path, max_dim=1024, as_jpeg=True, jpeg_quality=88)
@@ -189,6 +191,10 @@ async def vlm_semantic_ocr(
             }
         ],
     )
+    if cost_accumulator is not None and model_router is not None:
+        cost_accumulator.record_llm(
+            "vlm_semantic_ocr", res.get("model") or vlm_model or "", res.get("usage") or {}, model_router
+        )
     regions = res["data"].get("regions") or []
     return [
         {

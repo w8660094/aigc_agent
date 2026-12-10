@@ -703,7 +703,7 @@ class SmallModelExecutor:
 
 
 class ComfyUIWorkflowExecutor:
-    """Pluggable stateless ComfyUI workflow executor (replicates Lovart layer-separation / Jaaz tool compiler)."""
+    """Pluggable ComfyUI workflow executor (submits /prompt, polls /history, downloads /view outputs)."""
 
     def __init__(self, base_url: Optional[str] = None, workflows_dir: Optional[str | Path] = None) -> None:
         self.base_url = (base_url or os.getenv("COMFYUI_BASE_URL") or "http://127.0.0.1:8188").rstrip("/")
@@ -730,7 +730,16 @@ class ComfyUIWorkflowExecutor:
             return {k: ComfyUIWorkflowExecutor._substitute_params(v, params) for k, v in obj.items()}
         return obj
 
-    async def run_workflow(self, workflow_name: str, params: Dict[str, Any]) -> Dict[str, Any]:
+    async def run_workflow(
+        self,
+        workflow_name: str,
+        params: Dict[str, Any],
+        *,
+        output_dir: Optional[str | Path] = None,
+        wait: bool = True,
+        poll_interval_sec: float = 1.0,
+        max_wait_sec: float = 180.0,
+    ) -> Dict[str, Any]:
         if not self.workflows_dir:
             raise RuntimeError("ComfyUI workflows_dir is not configured.")
         wf_path = self.workflows_dir / f"{workflow_name}.json"
@@ -738,7 +747,59 @@ class ComfyUIWorkflowExecutor:
             raise FileNotFoundError(f"ComfyUI workflow template not found: {wf_path}")
         raw_graph = json.loads(wf_path.read_text(encoding="utf-8"))
         workflow_graph = self._substitute_params(raw_graph, params)
+
         async with httpx.AsyncClient(timeout=180.0) as client:
             resp = await client.post(f"{self.base_url}/prompt", json={"prompt": workflow_graph})
             resp.raise_for_status()
-            return resp.json()
+            submit_data: Dict[str, Any] = resp.json()
+            prompt_id = submit_data.get("prompt_id")
+            if not wait or not prompt_id:
+                return submit_data
+
+            elapsed = 0.0
+            while elapsed < max_wait_sec:
+                hist_resp = await client.get(f"{self.base_url}/history/{prompt_id}")
+                hist_resp.raise_for_status()
+                hist_body = hist_resp.json()
+                entry = hist_body.get(prompt_id) if isinstance(hist_body, dict) else None
+                if isinstance(entry, dict):
+                    status_obj = entry.get("status") or {}
+                    status_str = str(status_obj.get("status_str") or "").lower()
+                    if status_str == "error":
+                        raise RuntimeError(f"ComfyUI workflow '{workflow_name}' ({prompt_id}) failed: {status_obj}")
+                    outputs = entry.get("outputs") or {}
+                    if outputs or status_obj.get("completed") is True:
+                        saved_paths: List[str] = []
+                        if output_dir is not None:
+                            out_root = Path(output_dir).expanduser().resolve()
+                            out_root.mkdir(parents=True, exist_ok=True)
+                            for node_out in outputs.values():
+                                if not isinstance(node_out, dict):
+                                    continue
+                                for img_meta in node_out.get("images") or []:
+                                    fname = img_meta.get("filename")
+                                    if not fname:
+                                        continue
+                                    view_resp = await client.get(
+                                        f"{self.base_url}/view",
+                                        params={
+                                            "filename": fname,
+                                            "subfolder": img_meta.get("subfolder", ""),
+                                            "type": img_meta.get("type", "output"),
+                                        },
+                                    )
+                                    view_resp.raise_for_status()
+                                    dst = out_root / f"{workflow_name}_{Path(str(fname)).name}"
+                                    dst.write_bytes(view_resp.content)
+                                    saved_paths.append(str(dst))
+                        return {
+                            "prompt_id": prompt_id,
+                            "workflow": workflow_name,
+                            "status": "completed",
+                            "path": saved_paths[0] if saved_paths else "",
+                            "output_paths": saved_paths,
+                            "outputs": outputs,
+                        }
+                await asyncio.sleep(poll_interval_sec)
+                elapsed += poll_interval_sec
+        raise TimeoutError(f"ComfyUI workflow '{workflow_name}' ({prompt_id}) timed out after {max_wait_sec}s")

@@ -9,9 +9,11 @@ from pathlib import Path
 from typing import Any, Dict, List
 
 import httpx
+import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 
+from aigc_agent.coupang_pack import load_coupang_product_pack
 from aigc_agent.judge.text_eval_suite import COUPANG_SAMPLE_FACTS
 from aigc_agent.memory.session import ThreadSessionStore
 from aigc_agent.memory.store import LongTermMemoryStore, WorkingMemory
@@ -838,3 +840,409 @@ def test_round2_all_builtin_category_skills_expose_modern_tools() -> None:
         sk = reg.get(name)
         missing = required - set(sk.tool_policy.allowed_tools)
         assert not missing, f"Skill '{name}' missing built-in tools in allowed_tools: {missing}"
+
+
+def test_round3_comfyui_full_poll_and_download_workflow(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Round 3: ComfyUIWorkflowExecutor must submit /prompt, poll /history/{id}, and download output via /view."""
+    import httpx
+    from aigc_agent.tools.media_gateway import ComfyUIWorkflowExecutor
+
+    wf_dir = tmp_path / "workflows"
+    wf_dir.mkdir()
+    (wf_dir / "bg_clean.json").write_text(
+        json.dumps({"1": {"inputs": {"image": "{{image_path}}"}}}),
+        encoding="utf-8",
+    )
+    png_bytes = _make_png_bytes()
+    seen_urls: list[str] = []
+
+    class _LocalComfyTransport(httpx.AsyncBaseTransport):
+        def __init__(self) -> None:
+            self.polls = 0
+
+        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+            seen_urls.append(f"{request.method} {request.url.path}")
+            if request.url.path == "/prompt":
+                return httpx.Response(200, json={"prompt_id": "pid_123"})
+            if request.url.path == "/history/pid_123":
+                self.polls += 1
+                if self.polls == 1:
+                    return httpx.Response(200, json={})
+                return httpx.Response(
+                    200,
+                    json={
+                        "pid_123": {
+                            "status": {"status_str": "success", "completed": True},
+                            "outputs": {
+                                "9": {
+                                    "images": [
+                                        {"filename": "clean_0001.png", "subfolder": "", "type": "output"}
+                                    ]
+                                }
+                            },
+                        }
+                    },
+                )
+            if request.url.path == "/view":
+                return httpx.Response(200, content=png_bytes, headers={"content-type": "image/png"})
+            return httpx.Response(404)
+
+    orig_client = httpx.AsyncClient
+
+    def _patched_client(*args, **kwargs):
+        kwargs["transport"] = _LocalComfyTransport()
+        return orig_client(*args, **kwargs)
+
+    monkeypatch.setattr(httpx, "AsyncClient", _patched_client)
+
+    out_dir = tmp_path / "comfy_out"
+    executor = ComfyUIWorkflowExecutor("http://127.0.0.1:8188", wf_dir)
+    res = asyncio.run(
+        executor.run_workflow(
+            "bg_clean",
+            {"image_path": "in.png"},
+            output_dir=out_dir,
+            wait=True,
+            poll_interval_sec=0.01,
+            max_wait_sec=5.0,
+        )
+    )
+    assert res["status"] == "completed"
+    assert res["prompt_id"] == "pid_123"
+    assert res["path"] and Path(res["path"]).is_file()
+    assert Path(res["path"]).read_bytes() == png_bytes
+    assert "POST /prompt" in seen_urls
+    assert "GET /history/pid_123" in seen_urls
+    assert "GET /view" in seen_urls
+
+
+def test_round3_required_operators_enforced_across_all_three_judges(tmp_path: Path) -> None:
+    """Round 3: SOP `required_operators` must fail-closed with MISSING_REQUIRED_JUDGE_OPERATOR in Image/Text/Video Judges."""
+    from aigc_agent.judge.image_judge import AutoJudgeEngine
+    from aigc_agent.judge.text_judge import TextAutoJudgeEngine
+    from aigc_agent.judge.video_judge import VideoAutoJudgeEngine
+    from aigc_agent.sop.spec import TextTaskEvalSpec, VideoEvalSpec, VisualEvalSpec
+
+    class _NeverCalledClient:
+        async def chat_json(self, **kwargs):
+            raise AssertionError("LLM/VLM should be short-circuited or not override required_operators veto")
+
+    # 1. TextAutoJudgeEngine
+    t_judge = TextAutoJudgeEngine(_NeverCalledClient())  # type: ignore[arg-type]
+    t_res = asyncio.run(
+        t_judge.evaluate_text(
+            task_type="title",
+            generated_output="매트 블랙 헤어집게핀 4종 데일리 세트",
+            source_facts={"title_raw": "매트 블랙 헤어집게핀 4종"},
+            sop_spec=TextTaskEvalSpec(required_operators=["op_custom_enterprise_legal_veto"]),
+        )
+    )
+    assert t_res.passed is False
+    assert t_res.score == 0.0
+    assert any(i.code == "MISSING_REQUIRED_JUDGE_OPERATOR" for i in t_res.issues)
+
+    # 2. Image AutoJudgeEngine
+    img = tmp_path / "img.png"
+    img.write_bytes(_make_png_bytes())
+    fact_sheet, _ = load_coupang_product_pack(SAMPLE_JSON, img)
+    i_judge = AutoJudgeEngine(_NeverCalledClient())  # type: ignore[arg-type]
+    i_res = asyncio.run(
+        i_judge.evaluate_image(
+            reference_image_path=img,
+            generated_image_path=img,
+            fact_sheet=fact_sheet,
+            archetype="hero_multi_item",
+            run_ocr_gate=False,
+            sop_visual_spec=VisualEvalSpec(required_operators=["op_visual_brand_watermark_guard"]),
+        )
+    )
+    assert i_res.passed is False
+    assert i_res.score == 0.0
+    assert any(i.code == "MISSING_REQUIRED_JUDGE_OPERATOR" for i in i_res.issues)
+
+    # 3. VideoAutoJudgeEngine (offline synthetic mp4 via ffmpeg)
+    import subprocess
+    from aigc_agent.judge.video_critic import get_ffmpeg_binary
+
+    mp4 = tmp_path / "silent.mp4"
+    subprocess.run(
+        [
+            get_ffmpeg_binary(),
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=ivory:s=256x256:d=3",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            str(mp4),
+        ],
+        check=True,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    v_judge = VideoAutoJudgeEngine(_NeverCalledClient())  # type: ignore[arg-type]
+    v_res = asyncio.run(
+        v_judge.evaluate_video(
+            reference_image_path=img,
+            video_path=mp4,
+            fact_sheet=fact_sheet,
+            archetype="product_loop",
+            sop_video_spec=VideoEvalSpec(required_operators=["op_video_logo_guard"]),
+            work_dir=tmp_path / "vid_qa",
+        )
+    )
+    assert v_res.passed is False
+    assert v_res.score == 0.0
+    assert any(i.code == "MISSING_REQUIRED_JUDGE_OPERATOR" for i in v_res.issues)
+
+
+def test_round3_judge_and_ocr_cost_accumulator_metering(tmp_path: Path) -> None:
+    """Round 3: AutoJudgeEngine, TextAutoJudgeEngine, and vlm_semantic_ocr must record LLM spend into CostAccumulator."""
+    from aigc_agent.judge.critics import vlm_semantic_ocr
+    from aigc_agent.judge.image_judge import AutoJudgeEngine
+    from aigc_agent.judge.text_judge import TextAutoJudgeEngine
+    from aigc_agent.sop.spec import TextTaskEvalSpec
+    from aigc_agent.tools.model_router import CostAccumulator, ModelCatalogRouter
+
+    class _MeteredClient:
+        async def chat_json(self, **kwargs):
+            sys_msg = str((kwargs.get("messages") or [{}])[0].get("content", ""))
+            if "OCR" in sys_msg:
+                return {
+                    "model": "gemini-3.1-pro-preview",
+                    "data": {"regions": [{"text": "무광 블랙", "position_description": "top-left"}]},
+                    "usage": {"prompt_tokens": 500, "completion_tokens": 100},
+                }
+            if "Text Auto-Judge" in sys_msg:
+                return {
+                    "model": "gemini-3.1-pro-preview",
+                    "data": {
+                        "fact_grounding": 5,
+                        "sop_adherence": 5,
+                        "distinctiveness_and_info_density": 4,
+                        "tone_and_fluency": 5,
+                        "conciseness_and_clarity": 5,
+                        "semantic_vetoes_triggered": [],
+                        "defects": [],
+                        "overall_comment": "clean",
+                    },
+                    "usage": {"prompt_tokens": 600, "completion_tokens": 150},
+                }
+            return {
+                "model": "gemini-3.1-pro-preview",
+                "data": {
+                    "subject_fidelity": 5,
+                    "archetype_execution": 5,
+                    "layout_and_composition": 5,
+                    "cleanliness_and_zero_contamination": 5,
+                    "commercial_polish": 5,
+                    "issues": [],
+                    "suggested_fix": "",
+                },
+                "usage": {"prompt_tokens": 1000, "completion_tokens": 200},
+            }
+
+    client = _MeteredClient()
+    router = ModelCatalogRouter()
+    costs = CostAccumulator()
+    img = tmp_path / "img.png"
+    img.write_bytes(_make_png_bytes())
+    fact_sheet, _ = load_coupang_product_pack(SAMPLE_JSON, img)
+
+    asyncio.run(vlm_semantic_ocr(client, img, cost_accumulator=costs, model_router=router))  # type: ignore[arg-type]
+    asyncio.run(
+        TextAutoJudgeEngine(client).evaluate_text(  # type: ignore[arg-type]
+            task_type="title",
+            generated_output="매트 블랙 헤어집게핀 4종 데일리 세트",
+            source_facts={"title_raw": "매트 블랙 헤어집게핀 4종"},
+            sop_spec=TextTaskEvalSpec(required_language="ko"),
+            cost_accumulator=costs,
+            model_router=router,
+        )
+    )
+    asyncio.run(
+        AutoJudgeEngine(client).evaluate_image(  # type: ignore[arg-type]
+            reference_image_path=img,
+            generated_image_path=img,
+            fact_sheet=fact_sheet,
+            archetype="hero_multi_item",
+            run_ocr_gate=False,
+            cost_accumulator=costs,
+            model_router=router,
+        )
+    )
+
+    assert costs.llm_calls == 3
+    assert costs.total_cost_usd > 0.0
+    phases = {b["phase"] for b in costs.breakdown}
+    assert "vlm_semantic_ocr" in phases
+    assert "text_judge_title" in phases
+    assert "image_judge_hero_multi_item" in phases
+
+
+def test_round3_copy_fields_real_file_and_forbid_text_mode(tmp_path: Path) -> None:
+    """Round 3: generate_korean_copy writes copy_fields.json matching LineageNode (not dangling ai_fields.json),
+    and typography_mode='none' sets forbid_text=True on AutoJudgeEngine."""
+    from aigc_agent.memory.store import LongTermMemoryStore
+    from aigc_agent.orchestrator import DAGReActOrchestrator
+    from aigc_agent.planner import ExecutionPlan, PlanTask
+
+    seen_forbid_flags: list[bool] = []
+
+    class _Client:
+        async def chat_json(self, **kwargs):
+            return {
+                "model": "gemini-3.1-pro-preview",
+                "data": {
+                    "platform": "coupang",
+                    "product_id": "6561756988",
+                    "ai_title_ko": "엑스비지 무광 집게핀 4종 세트 블랙 데일리 머리핀",
+                    "ai_title_zh": "엑스비지 哑光抓夹4件套 黑色日常发夹",
+                    "ai_summary_ko": "무광 마감의 블랙 플라스틱 집게핀 4종 세트예요.",
+                    "ai_selling_points_ko": [
+                        "무광 블랙 마감으로 단정한 인상을 줘요.",
+                        "서로 다른 4가지 디자인이 한 세트로 구성되어 있어요.",
+                        "플라스틱 소재로 일상 스타일링에 활용하기 좋아요.",
+                    ],
+                    "ai_video_script_15s_ko": {"duration_sec": 15, "aspect": "1:1", "scenes": [], "note": ""},
+                    "ai_hero_headline_ko": "무광 블랙 집게핀 4종",
+                    "ai_hero_subheadline_ko": "데일리 4가지 디자인",
+                    "missing_data_guard_notes_ko": [],
+                },
+                "usage": {"prompt_tokens": 100, "completion_tokens": 100},
+            }
+
+        async def edit_image(self, prompt: str, reference_image_path, output_path, **kwargs):
+            Path(output_path).write_bytes(_make_png_bytes())
+            return {"model": "gemini-3-pro-image-preview", "path": str(output_path)}
+
+    ref_img = tmp_path / "ref.png"
+    ref_img.write_bytes(_make_png_bytes())
+    mem = LongTermMemoryStore(tmp_path / "mem.db")
+    orch = DAGReActOrchestrator(
+        client=_Client(),  # type: ignore[arg-type]
+        skill_registry=SkillRegistry(REPO_ROOT / "skills"),
+        memory_store=mem,
+    )
+
+    orig_eval = orch.auto_judge.evaluate_image
+
+    async def _spy_eval(*args, **kwargs):
+        seen_forbid_flags.append(bool(kwargs.get("forbid_text")))
+        # Return passing AutoJudgeResult without calling VLM
+        from aigc_agent.judge.image_judge import AutoJudgeResult, DeterministicImageChecks, RubricScores
+
+        return AutoJudgeResult(
+            archetype=kwargs.get("archetype", "hero_multi_item"),
+            passed=True,
+            score=0.95,
+            deterministic=DeterministicImageChecks(),
+            rubric=RubricScores(
+                subject_fidelity=5,
+                archetype_execution=5,
+                layout_and_composition=5,
+                cleanliness_and_zero_contamination=5,
+                commercial_polish=5,
+            ),
+        )
+
+    orch.auto_judge.evaluate_image = _spy_eval  # type: ignore[method-assign]
+    plan = ExecutionPlan(
+        plan_summary="Copy + textless image test",
+        tasks=[
+            PlanTask(task_id="copy", title="Korean Copy", goal="copy", tool_name="generate_korean_copy", params={}),
+            PlanTask(
+                task_id="clean_img",
+                title="Clean Studio Image",
+                goal="clean product scene without any text",
+                tool_name="generate_image",
+                typography_mode="none",
+                params={"prompt": "clean marble scene, zero text"},
+            ),
+        ],
+    )
+    out_dir = tmp_path / "out"
+    res = asyncio.run(
+        orch.execute_complex_prompt(
+            user_prompt="Generate copy and a textless studio shot",
+            product_json_path=SAMPLE_JSON,
+            main_image_path=ref_img,
+            output_dir=out_dir,
+            prebuilt_plan=plan,
+            enable_progressive_routing=False,
+        )
+    )
+    assert res["status"] == "completed"
+    copy_file = out_dir / "copy_fields.json"
+    assert copy_file.is_file()
+    assert not (out_dir / "ai_fields.json").exists()
+    lineage = json.loads((out_dir / "lineage.json").read_text(encoding="utf-8"))
+    copy_nodes = [n for n in lineage if n["operation_type"] == "generate_korean_copy"]
+    assert len(copy_nodes) == 1 and copy_nodes[0]["artifact_path"] == str(copy_file)
+    assert seen_forbid_flags == [True]
+
+
+def test_round3_l1_safety_errors_surfaced_evolver_fresh_db_and_batch_traversal(tmp_path: Path) -> None:
+    """Round 3:
+    1) L1 safety/watermark operator surfaces microservice errors explicitly (warning vs fail-closed blocker).
+    2) SkillSelfEvolver.scan_and_propose() works on a brand-new SQLite DB without prior LongTermMemoryStore init.
+    3) AsyncBatchRunner rejects path-traversal sku_id values.
+    """
+    from aigc_agent.batch_runner import AsyncBatchRunner, BatchSKUItem
+    from aigc_agent.judge.l1_operators import make_visual_safety_and_watermark_operator
+    from aigc_agent.judge.operators import JudgeExecutionContext
+    from aigc_agent.sop.skill_evolver import SkillSelfEvolver
+
+    class _FailingSmallModel:
+        async def invoke(self, model_name: str, payload: dict):
+            raise RuntimeError(f"endpoint {model_name} unreachable")
+
+    img = tmp_path / "img.png"
+    img.write_bytes(_make_png_bytes())
+    fact_sheet, _ = load_coupang_product_pack(SAMPLE_JSON, img)
+    ctx = JudgeExecutionContext(
+        reference_image_path=img,
+        generated_image_path=img,
+        fact_sheet=fact_sheet,
+    )
+
+    # Default fail-open: emits warnings, does not veto
+    _, h_open = make_visual_safety_and_watermark_operator(
+        small_model_executor=_FailingSmallModel(),  # type: ignore[arg-type]
+        fail_closed_on_error=False,
+    )
+    out_open = asyncio.run(h_open(ctx))
+    assert out_open.passed is True
+    assert {i.code for i in out_open.issues} == {"L1_NSFW_SERVICE_ERROR", "L1_WATERMARK_SERVICE_ERROR"}
+    assert all(i.severity == "warning" for i in out_open.issues)
+
+    # Strict fail-closed: emits blockers and triggers veto
+    _, h_closed = make_visual_safety_and_watermark_operator(
+        small_model_executor=_FailingSmallModel(),  # type: ignore[arg-type]
+        fail_closed_on_error=True,
+    )
+    out_closed = asyncio.run(h_closed(ctx))
+    assert out_closed.passed is False
+    assert out_closed.veto_triggered is True
+    assert all(i.severity == "blocker" for i in out_closed.issues)
+
+    # Fresh DB scan_and_propose must not crash with `no such table: skill_evolve_signals`
+    evolver = SkillSelfEvolver(tmp_path / "brand_new_dir" / "fresh.db", SkillRegistry(REPO_ROOT / "skills"))
+    proposals = asyncio.run(evolver.scan_and_propose())
+    assert proposals == []
+
+    # AsyncBatchRunner rejects unsafe traversal sku_id
+    class _GuardRuntime:
+        async def run_product_enrichment(self, *args, **kwargs):
+            raise AssertionError("Should never execute for unsafe sku_id")
+
+    runner = AsyncBatchRunner(runtime=_GuardRuntime(), output_root=tmp_path / "batch_out")  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="Unsafe sku_id"):
+        asyncio.run(
+            runner.run_batch(
+                [BatchSKUItem(sku_id="../escape", product_json_path=SAMPLE_JSON, main_image_path=img)]
+            )
+        )

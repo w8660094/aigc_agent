@@ -4,7 +4,6 @@ import asyncio
 import json
 import subprocess
 from pathlib import Path
-from unittest.mock import AsyncMock
 
 import pytest
 from PIL import Image, ImageDraw
@@ -218,14 +217,22 @@ def test_four_tier_memory_and_batch_resume(tmp_path: Path) -> None:
         done_sku.mkdir(parents=True)
         (done_sku / "ai_fields.json").write_text(json.dumps({"needs_human_review": False}), encoding="utf-8")
 
-        fake_runtime = AsyncMock()
-        runner = AsyncBatchRunner(runtime=fake_runtime, output_root=out_root, max_concurrency=2)
+        class _MustNotExecuteRuntime:
+            def __init__(self) -> None:
+                self.invocations = 0
+
+            async def run_product_enrichment(self, *args, **kwargs):
+                self.invocations += 1
+                raise AssertionError("Already-passed SKU should have been skipped without calling runtime")
+
+        guard_runtime = _MustNotExecuteRuntime()
+        runner = AsyncBatchRunner(runtime=guard_runtime, output_root=out_root, max_concurrency=2)
         summary = await runner.run_batch(
             [BatchSKUItem(sku_id="sku_done", product_json_path=SAMPLE_JSON, main_image_path=SAMPLE_IMG)],
             typography_mode=TypographyMode.TRACK_A_VECTOR,
             force=False,
         )
         assert summary["skipped_passed"] == 1
-        assert fake_runtime.run_product_enrichment.call_count == 0
+        assert guard_runtime.invocations == 0
 
     asyncio.run(_run_ltm_and_batch())

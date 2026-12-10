@@ -113,7 +113,11 @@ class AsyncBatchRunner:
                     budget_halted = True
 
         async def _process_one(item: BatchSKUItem) -> Dict[str, Any]:
-            sku_dir = self.output_root / item.sku_id
+            if not item.sku_id or "/" in item.sku_id or "\\" in item.sku_id or item.sku_id in (".", ".."):
+                raise ValueError(f"Unsafe sku_id for batch output directory: '{item.sku_id}'")
+            sku_dir = (self.output_root / item.sku_id).resolve()
+            if sku_dir.parent != self.output_root:
+                raise ValueError(f"Unsafe sku_id path traversal detected: '{item.sku_id}'")
             if not force and self._is_already_passed(sku_dir):
                 return {
                     "sku_id": item.sku_id,

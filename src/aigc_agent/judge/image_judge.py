@@ -548,7 +548,13 @@ class AutoJudgeEngine:
         if cache_key in self._ocr_cache:
             regions = list(self._ocr_cache[cache_key])
         else:
-            regions = await vlm_semantic_ocr(ctx.client, ctx.generated_image_path, vlm_model=ctx.vlm_model)
+            regions = await vlm_semantic_ocr(
+                ctx.client,
+                ctx.generated_image_path,
+                vlm_model=ctx.vlm_model,
+                cost_accumulator=ctx.cost_accumulator,
+                model_router=ctx.model_router,
+            )
             if len(self._ocr_cache) >= 256:
                 self._ocr_cache.pop(next(iter(self._ocr_cache)))
             self._ocr_cache[cache_key] = list(regions)
@@ -684,6 +690,13 @@ class AutoJudgeEngine:
             ],
             temperature=0.0,
         )
+        if ctx.cost_accumulator is not None and ctx.model_router is not None:
+            ctx.cost_accumulator.record_llm(
+                f"image_judge_{ctx.archetype}",
+                res.get("model") or ctx.vlm_model or "",
+                res.get("usage") or {},
+                ctx.model_router,
+            )
         d = res["data"] if isinstance(res.get("data"), dict) else {}
         ctx.shared["judge_model"] = str(res.get("model") or "")
         r_raw = d.get("rubric")
@@ -837,6 +850,8 @@ class AutoJudgeEngine:
         acceptance_criteria: Optional[List[str]] = None,
         user_prompt: str = "",
         sop_visual_spec: Optional[VisualEvalSpec] = None,
+        cost_accumulator: Optional[Any] = None,
+        model_router: Optional[Any] = None,
     ) -> AutoJudgeResult:
         eff_ar = (
             expected_aspect_ratio
@@ -859,6 +874,8 @@ class AutoJudgeEngine:
             client=self.client,
             vlm_model=self.vlm_model,
             sop_visual_spec=sop_visual_spec,
+            cost_accumulator=cost_accumulator,
+            model_router=model_router,
         )
         pipe = await self.registry.run_pipeline(ctx, pass_score_threshold=pass_threshold)
         det: DeterministicImageChecks = ctx.shared.get("deterministic") or DeterministicImageChecks()

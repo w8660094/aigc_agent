@@ -9,10 +9,13 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
-from aigc_agent.tools.media_gateway import OpenLuxClient
+from aigc_agent.harness.genome import HarnessArchive
+from aigc_agent.judge.l1_operators import register_default_l1_text_operators, register_default_l1_visual_operators
+from aigc_agent.kb.store import KnowledgeBaseRegistry
 from aigc_agent.memory.store import LongTermMemoryStore, SemanticMemoryItem
 from aigc_agent.orchestrator import DAGReActOrchestrator
 from aigc_agent.sop.skill_engine import SkillRegistry
+from aigc_agent.tools.media_gateway import OpenLuxClient
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -34,6 +37,8 @@ async def main() -> None:
     parser.add_argument("--product-json", type=Path, default=DEFAULT_PRODUCT_JSON)
     parser.add_argument("--main-image", type=Path, default=DEFAULT_PRODUCT_IMG)
     parser.add_argument("--output-dir", type=Path, default=REPO_ROOT / "data/outputs/complex-dag-demo")
+    parser.add_argument("--enable-item-understanding", action="store_true", default=False)
+    parser.add_argument("--enable-user-profiling", action="store_true", default=False)
     args = parser.parse_args()
 
     memory = LongTermMemoryStore(REPO_ROOT / "data/memory.db")
@@ -48,16 +53,27 @@ async def main() -> None:
         )
     )
 
+    kb_root = REPO_ROOT / "knowledge_base"
+    kb = KnowledgeBaseRegistry(kb_root) if kb_root.exists() else None
+    harness_archive = HarnessArchive(REPO_ROOT / "data/harness_archive")
+
     orch = DAGReActOrchestrator(
         client=OpenLuxClient(),
         skill_registry=SkillRegistry(REPO_ROOT / "skills"),
         memory_store=memory,
+        harness_archive=harness_archive,
+        kb_registry=kb,
     )
+    register_default_l1_visual_operators(orch.auto_judge)
+    register_default_l1_text_operators(orch.text_auto_judge)
+
     summary = await orch.execute_complex_prompt(
         user_prompt=args.prompt,
         product_json_path=args.product_json,
         main_image_path=args.main_image,
         output_dir=args.output_dir,
+        enable_item_understanding=args.enable_item_understanding,
+        enable_user_profiling=args.enable_user_profiling,
     )
     print("\n=== DYNAMIC DAG + REACT COMPLETE ===")
     print("Plan Summary      :", summary["plan"]["plan_summary"])

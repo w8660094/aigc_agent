@@ -466,11 +466,12 @@ def make_visual_safety_and_watermark_operator(
     operator_id: str = "op_visual_l1_safety_and_watermark",
     nsfw_threshold: float = 0.70,
     watermark_threshold: float = 0.75,
+    fail_closed_on_error: bool = False,
 ) -> Tuple[JudgeOperatorSpec, Any]:
     """L1 pluggable NSFW / Watermark hard-veto operator backed by SmallModelExecutor when available."""
 
     async def _handler(ctx: JudgeExecutionContext) -> JudgeOperatorOutput:
-        if small_model_executor is None or not ctx.generated_image_path.exists():
+        if small_model_executor is None or not ctx.generated_image_path.is_file():
             return JudgeOperatorOutput(
                 operator_id=operator_id,
                 role="hard_veto",
@@ -497,6 +498,14 @@ def make_visual_safety_and_watermark_operator(
                 )
         except Exception as exc:
             meta["nsfw_error"] = str(exc)
+            issues.append(
+                CriticIssue(
+                    code="L1_NSFW_SERVICE_ERROR",
+                    severity="blocker" if fail_closed_on_error else "warning",
+                    field="safety",
+                    message=f"L1 NSFW microservice call failed: {exc}",
+                )
+            )
 
         try:
             wm_res = await small_model_executor.invoke(
@@ -515,8 +524,16 @@ def make_visual_safety_and_watermark_operator(
                 )
         except Exception as exc:
             meta["watermark_error"] = str(exc)
+            issues.append(
+                CriticIssue(
+                    code="L1_WATERMARK_SERVICE_ERROR",
+                    severity="blocker" if fail_closed_on_error else "warning",
+                    field="cleanliness",
+                    message=f"L1 watermark microservice call failed: {exc}",
+                )
+            )
 
-        veto = bool(issues)
+        veto = any(i.severity == "blocker" for i in issues)
         return JudgeOperatorOutput(
             operator_id=operator_id,
             role="hard_veto",

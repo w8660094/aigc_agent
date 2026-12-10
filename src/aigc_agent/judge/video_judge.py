@@ -168,6 +168,8 @@ class VideoJudgeContext:
         client: Any = None,
         vlm_model: Optional[str] = None,
         small_model_executor: Optional[SmallModelExecutor] = None,
+        cost_accumulator: Optional[Any] = None,
+        model_router: Optional[Any] = None,
     ) -> None:
         self.reference_image_path = Path(reference_image_path).expanduser().resolve()
         self.video_path = Path(video_path).expanduser().resolve()
@@ -180,6 +182,8 @@ class VideoJudgeContext:
         self.client = client
         self.vlm_model = vlm_model
         self.small_model_executor = small_model_executor
+        self.cost_accumulator = cost_accumulator
+        self.model_router = model_router
         self.shared: Dict[str, Any] = {}
 
 
@@ -280,6 +284,36 @@ class VideoJudgeOperatorRegistry:
         w_den = 0.0
         score_cap = 1.0
         any_scorer_failed = False
+
+        # Enforce SOP required_operators strictly (fail-fast & fail-closed before expensive L1/L2 calls!)
+        active_ids = {s.operator_id for s in specs}
+        for req_id in list(ctx.sop_video_spec.required_operators or []):
+            if req_id and req_id not in active_ids:
+                vetoed_by.append(f"missing_required_operator:{req_id}")
+                score_cap = 0.0
+                all_issues.append(
+                    CriticIssue(
+                        code="MISSING_REQUIRED_JUDGE_OPERATOR",
+                        severity="blocker",
+                        field="judge_registry",
+                        message=f"SOP requires video judge operator '{req_id}', which is not registered or enabled for archetype '{ctx.archetype}'.",
+                    )
+                )
+                fixes.append(f"Register and enable required video judge operator '{req_id}'.")
+
+        if vetoed_by:
+            return VideoAutoJudgeResult(
+                archetype=ctx.archetype,
+                passed=False,
+                score=0.0,
+                probe=VideoProbeInfo(),
+                vetoed_by=vetoed_by,
+                short_circuited_by=vetoed_by[0],
+                operator_outputs=outputs,
+                issues=all_issues,
+                suggested_fix=" | ".join(dict.fromkeys(fixes)),
+                judge_model="",
+            )
 
         for spec in specs:
             handler = self._handlers[spec.operator_id]
@@ -648,6 +682,13 @@ class VideoAutoJudgeEngine:
             ],
             temperature=0.0,
         )
+        if ctx.cost_accumulator is not None and ctx.model_router is not None:
+            ctx.cost_accumulator.record_llm(
+                f"video_judge_{ctx.archetype}",
+                res.get("model") or ctx.vlm_model or "",
+                res.get("usage") or {},
+                ctx.model_router,
+            )
         d = res["data"]
         ctx.shared["judge_model"] = str(res.get("model") or "")
         r_raw = d.get("rubric") or {}
@@ -688,6 +729,8 @@ class VideoAutoJudgeEngine:
         work_dir: Optional[Path] = None,
         task_goal: str = "",
         user_prompt: str = "",
+        cost_accumulator: Optional[Any] = None,
+        model_router: Optional[Any] = None,
     ) -> VideoAutoJudgeResult:
         ctx = VideoJudgeContext(
             reference_image_path=Path(reference_image_path),
@@ -701,5 +744,7 @@ class VideoAutoJudgeEngine:
             client=self.client,
             vlm_model=self.vlm_model,
             small_model_executor=self.small_model_executor,
+            cost_accumulator=cost_accumulator,
+            model_router=model_router,
         )
         return await self.registry.run_pipeline(ctx)

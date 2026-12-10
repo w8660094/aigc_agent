@@ -89,9 +89,18 @@ class SkillSelfEvolver:
         self.skills = skill_registry
 
     async def init_schema(self) -> None:
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
         async with aiosqlite.connect(self.db_path) as db:
             await db.executescript(
                 """
+                CREATE TABLE IF NOT EXISTS skill_evolve_signals (
+                    signal_id    TEXT PRIMARY KEY,
+                    skill_name   TEXT NOT NULL,
+                    pattern_key  TEXT NOT NULL,
+                    description  TEXT NOT NULL,
+                    sku_key      TEXT NOT NULL,
+                    created_at   TEXT NOT NULL
+                );
                 CREATE TABLE IF NOT EXISTS skill_evolution_proposals (
                     proposal_id           TEXT PRIMARY KEY,
                     skill_name            TEXT NOT NULL,

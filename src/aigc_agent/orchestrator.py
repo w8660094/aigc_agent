@@ -293,6 +293,7 @@ class DAGReActOrchestrator:
             remaining_auto_corrections={
                 "text": effective_max_corrections,
                 "image": effective_max_corrections,
+                "video": effective_max_corrections,
             },
         )
         log_event(
@@ -570,7 +571,7 @@ class DAGReActOrchestrator:
                         {
                             k: v
                             for k, v in result.items()
-                            if k not in ("one_id", "model", "cost_usd", "qc_passed", "qc_score")
+                            if k not in ("one_id", "artifact_path", "model", "cost_usd", "qc_passed", "qc_score")
                         }
                     )
                     verdict = verify_korean_text_fields(parsed, fact_sheet)
@@ -593,6 +594,8 @@ class DAGReActOrchestrator:
                         raw_reviews=eff_reviews,
                         task_goal=task.goal,
                         user_prompt=user_prompt,
+                        cost_accumulator=costs,
+                        model_router=self.model_router,
                     )
                     result["text_judge_vetoed_by"] = t_judge_res.vetoed_by
                     if t_judge_res.rubric is not None:
@@ -616,6 +619,8 @@ class DAGReActOrchestrator:
                             work_dir=out_root / "ai_videos" / f"{task.task_id}_qa_try{attempt}",
                             task_goal=task.goal,
                             user_prompt=user_prompt,
+                            cost_accumulator=costs,
+                            model_router=self.model_router,
                         )
                         result["video_probe"] = v_judge_res.probe.model_dump()
                         result["video_contact_sheet_path"] = v_judge_res.contact_sheet_path
@@ -671,10 +676,14 @@ class DAGReActOrchestrator:
                         else:
                             archetype = self._infer_task_archetype(task, cur_params)
                             sop_visual_spec = skill_bundle.merged_evaluation_policy.resolve_visual_spec(archetype)
+                            is_textless_mode = task.typography_mode == "none"
+                            forbid_text_flag = is_textless_mode or (
+                                task.typography_mode == "track_a_vector" and cur_tool == "generate_image"
+                            )
                             should_ocr = (
                                 enable_track_b_ocr_gate
                                 and cur_tool != "render_vector_overlay"
-                                and task.typography_mode == "track_b_native"
+                                and (task.typography_mode == "track_b_native" or is_textless_mode)
                             )
                             judge_res = await self.auto_judge.evaluate_image(
                                 reference_image_path=critic_ref,
@@ -687,12 +696,14 @@ class DAGReActOrchestrator:
                                     else (sop_visual_spec.required_aspect_ratio or effective_default_ar)
                                 ),
                                 expected_lines=exp_lines,
-                                forbid_text=False,
+                                forbid_text=forbid_text_flag,
                                 run_ocr_gate=should_ocr,
                                 task_goal=task.goal,
                                 acceptance_criteria=task.acceptance_criteria,
                                 user_prompt=user_prompt,
                                 sop_visual_spec=sop_visual_spec,
+                                cost_accumulator=costs,
+                                model_router=self.model_router,
                             )
                             if judge_res.deterministic.ocr_checked:
                                 result["ocr_regions"] = judge_res.deterministic.ocr_regions
@@ -740,6 +751,12 @@ class DAGReActOrchestrator:
 
                 # --- Autonomous Micro-ReAct Repair Decision ---
                 remaining = (max_retries + 1) - attempt
+                budget_bucket = (
+                    "text"
+                    if cur_tool in ("generate_korean_copy", "generate_text_artifact")
+                    else ("video" if cur_tool == "generate_video" else "image")
+                )
+                wm.remaining_auto_corrections[budget_bucket] = max(0, remaining)
                 if remaining <= 0:
                     needs_human_review = True
                     break

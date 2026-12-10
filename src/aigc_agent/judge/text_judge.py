@@ -123,6 +123,8 @@ class TextJudgeContext:
         user_prompt: str = "",
         client: Any = None,
         llm_model: Optional[str] = None,
+        cost_accumulator: Optional[Any] = None,
+        model_router: Optional[Any] = None,
     ) -> None:
         self.task_type = task_type
         self.generated_output = generated_output
@@ -133,6 +135,8 @@ class TextJudgeContext:
         self.user_prompt = user_prompt
         self.client = client
         self.llm_model = llm_model
+        self.cost_accumulator = cost_accumulator
+        self.model_router = model_router
         self.shared: Dict[str, Any] = {}
 
     def normalized_items(self) -> List[str]:
@@ -288,6 +292,36 @@ class TextJudgeOperatorRegistry:
         w_den = 0.0
         score_cap = 1.0
         any_scorer_failed = False
+
+        # Enforce SOP required_operators strictly (fail-fast & fail-closed before expensive L1/L2 calls!)
+        active_ids = {s.operator_id for s in specs}
+        for req_id in list(ctx.sop_spec.required_operators or []):
+            if req_id and req_id not in active_ids:
+                vetoed_by.append(f"missing_required_operator:{req_id}")
+                score_cap = 0.0
+                all_issues.append(
+                    CriticIssue(
+                        code="MISSING_REQUIRED_JUDGE_OPERATOR",
+                        severity="blocker",
+                        field="judge_registry",
+                        message=f"SOP requires text judge operator '{req_id}', which is not registered or enabled for task_type '{ctx.task_type}'.",
+                    )
+                )
+                fixes.append(f"Register and enable required text judge operator '{req_id}'.")
+
+        if vetoed_by:
+            return TextAutoJudgeResult(
+                task_type=ctx.task_type,
+                passed=False,
+                score=0.0,
+                rubric=None,
+                vetoed_by=vetoed_by,
+                short_circuited_by=vetoed_by[0],
+                operator_outputs=outputs,
+                issues=all_issues,
+                suggested_fix=" | ".join(dict.fromkeys(fixes)),
+                judge_model="",
+            )
 
         for spec in specs:
             handler = self._handlers[spec.operator_id]
@@ -731,6 +765,13 @@ class TextAutoJudgeEngine:
             ],
             temperature=0.0,
         )
+        if ctx.cost_accumulator is not None and ctx.model_router is not None:
+            ctx.cost_accumulator.record_llm(
+                f"text_judge_{ctx.task_type}",
+                res.get("model") or ctx.llm_model or "",
+                res.get("usage") or {},
+                ctx.model_router,
+            )
         d = res["data"]
         ctx.shared["judge_model"] = str(res.get("model") or "")
         r_raw = d.get("rubric") or {}
@@ -770,6 +811,8 @@ class TextAutoJudgeEngine:
         raw_reviews: Optional[List[str]] = None,
         task_goal: str = "",
         user_prompt: str = "",
+        cost_accumulator: Optional[Any] = None,
+        model_router: Optional[Any] = None,
     ) -> TextAutoJudgeResult:
         ctx = TextJudgeContext(
             task_type=task_type,
@@ -781,6 +824,8 @@ class TextAutoJudgeEngine:
             user_prompt=user_prompt,
             client=self.client,
             llm_model=self.llm_model,
+            cost_accumulator=cost_accumulator,
+            model_router=model_router,
         )
         return await self.registry.run_pipeline(ctx)
 
