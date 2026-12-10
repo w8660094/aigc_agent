@@ -210,12 +210,13 @@ async function loadData() {
     const gData = await gRes.json();
     const fData = await fRes.json();
     const bindings = gData.active_bindings || {};
-    const bindHtml = Object.entries(bindings).map(([mk, gid]) =>
-      `<div class="row" style="padding:6px 0;border-bottom:1px solid var(--border)">
-        <span><strong>${escapeHtml(mk)}</strong> → <code>${escapeHtml(gid)}</code></span>
+    const bindHtml = Object.entries(bindings).map(([mk, stack]) => {
+      const activeGid = Array.isArray(stack) ? (stack[stack.length - 1] || '') : stack;
+      return `<div class="row" style="padding:6px 0;border-bottom:1px solid var(--border)">
+        <span><strong>${escapeHtml(mk)}</strong> → <code>${escapeHtml(activeGid)}</code></span>
         <button class="btn secondary" onclick="rollbackModel('${escapeAttr(mk)}')">一键回滚上一版</button>
-      </div>`
-    ).join('') || '<div class="muted">暂无活跃绑定</div>';
+      </div>`;
+    }).join('') || '<div class="muted">暂无活跃绑定</div>';
     const fpHtml = (fData.fingerprints || []).map(fp =>
       `<div class="card" style="margin-bottom:10px">
         <div class="row"><strong>${escapeHtml(fp.model_id)}</strong><span class="badge info">均分 ${fp.overall_score} · $${fp.est_unit_cost_usd}/图 · ${fp.avg_latency_sec}s</span></div>
@@ -284,28 +285,28 @@ async function loadData() {
       </div>
       <div class="imgs">${imgs || '<span class="muted">无图片</span>'}</div>
       <label>韩语标题 (ai_title_ko)</label>
-      <input id="title-ko-${s.run_id}" value="${escapeAttr(tf.ai_title_ko || '')}" />
+      <input id="title-ko-${escapeAttr(s.run_id)}" value="${escapeAttr(tf.ai_title_ko || '')}" />
       <label>中文标题 (ai_title_zh)</label>
-      <input id="title-zh-${s.run_id}" value="${escapeAttr(tf.ai_title_zh || '')}" />
+      <input id="title-zh-${escapeAttr(s.run_id)}" value="${escapeAttr(tf.ai_title_zh || '')}" />
       <label>韩语主图标题 / 副标题 (用于 Track A 零成本矢量重排)</label>
       <div class="row">
-        <input style="flex:1" id="hero-h-${s.run_id}" value="${escapeAttr(tf.ai_hero_headline_ko || '')}" />
-        <input style="flex:1" id="hero-s-${s.run_id}" value="${escapeAttr(tf.ai_hero_subheadline_ko || '')}" />
+        <input style="flex:1" id="hero-h-${escapeAttr(s.run_id)}" value="${escapeAttr(tf.ai_hero_headline_ko || '')}" />
+        <input style="flex:1" id="hero-s-${escapeAttr(s.run_id)}" value="${escapeAttr(tf.ai_hero_subheadline_ko || '')}" />
       </div>
       <label>韩语商品摘要 (ai_summary_ko)</label>
-      <textarea id="sum-ko-${s.run_id}">${escapeHtml(tf.ai_summary_ko || '')}</textarea>
+      <textarea id="sum-ko-${escapeAttr(s.run_id)}">${escapeHtml(tf.ai_summary_ko || '')}</textarea>
       <div class="row">
-        <input style="flex:1" id="evolve-key-${s.run_id}" placeholder="可选: 上报 L4 自进化模式键，如 HUMAN_BANNED_TERM:최고급" />
+        <input style="flex:1" id="evolve-key-${escapeAttr(s.run_id)}" placeholder="可选: 上报 L4 自进化模式键，如 HUMAN_BANNED_TERM:최고급" />
       </div>
       <div class="row">
-        <button class="btn ok" onclick="saveSku('${s.run_id}')">保存修改并标记验收</button>
-        <button class="btn secondary" onclick="rerenderVector('${s.run_id}')">一键 Track A 矢量重排 (0成本)</button>
+        <button class="btn ok" onclick="saveSku('${escapeAttr(s.run_id)}')">保存修改并标记验收</button>
+        <button class="btn secondary" onclick="rerenderVector('${escapeAttr(s.run_id)}')">一键 Track A 矢量重排 (0成本)</button>
       </div>
     </div>`;
   }).join('') + '</div>';
 }
 function escapeHtml(s){return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');}
-function escapeAttr(s){return escapeHtml(s).replace(/"/g,'&quot;');}
+function escapeAttr(s){return escapeHtml(s).replace(/"/g,'&quot;').replace(/'/g,'&#39;');}
 function switchTab(t, el){
   currentTab = t;
   document.querySelectorAll('.tab').forEach(b=>b.classList.remove('active'));
@@ -322,7 +323,7 @@ async function saveSku(runId){
     mark_approved: true,
     evolve_pattern_key: document.getElementById('evolve-key-'+runId).value || null,
   };
-  await fetch('/api/skus/'+runId+'/review', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)});
+  await fetch('/api/skus/'+encodeURIComponent(runId)+'/review', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)});
   loadData();
 }
 async function rerenderVector(runId){
@@ -331,7 +332,7 @@ async function rerenderVector(runId){
     subheadline_ko: document.getElementById('hero-s-'+runId).value,
     position: 'auto',
   };
-  const r = await fetch('/api/skus/'+runId+'/vector-rerender', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)});
+  const r = await fetch('/api/skus/'+encodeURIComponent(runId)+'/vector-rerender', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)});
   if(!r.ok){ alert('重排失败: ' + await r.text()); return; }
   loadData();
 }
@@ -340,11 +341,11 @@ async function scanProposals(){
   loadData();
 }
 async function reviewProposal(pid, action){
-  await fetch('/api/skills/proposals/'+pid+'/'+action, {method:'POST'});
+  await fetch('/api/skills/proposals/'+encodeURIComponent(pid)+'/'+encodeURIComponent(action), {method:'POST'});
   loadData();
 }
 async function reviewGenome(gid, action){
-  await fetch('/api/harness/genomes/'+gid+'/'+action, {method:'POST'});
+  await fetch('/api/harness/genomes/'+encodeURIComponent(gid)+'/'+encodeURIComponent(action), {method:'POST'});
   loadData();
 }
 async function rollbackModel(mk){
@@ -617,6 +618,8 @@ def create_review_app(
             return {"status": "rejected", "genome": g.model_dump()}
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
 
     @app.post("/api/harness/rollback/{model_key}")
     async def rollback_harness_genome(model_key: str) -> Dict[str, Any]:

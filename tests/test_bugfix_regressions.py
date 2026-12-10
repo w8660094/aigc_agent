@@ -1749,3 +1749,83 @@ def test_round5_pairwise_judges_safe_confidence_and_evolver_exact_crutch_pruning
     )
     assert out["status"] == "awaiting_human"
     assert out["product_key"].startswith("creative:")
+
+
+def test_round6_restrict_empty_list_tool_defs_and_curate_empty_ref_and_genome_guards(tmp_path: Path) -> None:
+    """Round 6:
+    1) UnifiedToolRegistry.list_tool_definitions([]) under mode='restrict' must NOT expose all tools.
+    2) _tool_curate_references must ignore empty path '' (no Path('').exists() == True CWD crash).
+    3) HarnessArchive blocks rejecting an active genome and blocks traversal in fingerprint model_id.
+    """
+    from aigc_agent.harness.genome import HarnessArchive, ModelCapabilityFingerprint
+    from aigc_agent.sop.skill_engine import CompiledSkill, ToolPolicy
+
+    fact_sheet, _ = load_coupang_product_pack(SAMPLE_JSON, REPO_ROOT / "tests/fixtures/coupang_6561756988_main.jpg")
+    wm = WorkingMemory(fact_sheet=fact_sheet)
+    locked_skill = CompiledSkill(
+        name="locked",
+        title="Locked",
+        description="Locked",
+        tool_policy=ToolPolicy(allowed_tools=[], mode="restrict", enforcement="enforce"),
+        markdown_body="body",
+        source_path=str(tmp_path / "SKILL.md"),
+        manifest_hash="h",
+    )
+    reg = UnifiedToolRegistry(
+        client=None,  # type: ignore[arg-type]
+        skill_registry=SkillRegistry(REPO_ROOT / "skills"),
+        policy_guard=SkillPolicyGuard(locked_skill),
+        working_memory=wm,
+        output_dir=tmp_path / "out",
+        source_image_path=None,
+        source_one_id="src",
+        lineage=[],
+        semantic_memories=[],
+        episodic_cases={},
+        extra_reference_images=[{"path": "", "role": "style"}],
+    )
+    defs = reg.list_tool_definitions(allowed_tools=[])
+    assert [d["name"] for d in defs] == ["ask_human"]
+
+    # curate_references with empty extra_reference_images must return curated_count=0 (not crash on CWD!)
+    cur_res = asyncio.run(reg._tool_curate_references({"references": [{"path": "", "role": "product"}]}))
+    assert cur_res["curated_count"] == 0
+
+    # HarnessArchive: cannot reject active genome; blocks traversal in fingerprint model_id
+    archive = HarnessArchive(tmp_path / "arch")
+    base = archive.ensure_baseline()
+    with pytest.raises(ValueError, match="Cannot reject active genome"):
+        archive.reject_genome(base.genome_id)
+    with pytest.raises(ValueError, match="Unsafe fingerprint model_id"):
+        archive.save_fingerprint(ModelCapabilityFingerprint(model_id="../evil_fp"))
+    with pytest.raises(KeyError):
+        archive.load_fingerprint("../evil_fp")
+
+
+def test_round6_model_router_dedup_negative_tokens_and_console_reject_active_400(tmp_path: Path) -> None:
+    """Round 6:
+    1) ModelCatalogRouter deduplicates duplicate models in routing_overrides and clamps negative tokens to 0.
+    2) Review Console returns HTTP 400 when attempting to reject an active genome, and escapes single quotes in HTML.
+    """
+    from aigc_agent.tools.model_router import ModelCatalogRouter
+
+    router = ModelCatalogRouter(routing_overrides={"callout_tag": ["m1", "m1", "m2", "m2"]})
+    dec = router.select_image_model(tool_hint="callout_tag")
+    assert dec.selected_model == "m1"
+    assert dec.fallback_models[0] == "m2"
+    assert "m1" not in dec.fallback_models
+    assert len(dec.fallback_models) == len(set(dec.fallback_models))
+    assert router.estimate_llm_cost("gpt-5.4", -100, -50) == 0.0
+
+    app = create_review_app(
+        outputs_roots=[tmp_path / "out"],
+        db_path=tmp_path / "mem.db",
+        skills_root=REPO_ROOT / "skills",
+        harness_archive_root=tmp_path / "arch",
+    )
+    with TestClient(app) as tc:
+        r_idx = tc.get("/")
+        assert r_idx.status_code == 200
+        assert "&#39;" in r_idx.text
+        r_rej = tc.post("/api/harness/genomes/gen_baseline_iter2/reject")
+        assert r_rej.status_code == 400

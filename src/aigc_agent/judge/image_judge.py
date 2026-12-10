@@ -552,7 +552,12 @@ class AutoJudgeEngine:
 
     async def _op_ocr_compliance_firewall(self, ctx: JudgeExecutionContext) -> JudgeOperatorOutput:
         det: DeterministicImageChecks = ctx.shared.setdefault("deterministic", DeterministicImageChecks())
-        if not (ctx.run_ocr_gate and det.file_ok and (ctx.expected_lines or ctx.forbid_text)):
+        if not (
+            ctx.run_ocr_gate
+            and det.file_ok
+            and ctx.generated_image_path.is_file()
+            and (ctx.expected_lines or ctx.forbid_text)
+        ):
             return JudgeOperatorOutput(
                 operator_id="op_ocr_compliance_firewall",
                 role="hard_veto",
@@ -560,7 +565,8 @@ class AutoJudgeEngine:
                 passed=True,
             )
 
-        cache_key = f"{ctx.generated_image_path}:{ctx.generated_image_path.stat().st_mtime_ns}"
+        st = ctx.generated_image_path.stat()
+        cache_key = f"{ctx.generated_image_path}:{st.st_mtime_ns}:{st.st_size}"
         if cache_key in self._ocr_cache:
             regions = list(self._ocr_cache[cache_key])
         else:

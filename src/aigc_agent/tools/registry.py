@@ -472,7 +472,11 @@ class UnifiedToolRegistry:
 
     def list_tool_definitions(self, allowed_tools: Optional[List[str]] = None) -> List[Dict[str, Any]]:
         """Export live ToolDefinition schemas filtered by SkillPolicy allowed_tools."""
-        allow_set = set(allowed_tools) if allowed_tools else None
+        is_restrict = self.policy.skill.tool_policy.mode == "restrict" and self.policy.skill.tool_policy.enforcement == "enforce"
+        if allowed_tools is not None and (bool(allowed_tools) or is_restrict):
+            allow_set: Optional[set[str]] = set(allowed_tools)
+        else:
+            allow_set = None
         out: List[Dict[str, Any]] = []
         for name, defn in self._definitions.items():
             if allow_set is not None and name not in allow_set and name != "ask_human":
@@ -567,21 +571,28 @@ class UnifiedToolRegistry:
         refs_to_curate: List[tuple[Path, ReferenceRole]] = []
         if params.get("references"):
             for item in params["references"]:
-                p = Path(str(item["path"]))
-                if p.exists():
+                raw_p = str(item.get("path") or "").strip() if isinstance(item, dict) else ""
+                if not raw_p:
+                    continue
+                p = Path(raw_p)
+                if p.is_file():
                     role_raw = str(item.get("role") or "product")
                     role: ReferenceRole = role_raw if role_raw in ("product", "style", "logo", "model", "scene") else "product"  # type: ignore[assignment]
                     refs_to_curate.append((p, role))
         else:
             primary = params.get("image_path") or self.source_image_path
-            p = Path(str(primary)) if primary else None
-            if (p is None or not p.exists()) and self.source_image_path and self.source_image_path.exists():
+            primary_str = str(primary).strip() if primary else ""
+            p = Path(primary_str) if primary_str else None
+            if (p is None or not p.is_file()) and self.source_image_path and self.source_image_path.is_file():
                 p = self.source_image_path
-            if p is not None and p.exists():
+            if p is not None and p.is_file():
                 refs_to_curate.append((p, "product"))
             for ex in self.extra_reference_images:
-                ep = Path(str(ex.get("path") or ""))
-                if ep.exists():
+                raw_ep = str(ex.get("path") or "").strip() if isinstance(ex, dict) else ""
+                if not raw_ep:
+                    continue
+                ep = Path(raw_ep)
+                if ep.is_file():
                     er = str(ex.get("role") or "style")
                     role_ex: ReferenceRole = er if er in ("product", "style", "logo", "model", "scene") else "style"  # type: ignore[assignment]
                     refs_to_curate.append((ep, role_ex))

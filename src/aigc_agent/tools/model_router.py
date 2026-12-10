@@ -382,12 +382,11 @@ class ModelCatalogRouter:
             archetype_key = "studio_hero"
 
         if archetype_key and archetype_key in self._routing_overrides and self._routing_overrides[archetype_key]:
-            chain = self._routing_overrides[archetype_key]
+            chain = [m for m in dict.fromkeys(self._routing_overrides[archetype_key]) if m]
             primary = chain[0]
             entry = self._catalog.get(primary)
-            fallbacks = list(chain[1:]) + [
-                m for m in (entry.fallback_models if entry else ["gpt-image-2.5-sunburst"]) if m not in chain
-            ]
+            extra_fb = entry.fallback_models if entry else ["gpt-image-2.5-sunburst"]
+            fallbacks = [m for m in dict.fromkeys(list(chain[1:]) + list(extra_fb)) if m and m != primary]
             return ModelRouteDecision(
                 selected_model=primary,
                 fallback_models=fallbacks,
@@ -460,12 +459,14 @@ class ModelCatalogRouter:
         )
 
     def estimate_llm_cost(self, model_id: str, prompt_tokens: int, completion_tokens: int) -> float:
+        p_tok = max(0, int(prompt_tokens or 0))
+        c_tok = max(0, int(completion_tokens or 0))
         entry = self._catalog.get(model_id)
         if not entry:
-            return (prompt_tokens * 0.5 + completion_tokens * 1.5) / 1_000_000.0
+            return (p_tok * 0.5 + c_tok * 1.5) / 1_000_000.0
         return (
-            prompt_tokens * entry.prompt_price_per_1m
-            + completion_tokens * entry.completion_price_per_1m
+            p_tok * entry.prompt_price_per_1m
+            + c_tok * entry.completion_price_per_1m
         ) / 1_000_000.0
 
     def select_video_model(

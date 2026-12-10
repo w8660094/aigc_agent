@@ -387,6 +387,8 @@ class HarnessArchive:
 
     def reject_genome(self, genome_id: str, reason: str = "") -> HarnessGenome:
         genome = self.load_genome(genome_id)
+        if genome.status == "active":
+            raise ValueError(f"Cannot reject active genome '{genome_id}'; roll it back first.")
         genome.status = "rejected"
         if reason:
             genome.rationale = f"{genome.rationale}\n[REJECTED]: {reason}".strip()
@@ -445,16 +447,27 @@ class HarnessArchive:
         return self._load_bindings()
 
     # --- Model Capability Fingerprints ---
+    def _fingerprint_path(self, model_id: str) -> Path:
+        raw = (model_id or "").strip()
+        if not raw or ".." in raw or "\\" in raw:
+            raise ValueError(f"Unsafe fingerprint model_id: {model_id!r}")
+        safe_id = raw.replace("/", "__").replace(":", "_")
+        p = (self.fingerprints_dir / f"{safe_id}.json").resolve()
+        if p.parent != self.fingerprints_dir:
+            raise ValueError(f"Unsafe fingerprint path outside archive: {model_id!r}")
+        return p
+
     def save_fingerprint(self, fp: ModelCapabilityFingerprint) -> Path:
-        safe_id = fp.model_id.replace("/", "__").replace(":", "_")
-        p = self.fingerprints_dir / f"{safe_id}.json"
+        p = self._fingerprint_path(fp.model_id)
         p.write_text(fp.model_dump_json(indent=2), encoding="utf-8")
         return p
 
     def load_fingerprint(self, model_id: str) -> ModelCapabilityFingerprint:
-        safe_id = model_id.replace("/", "__").replace(":", "_")
-        p = self.fingerprints_dir / f"{safe_id}.json"
-        if not p.exists():
+        try:
+            p = self._fingerprint_path(model_id)
+        except ValueError as exc:
+            raise KeyError(str(exc)) from exc
+        if not p.is_file():
             raise KeyError(f"Fingerprint not found for model: {model_id}")
         return ModelCapabilityFingerprint.model_validate_json(p.read_text(encoding="utf-8"))
 
