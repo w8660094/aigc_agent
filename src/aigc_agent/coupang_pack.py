@@ -65,7 +65,7 @@ def load_coupang_product_pack(
         )
         banned_ko_terms.extend(DEFAULT_BANNED_KO_TERMS_WHEN_PARTIAL)
 
-    if "brand" in missing_fields or raw.get("brand") is None:
+    if "brand" in missing_fields or not str(raw.get("brand") or "").strip():
         banned_inferences.append("未经证实的品牌故事或擅自音译英文/中文品牌名")
 
     attrs = raw.get("attributes") or {}
@@ -96,11 +96,12 @@ def load_coupang_product_pack(
             raw_reviews.append(rv.strip())
         elif isinstance(rv, dict):
             txt = str(rv.get("content") or rv.get("text") or rv.get("body") or rv.get("comment") or "").strip()
-            rating = rv.get("rating") or rv.get("stars")
+            rating = rv.get("rating") if rv.get("rating") is not None else rv.get("stars")
             if txt:
                 raw_reviews.append(f"[{rating}★] {txt}" if rating is not None else txt)
 
     seller = raw.get("seller") or {}
+    raw_seller_id = seller.get("id")
     fact_sheet = EvidenceFactSheet(
         product_key=product_key,
         platform=platform,
@@ -108,7 +109,7 @@ def load_coupang_product_pack(
         title_raw=str(raw.get("title") or ""),
         category_path=category_path,
         category_leaf=category_leaf,
-        seller_id=seller.get("id"),
+        seller_id=str(raw_seller_id) if raw_seller_id is not None else None,
         attributes=attrs,
         selected_options=raw.get("selected_options") or {},
         price_snapshot=raw.get("price") or {},

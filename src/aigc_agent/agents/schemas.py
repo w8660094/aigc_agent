@@ -51,13 +51,17 @@ class ItemUnderstandingResult(BaseModel):
     model_id: str = ""
     cost_usd: float = 0.0
 
-    def get_segment(self, segment_id: Optional[str] = None) -> Optional[CandidateAudienceSegment]:
+    def get_segment(
+        self, segment_id: Optional[str] = None, *, strict: bool = False
+    ) -> Optional[CandidateAudienceSegment]:
         if not self.candidate_audiences:
             return None
         if segment_id:
             for seg in self.candidate_audiences:
                 if seg.segment_id == segment_id:
                     return seg
+            if strict:
+                return None
         return sorted(self.candidate_audiences, key=lambda s: s.priority_rank)[0]
 
 

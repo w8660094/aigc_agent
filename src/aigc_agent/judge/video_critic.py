@@ -63,7 +63,7 @@ def extract_5frame_contact_sheet(
         max(0.2, round(duration_sec - 0.2, 2)),
     ]
 
-    frame_paths: List[Path] = []
+    extracted: List[tuple[Path, float]] = []
     for idx, ts in enumerate(timestamps):
         fp = fdir / f"frame_{idx}_{ts:.2f}s.jpg"
         subprocess.run(
@@ -85,16 +85,16 @@ def extract_5frame_contact_sheet(
             stderr=subprocess.DEVNULL,
         )
         if fp.exists():
-            frame_paths.append(fp)
+            extracted.append((fp, ts))
 
-    if not frame_paths:
+    if not extracted:
         raise RuntimeError(f"FFmpeg failed to extract any frames from {vid}")
 
     banner_h = 34
-    sheet = Image.new("RGB", (thumb_size * len(frame_paths), thumb_size + banner_h), (24, 24, 24))
+    sheet = Image.new("RGB", (thumb_size * len(extracted), thumb_size + banner_h), (24, 24, 24))
     draw = ImageDraw.Draw(sheet)
 
-    for idx, (fp, ts) in enumerate(zip(frame_paths, timestamps)):
+    for idx, (fp, ts) in enumerate(extracted):
         im = Image.open(fp).convert("RGB").resize((thumb_size, thumb_size), Image.Resampling.LANCZOS)
         x = idx * thumb_size
         sheet.paste(im, (x, banner_h))
@@ -102,8 +102,8 @@ def extract_5frame_contact_sheet(
 
     sheet.save(sheet_out, quality=92)
     return {
-        "frame_paths": [str(p) for p in frame_paths],
-        "timestamps": timestamps[: len(frame_paths)],
+        "frame_paths": [str(p) for p, _ in extracted],
+        "timestamps": [ts for _, ts in extracted],
         "contact_sheet_path": str(sheet_out),
     }
 
@@ -211,8 +211,19 @@ async def vlm_critique_video_5frames(
             },
         ],
     )
-    d = res["data"]
-    issues = [CriticIssue(**i) for i in (d.get("issues") or []) if isinstance(i, dict)]
+    d = res["data"] if isinstance(res.get("data"), dict) else {}
+    issues: List[CriticIssue] = []
+    for raw_i in d.get("issues") or []:
+        if isinstance(raw_i, dict):
+            sev = "warning" if str(raw_i.get("severity") or "").lower() == "warning" else "blocker"
+            issues.append(
+                CriticIssue(
+                    code=str(raw_i.get("code") or "VIDEO_ISSUE"),
+                    severity=sev,  # type: ignore[arg-type]
+                    field=str(raw_i.get("field") or "video_frames"),
+                    message=str(raw_i.get("message") or raw_i.get("code") or ""),
+                )
+            )
     if drift_metrics.get("drift_flagged"):
         issues.append(
             CriticIssue(
@@ -222,10 +233,13 @@ async def vlm_critique_video_5frames(
                 message=f"CV frame similarity dipped to {drift_metrics.get('min_sim')} (< {drift_metrics.get('threshold')}).",
             )
         )
+    raw_score = float(d.get("score", 0.0))
+    if 1.0 < raw_score <= 100.0:
+        raw_score /= 100.0
     return CriticVerdict(
         target="video",
         passed=bool(d.get("passed", False)),
-        score=float(d.get("score", 0.0)),
+        score=round(max(0.0, min(1.0, raw_score)), 4),
         issues=issues,
         suggested_fix=str(d.get("suggested_fix") or ""),
     )

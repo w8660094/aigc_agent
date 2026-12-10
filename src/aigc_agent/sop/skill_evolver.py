@@ -158,7 +158,7 @@ class SkillSelfEvolver:
                     banned_terms.append(pattern_key.split(":", 1)[1].strip())
 
                 updated_md, new_ver = _synthesize_updated_skill_markdown(
-                    raw_md, proposed_rule, banned_terms
+                    raw_md, proposed_rule, banned_terms, crutch_id=pattern_key
                 )
                 diff_str = "".join(
                     difflib.unified_diff(
@@ -283,6 +283,8 @@ class SkillSelfEvolver:
         if not props:
             raise KeyError(f"Proposal not found: {proposal_id}")
         prop = props[0]
+        if prop.status != "pending":
+            raise ValueError(f"Proposal {proposal_id} is already '{prop.status}'")
         now = utc_now_iso()
         async with aiosqlite.connect(self.db_path) as db:
             await db.execute(

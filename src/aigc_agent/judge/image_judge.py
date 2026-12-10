@@ -199,23 +199,41 @@ class CalibrationMetrics(BaseModel):
     per_case: List[Dict[str, Any]] = Field(default_factory=list)
 
 
+def _parse_critic_issue_safe(raw: Dict[str, Any], default_field: str = "visual") -> CriticIssue:
+    sev_raw = str(raw.get("severity") or "blocker").strip().lower()
+    severity = "warning" if sev_raw == "warning" else "blocker"
+    code = str(raw.get("code") or "JUDGE_ISSUE").strip() or "JUDGE_ISSUE"
+    field = str(raw.get("field") or default_field).strip() or default_field
+    message = str(raw.get("message") or code).strip()
+    evidence = str(raw["evidence"]) if raw.get("evidence") is not None else None
+    return CriticIssue(code=code, severity=severity, field=field, message=message, evidence=evidence)  # type: ignore[arg-type]
+
+
 def check_aspect_ratio_strict(img_path: Path, expected_ar: str) -> Tuple[bool, int, int, bool]:
-    if not img_path.exists():
+    if not img_path.exists() or not img_path.is_file():
         return False, 0, 0, False
-    with Image.open(img_path) as im:
-        rgb = im.convert("RGB")
-        w, h = rgb.size
-        stat = ImageStat.Stat(rgb)
-        var_ok = (sum(stat.stddev) / max(1, len(stat.stddev))) > 5.0
+    try:
+        with Image.open(img_path) as im:
+            rgb = im.convert("RGB")
+            w, h = rgb.size
+            stat = ImageStat.Stat(rgb)
+            var_ok = (sum(stat.stddev) / max(1, len(stat.stddev))) > 5.0
+    except Exception:
+        return False, 0, 0, False
     if w < 256 or h < 256 or h <= 0:
         return False, w, h, var_ok
     actual = w / float(h)
     if expected_ar == "1:1":
         return (0.92 <= actual <= 1.08), w, h, var_ok
     if ":" in expected_ar:
-        ew, eh = [float(x) for x in expected_ar.split(":", 1)]
-        target = ew / eh
-        return (abs(actual - target) <= 0.12), w, h, var_ok
+        try:
+            ew, eh = [float(x) for x in expected_ar.split(":", 1)]
+            if ew <= 0.0 or eh <= 0.0:
+                return True, w, h, var_ok
+            target = ew / eh
+            return (abs(actual - target) <= 0.12), w, h, var_ok
+        except ValueError:
+            return True, w, h, var_ok
     return True, w, h, var_ok
 
 
@@ -307,14 +325,20 @@ def compute_weighted_rubric_score(
     custom_weights: Optional[Dict[str, Dict[str, float]]] = None,
 ) -> float:
     weights = (custom_weights or {}).get(archetype) or ARCHETYPE_WEIGHTS.get(archetype, ARCHETYPE_WEIGHTS["default"])
+    w_sf = float(weights.get("subject_fidelity", 0.25))
+    w_ae = float(weights.get("archetype_execution", 0.25))
+    w_lc = float(weights.get("layout_and_composition", 0.20))
+    w_cz = float(weights.get("cleanliness_and_zero_contamination", 0.20))
+    w_cp = float(weights.get("commercial_polish", 0.10))
+    w_sum = max(1e-6, w_sf + w_ae + w_lc + w_cz + w_cp)
     total = (
-        rubric.subject_fidelity * weights.get("subject_fidelity", 0.25)
-        + rubric.archetype_execution * weights.get("archetype_execution", 0.25)
-        + rubric.layout_and_composition * weights.get("layout_and_composition", 0.20)
-        + rubric.cleanliness_and_zero_contamination * weights.get("cleanliness_and_zero_contamination", 0.20)
-        + rubric.commercial_polish * weights.get("commercial_polish", 0.10)
+        rubric.subject_fidelity * w_sf
+        + rubric.archetype_execution * w_ae
+        + rubric.layout_and_composition * w_lc
+        + rubric.cleanliness_and_zero_contamination * w_cz
+        + rubric.commercial_polish * w_cp
     )
-    return round(total / 5.0, 4)
+    return round(max(0.0, min(1.0, total / (5.0 * w_sum))), 4)
 
 
 def _spearman_corr(xs: List[float], ys: List[float]) -> float:
@@ -525,6 +549,8 @@ class AutoJudgeEngine:
             regions = list(self._ocr_cache[cache_key])
         else:
             regions = await vlm_semantic_ocr(ctx.client, ctx.generated_image_path, vlm_model=ctx.vlm_model)
+            if len(self._ocr_cache) >= 256:
+                self._ocr_cache.pop(next(iter(self._ocr_cache)))
             self._ocr_cache[cache_key] = list(regions)
         det.ocr_checked = True
         det.ocr_regions = regions
@@ -658,38 +684,53 @@ class AutoJudgeEngine:
             ],
             temperature=0.0,
         )
-        d = res["data"]
+        d = res["data"] if isinstance(res.get("data"), dict) else {}
         ctx.shared["judge_model"] = str(res.get("model") or "")
         r_raw = d.get("rubric")
-        if isinstance(r_raw, dict) and r_raw:
-            rubric = RubricScores(
-                subject_fidelity=max(0, min(5, int(r_raw.get("subject_fidelity", 3)))),
-                archetype_execution=max(0, min(5, int(r_raw.get("archetype_execution", 3)))),
-                layout_and_composition=max(0, min(5, int(r_raw.get("layout_and_composition", 3)))),
-                cleanliness_and_zero_contamination=max(
-                    0, min(5, int(r_raw.get("cleanliness_and_zero_contamination", 3)))
-                ),
-                commercial_polish=max(0, min(5, int(r_raw.get("commercial_polish", 3)))),
+        if not isinstance(r_raw, dict) or not r_raw:
+            invalid_rubric = RubricScores(
+                subject_fidelity=0,
+                archetype_execution=0,
+                layout_and_composition=0,
+                cleanliness_and_zero_contamination=0,
+                commercial_polish=0,
             )
-            legacy_score: Optional[float] = None
-        else:
-            legacy_score = float(d.get("score", 0.0))
-            ctx.shared["used_legacy_mock_score"] = True
-            lvl = max(0, min(5, int(round(legacy_score * 5.0))))
-            rubric = RubricScores(
-                subject_fidelity=lvl,
-                archetype_execution=lvl,
-                layout_and_composition=lvl,
-                cleanliness_and_zero_contamination=lvl,
-                commercial_polish=lvl,
+            ctx.shared["rubric"] = invalid_rubric
+            ctx.shared["filtered_hallucinations"] = []
+            return JudgeOperatorOutput(
+                operator_id="op_vlm_rubric_and_cove",
+                role="weighted_scorer",
+                cost_tier="L2_vlm",
+                passed=False,
+                score=0.0,
+                fail_score_cap=0.0,
+                issues=[
+                    CriticIssue(
+                        code="INVALID_JUDGE_RUBRIC_JSON",
+                        severity="blocker",
+                        field="rubric",
+                        message="VLM judge response omitted required 5-dim 'rubric' object.",
+                    )
+                ],
+                suggested_fix="Retry visual judge evaluation with strict 5-dim rubric JSON schema.",
             )
+
+        rubric = RubricScores(
+            subject_fidelity=max(0, min(5, int(r_raw.get("subject_fidelity", 3)))),
+            archetype_execution=max(0, min(5, int(r_raw.get("archetype_execution", 3)))),
+            layout_and_composition=max(0, min(5, int(r_raw.get("layout_and_composition", 3)))),
+            cleanliness_and_zero_contamination=max(
+                0, min(5, int(r_raw.get("cleanliness_and_zero_contamination", 3)))
+            ),
+            commercial_polish=max(0, min(5, int(r_raw.get("commercial_polish", 3)))),
+        )
 
         filtered_hallucinations: List[str] = []
         vlm_issues: List[CriticIssue] = []
         for raw_iss in d.get("issues") or []:
             if not isinstance(raw_iss, dict):
                 continue
-            iss = CriticIssue(**raw_iss)
+            iss = _parse_critic_issue_safe(raw_iss, default_field="visual")
             code_u = iss.code.upper()
             if (
                 det.ocr_checked
@@ -729,7 +770,9 @@ class AutoJudgeEngine:
                         )
                     )
                 elif cc.get("dot_high_contrast") is False:
-                    rubric.archetype_execution = max(3, rubric.archetype_execution - 1)
+                    rubric.archetype_execution = min(
+                        rubric.archetype_execution, max(3, rubric.archetype_execution - 1)
+                    )
                     vlm_issues.append(
                         CriticIssue(
                             code="COVE_DOT_CONTRAST_SOFT",
@@ -750,25 +793,16 @@ class AutoJudgeEngine:
         ):
             sop_custom_weights = {ctx.archetype: ctx.sop_visual_spec.rubric_weights}
 
-        score = (
-            legacy_score
-            if legacy_score is not None
-            else compute_weighted_rubric_score(rubric, ctx.archetype, custom_weights=sop_custom_weights)
-        )
+        score = compute_weighted_rubric_score(rubric, ctx.archetype, custom_weights=sop_custom_weights)
         has_vlm_blocker = any(i.severity == "blocker" for i in vlm_issues)
         rubric_hard_fail = (
-            False
-            if legacy_score is not None
-            else (
-                rubric.subject_fidelity <= 2
-                or rubric.archetype_execution <= 2
-                or rubric.cleanliness_and_zero_contamination <= 2
-            )
+            rubric.subject_fidelity <= 2
+            or rubric.archetype_execution <= 2
+            or rubric.cleanliness_and_zero_contamination <= 2
         )
-        legacy_passed = bool(d.get("passed", True)) if legacy_score is not None else True
-        blank_fail = (legacy_score is None) and (not det.pixel_variance_ok)
+        blank_fail = not det.pixel_variance_ok
 
-        passed = (not has_vlm_blocker) and (not rubric_hard_fail) and legacy_passed and (not blank_fail)
+        passed = (not has_vlm_blocker) and (not rubric_hard_fail) and (not blank_fail)
         fail_cap: Optional[float] = None
         if blank_fail:
             score = 0.0

@@ -7,7 +7,7 @@ from typing import Any, Dict, List, Literal, Optional
 from PIL import Image
 from pydantic import BaseModel, Field
 
-from ..judge.image_judge import AutoJudgeEngine
+from ..judge.image_judge import AutoJudgeEngine, check_aspect_ratio_strict
 from ..coupang_pack import load_coupang_product_pack
 from ..judge.critics import (
     verify_korean_text_fields,
@@ -184,19 +184,8 @@ GOLDEN_VISUAL_PROBES: List[VisualProbeSpec] = [
 
 
 def _check_aspect_ratio(img_path: Path, expected_ar: str) -> bool:
-    if not img_path.exists():
-        return False
-    w, h = Image.open(img_path).size
-    if h <= 0:
-        return False
-    actual = w / float(h)
-    if expected_ar == "1:1":
-        return 0.92 <= actual <= 1.08
-    if ":" in expected_ar:
-        ew, eh = [float(x) for x in expected_ar.split(":", 1)]
-        target = ew / eh
-        return abs(actual - target) <= 0.12
-    return True
+    ar_ok, _, _, _ = check_aspect_ratio_strict(img_path, expected_ar)
+    return ar_ok
 
 
 def run_l0_deterministic_gate(

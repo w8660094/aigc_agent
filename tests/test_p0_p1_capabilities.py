@@ -199,22 +199,41 @@ def test_zero_source_t2i_shared_anchor_two_stage_dag(tmp_path: Path) -> None:
                 }
             return {
                 "model": "mock-vlm-critic",
-                "data": {"passed": True, "score": 0.97, "issues": [], "suggested_fix": ""},
+                "data": {
+                    "rubric": {
+                        "subject_fidelity": 5,
+                        "archetype_execution": 5,
+                        "layout_and_composition": 5,
+                        "cleanliness_and_zero_contamination": 5,
+                        "commercial_polish": 5,
+                    },
+                    "visual_passed": True,
+                    "issues": [],
+                    "suggested_fix": "",
+                },
                 "usage": {},
             }
 
         async def generate_image(self, prompt: str, output_path: Any, model: str = "", **kwargs: Any) -> Dict[str, Any]:
+            from PIL import ImageDraw
+
             calls_log.append({"op": "t2i", "model": model, "prompt": prompt})
             out = Path(output_path)
             out.parent.mkdir(parents=True, exist_ok=True)
-            Image.new("RGB", (512, 512), color=(240, 245, 240)).save(out)
+            img = Image.new("RGB", (512, 512), color=(240, 245, 240))
+            ImageDraw.Draw(img).ellipse([160, 140, 360, 380], fill=(42, 92, 56))
+            img.save(out)
             return {"model": model, "output_path": str(out), "mode": "t2i"}
 
         async def edit_image(self, prompt: str, reference_image_path: Any, output_path: Any, model: str = "", **kwargs: Any) -> Dict[str, Any]:
+            from PIL import ImageDraw
+
             calls_log.append({"op": "i2i", "model": model, "ref": str(reference_image_path)})
             out = Path(output_path)
             out.parent.mkdir(parents=True, exist_ok=True)
-            Image.new("RGB", (512, 512), color=(245, 240, 232)).save(out)
+            img = Image.new("RGB", (512, 512), color=(245, 240, 232))
+            ImageDraw.Draw(img).ellipse([160, 140, 360, 380], fill=(42, 92, 56))
+            img.save(out)
             return {"model": model, "output_path": str(out), "mode": "i2i"}
 
     async def _run() -> Dict[str, Any]:
@@ -377,14 +396,29 @@ def test_p1_multi_turn_thread_ask_human_suspend_resume_and_sse(tmp_path: Path) -
 
             return {
                 "model": "mock-vlm-critic",
-                "data": {"passed": True, "score": 0.98, "issues": [], "suggested_fix": ""},
+                "data": {
+                    "rubric": {
+                        "subject_fidelity": 5,
+                        "archetype_execution": 5,
+                        "layout_and_composition": 5,
+                        "cleanliness_and_zero_contamination": 5,
+                        "commercial_polish": 5,
+                    },
+                    "visual_passed": True,
+                    "issues": [],
+                    "suggested_fix": "",
+                },
                 "usage": {},
             }
 
         async def edit_image(self, prompt: str, reference_image_path: Any, output_path: Any, model: str = "", **kwargs: Any) -> Dict[str, Any]:
+            from PIL import ImageDraw
+
             out = Path(output_path)
             out.parent.mkdir(parents=True, exist_ok=True)
-            Image.new("RGB", (512, 512), color=(248, 244, 236)).save(out)
+            img = Image.new("RGB", (512, 512), color=(248, 244, 236))
+            ImageDraw.Draw(img).rectangle([160, 160, 360, 360], fill=(28, 28, 28))
+            img.save(out)
             return {
                 "model": model or "mock-img",
                 "output_path": str(out),

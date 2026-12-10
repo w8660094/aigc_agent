@@ -239,12 +239,10 @@ class JudgeOperatorRegistry:
 
         raw_score = (weighted_num / weighted_den) if weighted_den > 0.0 else (0.0 if vetoed_by else 1.0)
         final_score = round(min(raw_score, score_cap), 4)
-        # Support legacy mock threshold (0.70) if legacy_score was used by VLM scorer
-        eff_threshold = 0.70 if ctx.shared.get("used_legacy_mock_score") else pass_score_threshold
         final_passed = (
             (len(vetoed_by) == 0)
             and (not any_scorer_failed)
-            and (final_score >= eff_threshold)
+            and (final_score >= pass_score_threshold)
         )
 
         return JudgePipelineResult(

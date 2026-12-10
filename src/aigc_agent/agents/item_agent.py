@@ -89,7 +89,7 @@ class ItemUnderstandingAgent:
         )
 
         ref_path = Path(reference_image_path).expanduser().resolve() if reference_image_path else None
-        use_vision = ref_path is not None and ref_path.exists()
+        use_vision = ref_path is not None and ref_path.is_file()
         if use_vision and ref_path is not None:
             ref_uri = encode_image_data_uri(ref_path, max_dim=1024, as_jpeg=True, jpeg_quality=88)
             messages: List[Dict[str, Any]] = [

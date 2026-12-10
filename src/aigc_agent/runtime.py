@@ -444,10 +444,25 @@ class DesignAgentRuntime:
                         output_path=fixed_path,
                         model=self.image_model,
                     )
+                    eval_fixed_path = fixed_path
+                    if role == "hero_clean" and typography_mode == TypographyMode.TRACK_A_VECTOR:
+                        policy_guard.check_tool_call("render_vector_overlay")
+                        fixed_vec_path = img_dir / f"{role}_fixed_vector_ko.png"
+                        vec_fix = render_korean_vector_overlay(
+                            base_image_path=fixed_path,
+                            output_path=fixed_vec_path,
+                            headline_ko=ai_text.ai_hero_headline_ko,
+                            subheadline_ko=ai_text.ai_hero_subheadline_ko,
+                            position="auto",
+                        )
+                        eval_fixed_path = fixed_vec_path
+                        extra_meta["chosen_corner"] = vec_fix["chosen_corner"]
+                        extra_meta["foreground_overlap_ratio"] = vec_fix["foreground_overlap_ratio"]
+
                     fix_verdict = await vlm_critique_image(
                         client=self.client,
                         reference_image_path=ref_img_path,
-                        generated_image_path=fixed_path,
+                        generated_image_path=eval_fixed_path,
                         fact_sheet=fact_sheet,
                         expected_text_ko=expected_text,
                         vlm_model=self.vlm_model,
@@ -455,19 +470,19 @@ class DesignAgentRuntime:
                     critic_verdicts.append(fix_verdict)
                     fix_node = LineageNode(
                         sku_key=fact_sheet.product_key,
-                        kind="image",
+                        kind="image_vector_overlay" if eval_fixed_path != fixed_path else "image",
                         operation_type="auto_correction_edit",
                         tool_id="edit_image",
                         model_id=fix_res["model"],
                         parent_one_ids=[final_node.one_id],
                         ancestor_one_ids=final_node.ancestor_one_ids + [final_node.one_id],
                         step=final_node.step + 1,
-                        artifact_path=str(fixed_path),
+                        artifact_path=str(eval_fixed_path),
                         prompt_hash=_hash_str(fix_prompt),
                         qc_result=fix_verdict.model_dump(),
                     )
                     lineage.append(fix_node)
-                    final_path = fixed_path
+                    final_path = eval_fixed_path
                     final_node = fix_node
                     v_verdict = fix_verdict
 
@@ -494,7 +509,11 @@ class DesignAgentRuntime:
         generated_videos: List[Dict[str, Any]] = []
         if generate_video and lifestyle_scene_path and lifestyle_scene_path.exists():
             policy_guard.check_tool_call("read_skill_file")
-            vid_guide = self.skills.read_reference_file("references/video/prompt-rewrite.md", skill.name)
+            vid_guide = self.skills.read_reference_file(
+                "references/video/prompt-rewrite.md",
+                skill.name,
+                extra_skill_names=[s.name for s in skill.secondary_skills],
+            )
             policy_guard.record_file_read("references/video/prompt-rewrite.md")
             log_event("react_video", "tool_call", {"tool": "read_skill_file", "path": "references/video/prompt-rewrite.md"})
 
@@ -642,6 +661,11 @@ class DesignAgentRuntime:
             encoding="utf-8",
         )
 
+        final_scores = (
+            [final_text_verdict.score]
+            + [float(gi["qc_score"]) for gi in generated_images]
+            + [float(gv["qc_score"]) for gv in generated_videos]
+        )
         await self.memory.record_episodic_case(
             EpisodicCase(
                 sku_key=fact_sheet.product_key,
@@ -654,7 +678,7 @@ class DesignAgentRuntime:
                     f"SKU {fact_sheet.product_id} mode={typography_mode.value} "
                     f"dlq={needs_human_review} imgs={len(generated_images)} vids={len(generated_videos)}"
                 ),
-                score=min((v.score for v in critic_verdicts), default=0.0),
+                score=min(final_scores, default=0.0),
             )
         )
 

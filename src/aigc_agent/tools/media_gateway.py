@@ -41,16 +41,36 @@ def encode_image_data_uri(
 
 
 def extract_json_object(raw_text: str) -> Dict[str, Any]:
-    """Robustly extract a JSON object from LLM output (handles fenced ```json blocks)."""
-    text = raw_text.strip()
-    fence = re.search(r"```(?:json)?\s*(\{.*\})\s*```", text, flags=re.DOTALL)
-    if fence:
-        text = fence.group(1)
-    else:
-        start = text.find("{")
-        end = text.rfind("}")
-        if start != -1 and end != -1 and end > start:
-            text = text[start : end + 1]
+    """Robustly extract a JSON object from LLM output (handles fenced ```json blocks & trailing prose)."""
+    text = (raw_text or "").strip()
+    decoder = json.JSONDecoder()
+
+    # 1. Try fenced ```json ... ``` blocks first (non-greedy so multiple blocks don't merge)
+    for m in re.finditer(r"```(?:json)?\s*([\s\S]*?)```", text, flags=re.IGNORECASE):
+        block = m.group(1).strip()
+        brace_idx = block.find("{")
+        if brace_idx != -1:
+            try:
+                obj, _ = decoder.raw_decode(block, brace_idx)
+                if isinstance(obj, dict):
+                    return obj
+            except json.JSONDecodeError:
+                continue
+
+    # 2. Scan raw text for the first valid JSON object
+    pos = 0
+    while True:
+        brace_idx = text.find("{", pos)
+        if brace_idx == -1:
+            break
+        try:
+            obj, _ = decoder.raw_decode(text, brace_idx)
+            if isinstance(obj, dict):
+                return obj
+        except json.JSONDecodeError:
+            pass
+        pos = brace_idx + 1
+
     return json.loads(text)
 
 
@@ -107,13 +127,14 @@ class OpenLuxClient:
         )
         if model:
             primary = model
-            fallbacks = list(fallback_models or (["claude-sonnet-5-5", "gemini-3.8-flash:stable"] if is_vision else ["gpt-5.4", "claude-sonnet-5-5"]))
+            default_fb = ["claude-sonnet-5-5", "gemini-3.8-flash:stable"] if is_vision else ["gpt-5.4", "claude-sonnet-5-5"]
+            fallbacks = list(fallback_models if fallback_models is not None else default_fb)
         elif is_vision:
             primary = os.getenv("DEFAULT_VLM_MODEL") or "gpt-5.4"
-            fallbacks = list(fallback_models or ["claude-sonnet-5-5", "gemini-3.8-flash:stable"])
+            fallbacks = list(fallback_models if fallback_models is not None else ["claude-sonnet-5-5", "gemini-3.8-flash:stable"])
         else:
             primary = os.getenv("DEFAULT_LLM_MODEL") or "gemini-3.8-flash:stable"
-            fallbacks = list(fallback_models or ["gpt-5.4", "claude-sonnet-5-5"])
+            fallbacks = list(fallback_models if fallback_models is not None else ["gpt-5.4", "claude-sonnet-5-5"])
 
         candidates: List[str] = []
         for c in [primary] + fallbacks:
@@ -140,7 +161,15 @@ class OpenLuxClient:
                         )
                         resp.raise_for_status()
                         data = resp.json()
-                        content = data["choices"][0]["message"]["content"]
+                        raw_content = data["choices"][0]["message"].get("content")
+                        if isinstance(raw_content, list):
+                            content = "".join(
+                                str(part.get("text", ""))
+                                for part in raw_content
+                                if isinstance(part, dict) and part.get("type") in ("text", "output_text", None)
+                            )
+                        else:
+                            content = str(raw_content or "")
                         return {"model": candidate, "content": content, "usage": data.get("usage", {})}
                     except Exception as exc:
                         last_err = exc
@@ -180,21 +209,21 @@ class OpenLuxClient:
         if s in ("1:1", "3:4", "4:3", "9:16", "16:9", "4:5", "5:4"):
             return s
         if "x" in s:
-            try:
-                w, h = [int(x) for x in s.split("x", 1)]
-                if w == h:
-                    return "1:1"
-                ratio = w / float(h)
-                if ratio < 0.65:
-                    return "9:16"
-                if ratio < 0.85:
-                    return "3:4"
-                if ratio > 1.5:
-                    return "16:9"
-                if ratio > 1.15:
-                    return "4:3"
-            except Exception:
-                pass
+            parts = s.split("x", 1)
+            if parts[0].strip().isdigit() and parts[1].strip().isdigit():
+                w, h = int(parts[0].strip()), int(parts[1].strip())
+                if w > 0 and h > 0:
+                    if w == h:
+                        return "1:1"
+                    ratio = w / float(h)
+                    if ratio < 0.65:
+                        return "9:16"
+                    if ratio < 0.85:
+                        return "3:4"
+                    if ratio > 1.5:
+                        return "16:9"
+                    if ratio > 1.15:
+                        return "4:3"
         return "1:1"
 
     @staticmethod
@@ -294,9 +323,12 @@ class OpenLuxClient:
     ) -> Dict[str, Any]:
         """Pure Text-to-Image (T2I) via OpenLux (/v1/images/generations or Gemini /v1beta native)."""
         primary = model or os.getenv("DEFAULT_IMAGE_MODEL") or "gpt-image-2.5-sunburst"
-        candidates = [primary] + [
-            m for m in (fallback_models or ["gemini-3.1-flash-image", "gpt-image-2.6-sunburst", "gpt-image-1.5"]) if m != primary
-        ]
+        fb_list = (
+            fallback_models
+            if fallback_models is not None
+            else ["gemini-3.1-flash-image", "gpt-image-2.6-sunburst", "gpt-image-1.5"]
+        )
+        candidates = [primary] + [m for m in fb_list if m != primary]
         out_path = Path(output_path).expanduser().resolve()
         out_path.parent.mkdir(parents=True, exist_ok=True)
         ar = self._size_to_aspect_ratio(size, aspect_ratio)
@@ -367,9 +399,12 @@ class OpenLuxClient:
     ) -> Dict[str, Any]:
         """Generate/edit an image anchored on 1..N reference images via OpenLux (/v1/images/edits or Gemini /v1beta)."""
         primary = model or os.getenv("DEFAULT_IMAGE_MODEL") or "gpt-image-2.5-sunburst"
-        candidates = [primary] + [
-            m for m in (fallback_models or ["gemini-3.1-flash-image", "gpt-image-2.6-sunburst", "gpt-image-1.5"]) if m != primary
-        ]
+        fb_list = (
+            fallback_models
+            if fallback_models is not None
+            else ["gemini-3.1-flash-image", "gpt-image-2.6-sunburst", "gpt-image-1.5"]
+        )
+        candidates = [primary] + [m for m in fb_list if m != primary]
         all_refs = [Path(reference_image_path).expanduser().resolve()]
         for ep in extra_reference_image_paths or []:
             p = Path(ep).expanduser().resolve()
@@ -432,6 +467,7 @@ class OpenLuxClient:
                                 "prompt": prompt,
                                 "image": data_uri,
                                 "n": 1,
+                                "size": eff_size,
                                 "output_format": "png",
                                 "response_format": "b64_json",
                             },
@@ -673,16 +709,35 @@ class ComfyUIWorkflowExecutor:
         self.base_url = (base_url or os.getenv("COMFYUI_BASE_URL") or "http://127.0.0.1:8188").rstrip("/")
         self.workflows_dir = Path(workflows_dir) if workflows_dir else None
 
+    @staticmethod
+    def _substitute_params(obj: Any, params: Dict[str, Any]) -> Any:
+        """JSON-safe recursive {{key}} substitution (preserves types & prevents quote/newline JSON breaks)."""
+        if isinstance(obj, str):
+            stripped = obj.strip()
+            for k, v in params.items():
+                token = f"{{{{{k}}}}}"
+                if stripped == token:
+                    return v
+            out = obj
+            for k, v in params.items():
+                token = f"{{{{{k}}}}}"
+                if token in out:
+                    out = out.replace(token, str(v))
+            return out
+        if isinstance(obj, list):
+            return [ComfyUIWorkflowExecutor._substitute_params(x, params) for x in obj]
+        if isinstance(obj, dict):
+            return {k: ComfyUIWorkflowExecutor._substitute_params(v, params) for k, v in obj.items()}
+        return obj
+
     async def run_workflow(self, workflow_name: str, params: Dict[str, Any]) -> Dict[str, Any]:
         if not self.workflows_dir:
             raise RuntimeError("ComfyUI workflows_dir is not configured.")
         wf_path = self.workflows_dir / f"{workflow_name}.json"
         if not wf_path.exists():
             raise FileNotFoundError(f"ComfyUI workflow template not found: {wf_path}")
-        template = wf_path.read_text(encoding="utf-8")
-        for k, v in params.items():
-            template = template.replace(f"{{{{{k}}}}}", str(v))
-        workflow_graph = json.loads(template)
+        raw_graph = json.loads(wf_path.read_text(encoding="utf-8"))
+        workflow_graph = self._substitute_params(raw_graph, params)
         async with httpx.AsyncClient(timeout=180.0) as client:
             resp = await client.post(f"{self.base_url}/prompt", json={"prompt": workflow_graph})
             resp.raise_for_status()

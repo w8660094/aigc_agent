@@ -194,9 +194,10 @@ def make_semantic_dedup_operator(
                 if isinstance(resp.get("pairs"), list):
                     used_backend = "embedding_microservice"
                     for p in resp["pairs"]:
+                        ii, jj = int(p.get("i", -1)), int(p.get("j", -1))
                         sim = float(p.get("sim", 0.0))
-                        if sim > max_cosine_sim:
-                            pairs.append((int(p["i"]), int(p["j"]), sim))
+                        if 0 <= ii < len(items) and 0 <= jj < len(items) and ii != jj and sim > max_cosine_sim:
+                            pairs.append((ii, jj, sim))
             except Exception:
                 pass
 
@@ -373,23 +374,42 @@ def make_visual_exposure_and_color_operator(
     """L1 ($0) fast local CV exposure/clipped-frame & histogram sanity guard before VLM."""
 
     def _handler(ctx: JudgeExecutionContext) -> JudgeOperatorOutput:
-        if not ctx.generated_image_path.exists():
+        if not ctx.generated_image_path.is_file():
             return JudgeOperatorOutput(
                 operator_id=operator_id,
                 role="hard_veto",
                 cost_tier="L1_small_model",
                 passed=True,
             )
-        with Image.open(ctx.generated_image_path) as im:
-            gray = im.convert("L").resize((128, 128))
-            pixels = list(gray.getdata())
-            total = max(1, len(pixels))
-            white_ratio = sum(1 for p in pixels if p >= 250) / total
-            black_ratio = sum(1 for p in pixels if p <= 5) / total
-            hist_corr: Optional[float] = None
-            if ctx.reference_image_path.exists():
-                with Image.open(ctx.reference_image_path) as ref_im:
-                    hist_corr = _histogram_correlation(ref_im, im)
+        try:
+            with Image.open(ctx.generated_image_path) as im:
+                gray = im.convert("L").resize((128, 128))
+                pixels = list(gray.getdata())
+                total = max(1, len(pixels))
+                white_ratio = sum(1 for p in pixels if p >= 250) / total
+                black_ratio = sum(1 for p in pixels if p <= 5) / total
+                hist_corr: Optional[float] = None
+                if ctx.reference_image_path.is_file():
+                    with Image.open(ctx.reference_image_path) as ref_im:
+                        hist_corr = _histogram_correlation(ref_im, im)
+        except Exception as exc:
+            return JudgeOperatorOutput(
+                operator_id=operator_id,
+                role="hard_veto",
+                cost_tier="L1_small_model",
+                passed=False,
+                veto_triggered=True,
+                fail_score_cap=0.0,
+                short_circuit_triggered=True,
+                issues=[
+                    CriticIssue(
+                        code="CORRUPT_IMAGE_FILE",
+                        severity="blocker",
+                        field="image",
+                        message=f"Failed to decode generated image for L1 exposure check: {exc}",
+                    )
+                ],
+            )
 
         issues: List[CriticIssue] = []
         if white_ratio >= max_extreme_ratio:

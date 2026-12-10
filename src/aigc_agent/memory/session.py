@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
+import re
 from pathlib import Path
 from typing import Any, AsyncIterator, Dict, List, Literal, Optional
 from uuid import uuid4
@@ -116,32 +118,49 @@ class ThreadSessionState(BaseModel):
 class ThreadSessionStore:
     """File-backed persistence for ThreadSessionState under <root>/<thread_id>/thread_state.json."""
 
+    _SAFE_THREAD_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
+
     def __init__(self, root_dir: str | Path) -> None:
         self.root = Path(root_dir).expanduser().resolve()
         self.root.mkdir(parents=True, exist_ok=True)
 
+    def _validated_dir(self, thread_id: str) -> Path:
+        tid = (thread_id or "").strip()
+        if not self._SAFE_THREAD_ID_RE.match(tid) or ".." in tid:
+            raise ValueError(f"Invalid thread_id: {thread_id!r}")
+        cand = (self.root / tid).resolve()
+        if os.path.commonpath([str(self.root), str(cand)]) != str(self.root) or cand == self.root:
+            raise ValueError(f"Unsafe thread_id path outside root: {thread_id!r}")
+        return cand
+
     def thread_dir(self, thread_id: str) -> Path:
-        d = self.root / thread_id
+        d = self._validated_dir(thread_id)
         d.mkdir(parents=True, exist_ok=True)
         return d
 
     def state_path(self, thread_id: str) -> Path:
-        return self.thread_dir(thread_id) / "thread_state.json"
+        return self._validated_dir(thread_id) / "thread_state.json"
 
     def save(self, state: ThreadSessionState) -> Path:
         state.updated_at = utc_now_iso()
-        p = self.state_path(state.thread_id)
+        p = self.thread_dir(state.thread_id) / "thread_state.json"
         p.write_text(state.model_dump_json(indent=2), encoding="utf-8")
         return p
 
     def load(self, thread_id: str) -> ThreadSessionState:
-        p = self.state_path(thread_id)
-        if not p.exists():
+        try:
+            p = self.state_path(thread_id)
+        except ValueError as exc:
+            raise FileNotFoundError(str(exc)) from exc
+        if not p.is_file():
             raise FileNotFoundError(f"Thread session not found: {thread_id}")
         return ThreadSessionState.model_validate_json(p.read_text(encoding="utf-8"))
 
     def exists(self, thread_id: str) -> bool:
-        return self.state_path(thread_id).exists()
+        try:
+            return self.state_path(thread_id).is_file()
+        except ValueError:
+            return False
 
     def list_threads(self) -> List[Dict[str, Any]]:
         out: List[Dict[str, Any]] = []
@@ -193,6 +212,11 @@ class SessionEventBus:
 
     def close(self) -> None:
         for q in list(self._subscribers):
+            if q.full():
+                try:
+                    q.get_nowait()
+                except asyncio.QueueEmpty:
+                    pass
             try:
                 q.put_nowait(None)
             except asyncio.QueueFull:

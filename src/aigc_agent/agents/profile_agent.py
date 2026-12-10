@@ -180,7 +180,7 @@ class UserProfileAgent:
 
         # Case 4: Full Personalization — UserProfileResult x ItemUnderstandingResult.candidate_audiences!
         assert user_profile is not None and item_understanding is not None
-        explicit_seg = item_understanding.get_segment(target_segment_id) if target_segment_id else None
+        explicit_seg = item_understanding.get_segment(target_segment_id, strict=True) if target_segment_id else None
         schema_json = json.dumps(PersonalizationBrief.model_json_schema(), ensure_ascii=False)
         sys_prompt = (
             "You are a Personalized Commerce Alignment Strategist.\n"

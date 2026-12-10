@@ -7,6 +7,7 @@ from typing import Any, Dict, List, Literal, Optional
 from pydantic import BaseModel, Field
 
 from .tools.media_gateway import OpenLuxClient
+from .tools.model_router import CostAccumulator, ModelCatalogRouter
 from .memory.store import EpisodicCase, WorkingMemory
 from .schemas import CriticVerdict, EvidenceFactSheet
 
@@ -100,6 +101,7 @@ def ensure_mandatory_prereads_in_plan(
     Automatically injects read_skill_file tasks BEFORE any image/edit tool if the LLM planner
     forgot them, ensuring read_skill_file never runs in the same parallel batch as media generation.
     """
+    existing_ids = {t.task_id for t in plan.tasks}
     existing_preread_id_by_path: Dict[str, str] = {}
     for t in plan.tasks:
         if t.tool_name == "read_skill_file" and t.params.get("relative_path"):
@@ -113,7 +115,11 @@ def ensure_mandatory_prereads_in_plan(
         if req_path:
             preread_tid = existing_preread_id_by_path.get(req_path)
             if not preread_tid:
-                preread_tid = f"preread_{len(existing_preread_id_by_path) + 1}"
+                idx = len(existing_preread_id_by_path) + 1
+                while f"preread_{idx}" in existing_ids:
+                    idx += 1
+                preread_tid = f"preread_{idx}"
+                existing_ids.add(preread_tid)
                 existing_preread_id_by_path[req_path] = preread_tid
                 injected.append(
                     PlanTask(
@@ -156,9 +162,11 @@ class DynamicTaskPlanner:
         visual_director_guide: str = "",
         personalization_context: str = "",
         kb_context: str = "",
+        cost_accumulator: Optional[CostAccumulator] = None,
+        model_router: Optional[ModelCatalogRouter] = None,
     ) -> ExecutionPlan:
         schema_json = json.dumps(ExecutionPlan.model_json_schema(), ensure_ascii=False)
-        usable_tools = [t for t in allowed_tools if t != "generate_video"]
+        usable_tools = list(allowed_tools)
         if allow_ask_human and "ask_human" not in usable_tools:
             usable_tools.append("ask_human")
         tools_block = (
@@ -205,7 +213,7 @@ class DynamicTaskPlanner:
             "Also populate `acceptance_criteria` with 3-4 concrete, archetype-specific visual QA checks for the dynamic VLM Critic!\n\n"
             f"AVAILABLE_TOOLS:\n{tools_block}\n\n"
             f"IMAGE MODEL CATALOG:\n{models_block}\n\n"
-            f"VISUAL DIRECTOR BLUEPRINT GUIDE:\n{visual_director_guide[:3500]}\n\n"
+            f"VISUAL DIRECTOR BLUEPRINT GUIDE:\n{visual_director_guide[:8000]}\n\n"
             f"ACTIVE SKILL (COMPOSED):\n{skill_body[:4500]}\n"
             f"LONG-TERM SEMANTIC MEMORY:\n{chr(10).join('- ' + m for m in semantic_memories) or '- none'}\n"
             f"PAST EPISODIC LESSONS:\n{chr(10).join('- ' + c.lesson_summary for c in episodic_cases.get('negative', [])) or '- none'}\n"
@@ -227,6 +235,10 @@ class DynamicTaskPlanner:
             ],
             temperature=0.1,
         )
+        if cost_accumulator is not None:
+            cost_accumulator.record_llm(
+                "dynamic_planner", res.get("model") or self.llm_model or "", res.get("usage") or {}, model_router or ModelCatalogRouter()
+            )
         plan = ExecutionPlan.model_validate(res["data"])
         topological_layers(plan.tasks)
         return plan
@@ -251,6 +263,8 @@ class ReActDecisionAgent:
         working_memory: WorkingMemory,
         remaining_retries: int,
         available_fallback_models: List[str],
+        cost_accumulator: Optional[CostAccumulator] = None,
+        model_router: Optional[ModelCatalogRouter] = None,
     ) -> ReActRepairDecision:
         if remaining_retries <= 0:
             return ReActRepairDecision(
@@ -285,4 +299,11 @@ class ReActDecisionAgent:
             ],
             temperature=0.1,
         )
+        if cost_accumulator is not None:
+            cost_accumulator.record_llm(
+                f"react_repair_{task.task_id}",
+                res.get("model") or self.llm_model or "",
+                res.get("usage") or {},
+                model_router or ModelCatalogRouter(),
+            )
         return ReActRepairDecision.model_validate(res["data"])

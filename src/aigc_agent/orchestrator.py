@@ -244,6 +244,8 @@ class DAGReActOrchestrator:
                 user_prompt=user_prompt,
                 fact_sheet=fact_sheet,
                 max_secondary_skills=max_secondary_skills,
+                cost_accumulator=costs,
+                model_router=self.model_router,
             )
         else:
             primary_skill = self.skills.match_for_category(fact_sheet.category_path, fact_sheet.title_raw)
@@ -253,6 +255,7 @@ class DAGReActOrchestrator:
             if term not in fact_sheet.forbidden_claims.banned_ko_terms:
                 fact_sheet.forbidden_claims.banned_ko_terms.append(term)
         policy_guard = SkillPolicyGuard(skill_bundle)
+        await self.memory.init_schema()
         sem_memories = await self.memory.recall_semantic_hierarchy(
             platform=fact_sheet.platform,
             category_leaf=fact_sheet.category_leaf,
@@ -487,6 +490,8 @@ class DAGReActOrchestrator:
                 visual_director_guide=vd_guide,
                 personalization_context=personalization_ctx_str,
                 kb_context=planner_kb_context,
+                cost_accumulator=costs,
+                model_router=self.model_router,
             )
 
         plan = ensure_mandatory_prereads_in_plan(raw_plan, skill_bundle.merged_policy.mandatory_prereads)
@@ -596,11 +601,9 @@ class DAGReActOrchestrator:
 
                 elif cur_tool == "generate_video":
                     vid_path = result.get("path")
-                    vid_ref = anchor_img_path or (
-                        Path(str(cur_params.get("start_frame_path")))
-                        if cur_params.get("start_frame_path")
-                        else None
-                    )
+                    raw_sf = cur_params.get("start_frame_path") or cur_params.get("reference_image_path")
+                    sf_path = Path(str(raw_sf)) if raw_sf else None
+                    vid_ref = (sf_path if (sf_path and sf_path.exists()) else None) or anchor_img_path
                     if vid_path and vid_ref and vid_ref.exists():
                         vid_arch = str(cur_params.get("tool_hint") or "product_loop")
                         sop_vid_spec = skill_bundle.merged_evaluation_policy.resolve_video_spec(vid_arch)
@@ -635,12 +638,20 @@ class DAGReActOrchestrator:
                         exp_lines: List[str] = []
                         if task.typography_mode == "track_b_native" and cur_tool != "render_vector_overlay":
                             exp_lines = list(cur_params.get("expected_lines") or [])
-                            if not exp_lines and "copy_fields" in task_outputs:
-                                cf = task_outputs["copy_fields"]
-                                exp_lines = [
-                                    str(cf.get("ai_hero_headline_ko") or ""),
-                                    str(cf.get("ai_hero_subheadline_ko") or ""),
-                                ]
+                            if not exp_lines:
+                                cf = task_outputs.get("copy_fields") or next(
+                                    (
+                                        v
+                                        for v in task_outputs.values()
+                                        if isinstance(v, dict) and v.get("ai_hero_headline_ko")
+                                    ),
+                                    {},
+                                )
+                                if cf:
+                                    exp_lines = [
+                                        str(cf.get("ai_hero_headline_ko") or ""),
+                                        str(cf.get("ai_hero_subheadline_ko") or ""),
+                                    ]
                         elif cur_tool == "render_vector_overlay":
                             exp_lines = [
                                 str(cur_params.get("headline_ko") or ""),
@@ -743,6 +754,8 @@ class DAGReActOrchestrator:
                         if cur_tool == "generate_video"
                         else self.fallback_image_models
                     ),
+                    cost_accumulator=costs,
+                    model_router=self.model_router,
                 )
                 log_event(
                     f"react_repair_{task.task_id}",
@@ -771,12 +784,30 @@ class DAGReActOrchestrator:
                         f"{cur_params.get('prompt', '')}\nVIDEO FIX FROM CRITIC: {verdict.suggested_fix}"
                     )
                 elif decision.action == "surgical_edit" and result.get("path"):
-                    cur_tool = "semantic_ocr_text_edit"
-                    cur_params["target_image_path"] = result["path"]
-                    cur_params["expected_lines"] = cur_params.get("expected_lines") or [
-                        str(task_outputs.get("copy_fields", {}).get("ai_hero_headline_ko") or ""),
-                        str(task_outputs.get("copy_fields", {}).get("ai_hero_subheadline_ko") or ""),
+                    cf_any = task_outputs.get("copy_fields") or next(
+                        (v for v in task_outputs.values() if isinstance(v, dict) and v.get("ai_hero_headline_ko")),
+                        {},
+                    )
+                    cand_lines = [
+                        s.strip()
+                        for s in (
+                            cur_params.get("expected_lines")
+                            or [
+                                str(cf_any.get("ai_hero_headline_ko") or ""),
+                                str(cf_any.get("ai_hero_subheadline_ko") or ""),
+                            ]
+                        )
+                        if s and str(s).strip()
                     ]
+                    if cand_lines:
+                        cur_tool = "semantic_ocr_text_edit"
+                        cur_params["target_image_path"] = result["path"]
+                        cur_params["expected_lines"] = cand_lines
+                    else:
+                        # No expected text lines -> apply localized visual touch_edit instead of no-op OCR!
+                        cur_tool = "touch_edit"
+                        cur_params["target_image_path"] = result["path"]
+                        cur_params["instruction"] = verdict.suggested_fix or decision.reason or "Fix visual defects."
                 elif (
                     decision.action == "switch_strategy_to_vector"
                     and enable_vector_fallback
@@ -787,18 +818,21 @@ class DAGReActOrchestrator:
                         "CRITICAL STRATEGY SWITCH: Remove ALL rendered text/letters completely. "
                         "Leave clean warm-ivory negative space in the top-left corner."
                     )
-                    clean_res = await registry.invoke(
-                        "generate_image",
-                        {
-                            "_task_id": f"{task.task_id}_clean_fallback",
-                            "_attempt": attempt + 1,
-                            "prompt": clean_prompt,
-                            "reference_image_path": str(anchor_img_path) if anchor_img_path else None,
-                            "typography_mode": "track_a_vector",
-                        },
-                    )
+                    clean_call_params: Dict[str, Any] = {
+                        "_task_id": f"{task.task_id}_clean_fallback",
+                        "_attempt": attempt + 1,
+                        "prompt": clean_prompt,
+                        "reference_image_path": str(anchor_img_path) if anchor_img_path else None,
+                        "typography_mode": "track_a_vector",
+                    }
+                    if cur_params.get("aspect_ratio"):
+                        clean_call_params["aspect_ratio"] = cur_params["aspect_ratio"]
+                    clean_res = await registry.invoke("generate_image", clean_call_params)
                     cur_tool = "render_vector_overlay"
-                    cf = task_outputs.get("copy_fields", {})
+                    cf = task_outputs.get("copy_fields") or next(
+                        (v for v in task_outputs.values() if isinstance(v, dict) and v.get("ai_hero_headline_ko")),
+                        {},
+                    )
                     exp_lines = list(cur_params.get("expected_lines") or [])
                     hl = str(cf.get("ai_hero_headline_ko") or (exp_lines[0] if len(exp_lines) > 0 else ""))
                     sub = str(cf.get("ai_hero_subheadline_ko") or (exp_lines[1] if len(exp_lines) > 1 else ""))
@@ -901,7 +935,7 @@ class DAGReActOrchestrator:
         )
 
         if status == "completed":
-            all_verdicts = [v for vs in task_verdicts.values() for v in vs]
+            final_verdicts = [vs[-1] for vs in task_verdicts.values() if vs]
             ep_task_type: Any = (
                 "video"
                 if costs.video_calls > 0
@@ -917,9 +951,9 @@ class DAGReActOrchestrator:
                     prompt_or_rule=plan.plan_summary,
                     lesson_summary=(
                         f"Dynamic DAG ({len(plan.tasks)} tasks, {len(layers)} stages, cost=${costs.total_cost_usd:.4f}) "
-                        f"dlq={needs_human_review} min_score={min((v.score for v in all_verdicts), default=1.0):.2f}"
+                        f"dlq={needs_human_review} min_score={min((v.score for v in final_verdicts), default=1.0):.2f}"
                     ),
-                    score=min((v.score for v in all_verdicts), default=1.0),
+                    score=min((v.score for v in final_verdicts), default=1.0),
                 )
             )
         return summary
@@ -988,26 +1022,44 @@ class ThreadOrchestrator:
             {"thread_id": state.thread_id, "turn_index": turn_index, "user_prompt": user_prompt},
         )
 
-        res = await self.orchestrator.execute_complex_prompt(
-            user_prompt=user_prompt,
-            product_json_path=state.product_json_path,
-            main_image_path=state.main_image_path,
-            output_dir=turn_dir,
-            prebuilt_plan=prebuilt_plan,
-            enable_progressive_routing=enable_progressive_routing,
-            extra_reference_images=state.extra_reference_images,
-            multi_turn_context=state.build_multi_turn_context(),
-            prior_reference_ledger=state.reference_ledger,
-            allow_ask_human=allow_ask_human,
-            event_bus=bus,
-            thread_id=state.thread_id,
-            turn_index=turn_index,
-            quality_tier=quality_tier,
-            user_context=user_context,
-            target_segment_id=target_segment_id,
-            enable_item_understanding=enable_item_understanding,
-            enable_user_profiling=enable_user_profiling,
-        )
+        try:
+            res = await self.orchestrator.execute_complex_prompt(
+                user_prompt=user_prompt,
+                product_json_path=state.product_json_path,
+                main_image_path=state.main_image_path,
+                output_dir=turn_dir,
+                prebuilt_plan=prebuilt_plan,
+                enable_progressive_routing=enable_progressive_routing,
+                extra_reference_images=state.extra_reference_images,
+                multi_turn_context=state.build_multi_turn_context(),
+                prior_reference_ledger=state.reference_ledger,
+                allow_ask_human=allow_ask_human,
+                event_bus=bus,
+                thread_id=state.thread_id,
+                turn_index=turn_index,
+                quality_tier=quality_tier,
+                user_context=user_context,
+                target_segment_id=target_segment_id,
+                enable_item_understanding=enable_item_understanding,
+                enable_user_profiling=enable_user_profiling,
+            )
+        except Exception as exc:
+            state.status = "failed"
+            state.turns.append(
+                ThreadTurnRecord(
+                    turn_index=turn_index,
+                    user_prompt=user_prompt,
+                    status="failed",
+                    output_dir=str(turn_dir),
+                    completed_at=utc_now_iso(),
+                )
+            )
+            self.store.save(state)
+            bus.publish_raw(
+                "turn_failed",
+                {"thread_id": state.thread_id, "turn_index": turn_index, "error": f"{type(exc).__name__}: {exc}"},
+            )
+            raise
 
         state.product_key = res.get("product_key") or state.product_key
         if res.get("reference_ledger"):
@@ -1017,17 +1069,19 @@ class ThreadOrchestrator:
 
         produced: List[ThreadAssetRecord] = []
         for tid, out in (res.get("task_outputs") or {}).items():
-            if isinstance(out, dict) and out.get("one_id") and out.get("path"):
+            asset_path = (out.get("path") or out.get("artifact_path")) if isinstance(out, dict) else None
+            if isinstance(out, dict) and out.get("one_id") and asset_path:
+                ap_low = str(asset_path).lower()
                 rec = ThreadAssetRecord(
                     one_id=str(out["one_id"]),
                     alias=tid,
                     turn_index=turn_index,
                     kind=(
                         "image"
-                        if str(out["path"]).lower().endswith((".png", ".jpg", ".jpeg", ".webp"))
-                        else ("video" if str(out["path"]).lower().endswith((".mp4", ".mov", ".webm")) else "artifact")
+                        if ap_low.endswith((".png", ".jpg", ".jpeg", ".webp"))
+                        else ("video" if ap_low.endswith((".mp4", ".mov", ".webm")) else "artifact")
                     ),
-                    path=str(out["path"]),
+                    path=str(asset_path),
                     model_id=str(out.get("model") or ""),
                     summary=f"qc_passed={out.get('qc_passed')} score={out.get('qc_score')}",
                 )

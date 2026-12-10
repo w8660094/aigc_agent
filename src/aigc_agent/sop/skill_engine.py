@@ -352,8 +352,12 @@ class ProgressiveSkillRouter:
         user_prompt: str,
         fact_sheet: Optional[EvidenceFactSheet] = None,
         max_secondary_skills: int = 2,
+        cost_accumulator: Optional[Any] = None,
+        model_router: Optional[Any] = None,
     ) -> ComposedSkillBundle:
         index = self.registry.list_index()
+        if not index:
+            raise ValueError(f"No skills loaded in SkillRegistry ({self.registry.skills_root})")
         pinned_primary: Optional[CompiledSkill] = None
         fallback_primary: Optional[CompiledSkill] = None
         if fact_sheet and (fact_sheet.category_path or fact_sheet.title_raw):
@@ -394,6 +398,10 @@ class ProgressiveSkillRouter:
                 ],
                 temperature=0.0,
             )
+            if cost_accumulator is not None and model_router is not None:
+                cost_accumulator.record_llm(
+                    "skill_router", res.get("model") or self.llm_model or "", res.get("usage") or {}, model_router
+                )
             decision = SkillRoutingDecision.model_validate(res["data"])
         except Exception:
             # Safe deterministic fallback if router LLM call fails
@@ -455,7 +463,7 @@ class SkillPolicyGuard:
         policy = self.skill.tool_policy
         if policy.enforcement != "enforce":
             return
-        if policy.mode == "restrict" and policy.allowed_tools:
+        if policy.mode == "restrict":
             if tool_name not in policy.allowed_tools:
                 raise ToolPolicyViolation(
                     f"Tool '{tool_name}' blocked by skill '{self.skill.name}' tool_policy.allowed_tools={policy.allowed_tools}"

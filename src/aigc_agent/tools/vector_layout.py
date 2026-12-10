@@ -100,10 +100,35 @@ def _wrap_korean_text(
 ) -> List[str]:
     """Wrap Korean/mixed text cleanly by word or character so it stays inside max_width_px."""
     lines: List[str] = []
+
+    def _split_long_word(word: str) -> List[str]:
+        chunks: List[str] = []
+        buf = ""
+        for ch in word:
+            cand = buf + ch
+            bbox = draw.textbbox((0, 0), cand, font=font)
+            if (bbox[2] - bbox[0]) <= max_width_px or not buf:
+                buf = cand
+            else:
+                chunks.append(buf)
+                buf = ch
+        if buf:
+            chunks.append(buf)
+        return chunks
+
     for raw_line in text.splitlines():
-        words = raw_line.strip().split(" ")
+        words = [w for w in raw_line.strip().split(" ") if w]
         current = ""
         for word in words:
+            w_bbox = draw.textbbox((0, 0), word, font=font)
+            if (w_bbox[2] - w_bbox[0]) > max_width_px:
+                if current:
+                    lines.append(current)
+                    current = ""
+                sub_chunks = _split_long_word(word)
+                lines.extend(sub_chunks[:-1])
+                current = sub_chunks[-1] if sub_chunks else ""
+                continue
             candidate = f"{current} {word}".strip() if current else word
             bbox = draw.textbbox((0, 0), candidate, font=font)
             if (bbox[2] - bbox[0]) <= max_width_px or not current:

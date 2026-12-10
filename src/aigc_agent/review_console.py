@@ -84,7 +84,7 @@ def _load_sku_summary(run_id: str, run_dir: Path) -> Dict[str, Any]:
         copy_out = (raw.get("task_outputs") or {}).get("copy_fields") or {}
         imgs = []
         for tid, out in (raw.get("task_outputs") or {}).items():
-            if isinstance(out, dict) and out.get("path") and str(out["path"]).endswith((".png", ".jpg", ".webp")):
+            if isinstance(out, dict) and out.get("path") and str(out["path"]).lower().endswith((".png", ".jpg", ".jpeg", ".webp")):
                 imgs.append(
                     {
                         "role": tid,
@@ -111,15 +111,17 @@ def _load_sku_summary(run_id: str, run_dir: Path) -> Dict[str, Any]:
     evidence = json.loads(ev_file.read_text(encoding="utf-8")) if ev_file.exists() else {}
 
     # Convert image paths to console-served relative URLs
+    resolved_run_dir = run_dir.resolve()
     images_out = []
     for img in data.get("ai_images") or []:
-        p = Path(img.get("path", ""))
+        raw_p = str(img.get("path") or "").strip()
+        p = Path(raw_p).expanduser().resolve() if raw_p else None
         rel = None
-        if p.exists():
+        if p is not None and p.is_file():
             try:
-                rel = str(p.relative_to(run_dir))
+                rel = str(p.relative_to(resolved_run_dir))
             except ValueError:
-                rel = p.name
+                rel = None
         images_out.append({**img, "rel_path": rel, "url": f"/api/skus/{run_id}/asset/{rel}" if rel else None})
 
     # Find local raw images too (for instant zero-cost Track A vector re-render)
@@ -250,14 +252,14 @@ async function loadData() {
     </div>` + (data.proposals.length === 0 ? '<div class="card">暂无自进化提案</div>' :
       data.proposals.map(p => `<div class="card" style="margin-bottom:14px">
         <div class="row">
-          <strong>${p.skill_name} · ${p.pattern_key} → v${p.new_version}</strong>
-          <span class="badge ${p.status==='approved'?'ok':(p.status==='rejected'?'dlq':'info')}">${p.status} (${p.sample_count} SKUs)</span>
+          <strong>${escapeHtml(p.skill_name)} · ${escapeHtml(p.pattern_key)} → v${escapeHtml(p.new_version)}</strong>
+          <span class="badge ${p.status==='approved'?'ok':(p.status==='rejected'?'dlq':'info')}">${escapeHtml(p.status)} (${Number(p.sample_count)||0} SKUs)</span>
         </div>
-        <div class="muted">${p.proposed_rule}</div>
+        <div class="muted">${escapeHtml(p.proposed_rule)}</div>
         <pre class="diff">${escapeHtml(p.unified_diff)}</pre>
         ${p.status==='pending' ? `<div class="row">
-          <button class="btn ok" onclick="reviewProposal('${p.proposal_id}','approve')">审批并发布新版本 SKILL.md</button>
-          <button class="btn danger" onclick="reviewProposal('${p.proposal_id}','reject')">驳回提案</button>
+          <button class="btn ok" onclick="reviewProposal('${escapeAttr(p.proposal_id)}','approve')">审批并发布新版本 SKILL.md</button>
+          <button class="btn danger" onclick="reviewProposal('${escapeAttr(p.proposal_id)}','reject')">驳回提案</button>
         </div>` : ''}
       </div>`).join(''));
     return;
@@ -268,15 +270,15 @@ async function loadData() {
   app.innerHTML = '<div class="grid">' + data.skus.map(s => {
     const tf = s.ai_text_fields || {};
     const imgs = (s.ai_images || []).map(im => `<div class="img-box">
-      ${im.url ? `<img src="${im.url}?t=${Date.now()}" />` : ''}
-      <div><strong>${im.role}</strong></div>
-      <div class="muted">${im.model} · QC ${im.qc_passed?'✅':'❌'} ${im.qc_score}</div>
+      ${im.url ? `<img src="${escapeAttr(im.url)}?t=${Date.now()}" />` : ''}
+      <div><strong>${escapeHtml(im.role)}</strong></div>
+      <div class="muted">${escapeHtml(im.model)} · QC ${im.qc_passed?'✅':'❌'} ${escapeHtml(im.qc_score)}</div>
     </div>`).join('');
-    return `<div class="card" id="card-${s.run_id}">
+    return `<div class="card" id="card-${escapeAttr(s.run_id)}">
       <div class="row">
-        <div><strong>${s.run_id}</strong> <span class="muted">(${s.product_key})</span></div>
+        <div><strong>${escapeHtml(s.run_id)}</strong> <span class="muted">(${escapeHtml(s.product_key)})</span></div>
         <div class="row">
-          <span class="badge info">${s.skill_used || 'unknown'}</span>
+          <span class="badge info">${escapeHtml(s.skill_used || 'unknown')}</span>
           <span class="badge ${s.needs_human_review ? 'dlq' : 'ok'}">${s.needs_human_review ? 'DLQ 待审校' : '已通过'}</span>
         </div>
       </div>
@@ -531,6 +533,8 @@ def create_review_app(
             return {"proposal": prop.model_dump()}
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
 
     # --- P1 Multi-Turn Thread Session & Real-Time SSE Streaming APIs ---
     @app.get("/api/threads")

@@ -119,7 +119,7 @@ class KnowledgeBaseRegistry:
                 doc_id=doc_id,
                 title=str(meta.get("title") or md_file.stem),
                 namespace=ns,
-                summary=str(meta.get("summary") or body.splitlines()[0][:140] if body else ""),
+                summary=str(meta.get("summary") or (body.splitlines()[0][:140] if body else "")),
                 tags=list(meta.get("tags") or []),
                 applies_to_agents=list(meta.get("applies_to_agents") or []),
                 content=body,

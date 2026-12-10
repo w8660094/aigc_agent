@@ -147,9 +147,13 @@ def test_l0_gate_and_model_upgrade_leave_one_crutch_out_pruning(tmp_path: Path) 
             self.last_prompt_by_out: Dict[str, str] = {}
 
         async def edit_image(self, prompt: str, reference_image_path: Any, output_path: Any, **kwargs: Any) -> Dict[str, Any]:
+            from PIL import ImageDraw
+
             out = Path(output_path)
             out.parent.mkdir(parents=True, exist_ok=True)
-            Image.new("RGB", (1024, 1024), color=(248, 245, 240)).save(out)
+            img = Image.new("RGB", (1024, 1024), color=(248, 245, 240))
+            ImageDraw.Draw(img).rectangle([260, 260, 760, 760], fill=(24, 24, 24))
+            img.save(out)
             self.last_prompt_by_out[str(out)] = prompt
             return {"model": kwargs.get("model") or "nextgen-image-v4", "output_path": str(out)}
 
@@ -182,8 +186,24 @@ def test_l0_gate_and_model_upgrade_leave_one_crutch_out_pruning(tmp_path: Path) 
                 return {
                     "model": "mock-vlm-critic",
                     "data": {
-                        "passed": has_white_dot_crutch,
-                        "score": 0.95 if has_white_dot_crutch else 0.68,
+                        "rubric": (
+                            {
+                                "subject_fidelity": 5,
+                                "archetype_execution": 5,
+                                "layout_and_composition": 5,
+                                "cleanliness_and_zero_contamination": 5,
+                                "commercial_polish": 4,
+                            }
+                            if has_white_dot_crutch
+                            else {
+                                "subject_fidelity": 4,
+                                "archetype_execution": 2,
+                                "layout_and_composition": 4,
+                                "cleanliness_and_zero_contamination": 4,
+                                "commercial_polish": 3,
+                            }
+                        ),
+                        "visual_passed": has_white_dot_crutch,
                         "issues": [] if has_white_dot_crutch else [{"code": "DOT_LOW_CONTRAST", "severity": "blocker", "field": "dots", "message": "Dark dot invisible on black clip"}],
                         "suggested_fix": "",
                     },
@@ -191,7 +211,18 @@ def test_l0_gate_and_model_upgrade_leave_one_crutch_out_pruning(tmp_path: Path) 
                 }
             return {
                 "model": "mock-vlm-critic",
-                "data": {"passed": True, "score": 0.96, "issues": [], "suggested_fix": ""},
+                "data": {
+                    "rubric": {
+                        "subject_fidelity": 5,
+                        "archetype_execution": 5,
+                        "layout_and_composition": 5,
+                        "cleanliness_and_zero_contamination": 5,
+                        "commercial_polish": 4,
+                    },
+                    "visual_passed": True,
+                    "issues": [],
+                    "suggested_fix": "",
+                },
                 "usage": {},
             }
 

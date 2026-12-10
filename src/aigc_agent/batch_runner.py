@@ -148,8 +148,8 @@ class AsyncBatchRunner:
                         sku_cost = float((res_dict.get("cost_summary") or {}).get("total_cost_usd", 0.0))
                         await _add_spend(sku_cost)
                         dlq = bool(res_dict.get("needs_human_review", False))
-                        all_verdicts = [
-                            v for vs in (res_dict.get("task_verdicts") or {}).values() for v in vs
+                        final_verdicts = [
+                            vs[-1] for vs in (res_dict.get("task_verdicts") or {}).values() if vs
                         ]
                         return {
                             "sku_id": item.sku_id,
@@ -158,7 +158,7 @@ class AsyncBatchRunner:
                             "cost_usd": round(sku_cost, 6),
                             "active_skills": res_dict.get("active_skills") or [],
                             "harness_genome_id": res_dict.get("harness_genome_id"),
-                            "min_qc_score": min((float(v.get("score", 0.0)) for v in all_verdicts), default=1.0),
+                            "min_qc_score": min((float(v.get("score", 0.0)) for v in final_verdicts), default=1.0),
                             "output_dir": str(sku_dir),
                         }
 

@@ -7,7 +7,6 @@ import json
 import shutil
 from pathlib import Path
 from typing import Any, Dict, List
-from unittest.mock import MagicMock
 
 import httpx
 from fastapi.testclient import TestClient
@@ -152,11 +151,11 @@ def test_bug3_openai_image_endpoints_honor_aspect_ratio(tmp_path: Path, monkeypa
 
     async def _fake_post(self, url: str, **kwargs):
         captured_requests.append({"url": url, "json": kwargs.get("json"), "data": kwargs.get("data")})
-        resp = MagicMock()
-        resp.status_code = 200
-        resp.raise_for_status = MagicMock()
-        resp.json.return_value = {"data": [{"b64_json": b64_png}]}
-        return resp
+        return httpx.Response(
+            200,
+            json={"data": [{"b64_json": b64_png}]},
+            request=httpx.Request("POST", url),
+        )
 
     monkeypatch.setattr(httpx.AsyncClient, "post", _fake_post)
     client = OpenLuxClient(api_key="test-key")
@@ -193,12 +192,15 @@ def test_bug4_and_bug5_video_repair_no_image_crash_and_no_wasted_final_decide_re
     - When remaining == 0, orchestrator skips calling decide_repair (no wasted LLM call).
     - Episodic memory records accurate task_type ('video'), not hardcoded 'image'.
     """
+    from aigc_agent.judge.video_judge import VideoAutoJudgeResult, VideoProbeInfo
+    from aigc_agent.schemas import CriticIssue
+
     mem_db = tmp_path / "mem.db"
     mem = LongTermMemoryStore(mem_db)
     asyncio.run(mem.init_schema())
     skills = SkillRegistry(REPO_ROOT / "skills")
     orch = DAGReActOrchestrator(
-        client=MagicMock(),
+        client=OpenLuxClient(api_key="test-key"),
         skill_registry=skills,
         memory_store=mem,
         image_model="gpt-image-1.5",
@@ -218,21 +220,25 @@ def test_bug4_and_bug5_video_repair_no_image_crash_and_no_wasted_final_decide_re
             refined_params={},
         )
 
-    async def _fake_video_judge(**kwargs):
-        fake_res = MagicMock()
-        fake_res.probe.model_dump.return_value = {"duration_sec": 5.0, "has_audio": False}
-        fake_res.contact_sheet_path = ""
-        fake_res.drift_metrics = {"min_similarity": 0.62}
-        fake_res.vetoed_by = "video_identity_drift"
-        fake_res.rubric = None
-        fake_res.to_critic_verdict.return_value = CriticVerdict(
-            target="video",
+    async def _fake_video_judge(**kwargs) -> VideoAutoJudgeResult:
+        return VideoAutoJudgeResult(
+            archetype="product_loop",
             passed=False,
             score=0.55,
-            failure_codes=["VIDEO_PRODUCT_IDENTITY_DRIFT"],
+            probe=VideoProbeInfo(exists=True, file_size_bytes=1024, duration_sec=5.0, width=720, height=720, has_audio=False),
+            contact_sheet_path="",
+            drift_metrics={"min_sim": 0.62},
+            vetoed_by=["op_video_frames_and_drift_guard"],
+            issues=[
+                CriticIssue(
+                    code="VIDEO_PRODUCT_IDENTITY_DRIFT",
+                    severity="blocker",
+                    field="temporal_drift",
+                    message="Product drifted across frames.",
+                )
+            ],
             suggested_fix="Keep camera locked on the matte black hair clip without morphing.",
         )
-        return fake_res
 
     orch.react_decider.decide_repair = _fake_decide_repair  # type: ignore[method-assign]
     orch.video_auto_judge.evaluate_video = _fake_video_judge  # type: ignore[method-assign]
@@ -416,3 +422,419 @@ def test_bug8_thread_orchestrator_forwards_personalization_and_classifies_video_
     state = store.load(res["thread_id"])
     assert state.asset_registry["vid_node"].kind == "video"
     assert state.asset_registry["img_node"].kind == "image"
+
+
+
+def test_round2_empty_fallback_models_and_json_extract_and_comfy_safe_sub(tmp_path: Path, monkeypatch) -> None:
+    """Round 2:
+    - fallback_models=[] MUST NOT silently fall back to default models during single-model probing.
+    - extract_json_object handles multiple fenced blocks & trailing braces cleanly.
+    - ComfyUIWorkflowExecutor._substitute_params safely preserves quotes/newlines without breaking JSON.
+    """
+    from aigc_agent.tools.media_gateway import ComfyUIWorkflowExecutor, extract_json_object
+
+    attempted_models: List[str] = []
+
+    async def _always_fail_post(self, url: str, **kwargs):
+        if kwargs.get("json"):
+            attempted_models.append(str(kwargs["json"].get("model")))
+        elif kwargs.get("data"):
+            attempted_models.append(str(kwargs["data"].get("model")))
+        raise httpx.ConnectError("simulated failure")
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", _always_fail_post)
+    client = OpenLuxClient(api_key="test-key")
+
+    try:
+        asyncio.run(
+            client.generate_image(
+                prompt="Strict single model probe",
+                output_path=tmp_path / "strict.png",
+                model="only-this-model",
+                fallback_models=[],
+            )
+        )
+        raise AssertionError("Expected RuntimeError when primary fails with fallback_models=[]")
+    except RuntimeError:
+        pass
+    assert attempted_models == ["only-this-model"]
+
+    # Multiple fenced blocks + trailing text with braces
+    raw = 'Here is result:\n```json\n{"a": 1, "b": {"c": 2}}\n```\nAnd a note {not json}\n```\nignored\n```'
+    assert extract_json_object(raw) == {"a": 1, "b": {"c": 2}}
+
+    # ComfyUI JSON-safe substitution with quotes & newlines
+    tpl = {"1": {"inputs": {"text": "{{prompt}}", "seed": "{{seed}}"}}}
+    res = ComfyUIWorkflowExecutor._substitute_params(tpl, {"prompt": 'Line 1 "quoted"\nLine 2', "seed": 42})
+    assert res["1"]["inputs"]["text"] == 'Line 1 "quoted"\nLine 2'
+    assert res["1"]["inputs"]["seed"] == 42
+    assert json.loads(json.dumps(res)) == res
+
+
+def test_round2_judge_no_legacy_mock_hack_cove_no_inflation_and_corrupt_image(tmp_path: Path) -> None:
+    """Round 2:
+    - AutoJudgeEngine rejects malformed VLM JSON missing 'rubric' (no legacy mock pass bypass!).
+    - CoVe soft-contrast warning NEVER inflates archetype_execution from 2 back to 3.
+    - Corrupt 0-byte image returns CORRUPT_OR_BLANK_IMAGE cleanly without crashing.
+    - TextAutoJudgeEngine checks fabricated numbers even when source_facts is empty & enforces 'ja'.
+    - VideoAutoJudgeEngine handles missing contact_sheet_path='' without Path('').exists() bug.
+    """
+    from PIL import ImageDraw
+    from aigc_agent.judge.image_judge import AutoJudgeEngine
+    from aigc_agent.judge.text_judge import TextAutoJudgeEngine
+    from aigc_agent.judge.video_judge import VideoAutoJudgeEngine, VideoJudgeContext
+
+    fs = EvidenceFactSheet(
+        product_key="coupang:r2:1",
+        platform="coupang",
+        product_id="1",
+        title_raw="매트 블랙 헤어핀",
+        forbidden_claims=ForbiddenClaims(),
+    )
+
+    ref_img = tmp_path / "ref.png"
+    im = Image.new("RGB", (512, 512), color=(244, 240, 234))
+    ImageDraw.Draw(im).rectangle([120, 120, 380, 380], fill=(24, 24, 24))
+    im.save(ref_img)
+
+    # 1. Corrupt 0-byte file does not crash PIL
+    corrupt_img = tmp_path / "corrupt.png"
+    corrupt_img.write_bytes(b"not-a-valid-png")
+
+    class _BadJsonVLM:
+        async def chat_json(self, **kwargs):
+            return {"model": "test-vlm", "data": {"passed": True, "score": 0.99}, "usage": {}}
+
+    eng_bad = AutoJudgeEngine(_BadJsonVLM())  # type: ignore[arg-type]
+    r_corrupt = asyncio.run(eng_bad.evaluate_image(ref_img, corrupt_img, fs, run_ocr_gate=False))
+    assert r_corrupt.passed is False
+    assert any(i.code == "CORRUPT_OR_BLANK_IMAGE" for i in r_corrupt.issues)
+
+    # 2. Missing 'rubric' in VLM response MUST fail with INVALID_JUDGE_RUBRIC_JSON (no legacy bypass!)
+    r_missing = asyncio.run(eng_bad.evaluate_image(ref_img, ref_img, fs, run_ocr_gate=False))
+    assert r_missing.passed is False
+    assert r_missing.score == 0.0
+    assert any(i.code == "INVALID_JUDGE_RUBRIC_JSON" for i in r_missing.issues)
+
+    # 3. CoVe: callout 1 fails (drops archetype_execution to 2), callout 2 has soft contrast -> must stay <= 2!
+    class _CoVeVLM:
+        async def chat_json(self, **kwargs):
+            return {
+                "model": "test-vlm",
+                "data": {
+                    "rubric": {
+                        "subject_fidelity": 5,
+                        "archetype_execution": 4,
+                        "layout_and_composition": 5,
+                        "cleanliness_and_zero_contamination": 5,
+                        "commercial_polish": 5,
+                    },
+                    "callout_checks": [
+                        {
+                            "label": "callout_1",
+                            "dot_touches_product_surface": False,
+                            "dot_at_text_end_instead_of_product": False,
+                            "dot_high_contrast": True,
+                            "distinct_target": True,
+                        },
+                        {
+                            "label": "callout_2",
+                            "dot_touches_product_surface": True,
+                            "dot_at_text_end_instead_of_product": False,
+                            "dot_high_contrast": False,
+                            "distinct_target": True,
+                        },
+                    ],
+                    "issues": [],
+                    "suggested_fix": "",
+                },
+                "usage": {},
+            }
+
+    eng_cove = AutoJudgeEngine(_CoVeVLM())  # type: ignore[arg-type]
+    r_cove = asyncio.run(eng_cove.evaluate_image(ref_img, ref_img, fs, archetype="callout_tag", run_ocr_gate=False))
+    assert r_cove.rubric.archetype_execution <= 2
+    assert r_cove.passed is False
+
+    # 4. TextAutoJudgeEngine: empty source_facts still catches fabricated cm/% and enforces 'ja'
+    t_eng = TextAutoJudgeEngine(client=None)
+    t_res = asyncio.run(
+        t_eng.evaluate_text(
+            task_type="title",
+            generated_output="超值 50cm 99% 折扣",
+            source_facts="",
+            sop_spec=TextTaskEvalSpec(forbid_unverified_numbers=True),
+        )
+    )
+    assert t_res.passed is False
+    assert any(i.code == "FABRICATED_NUMERIC_SPEC" for i in t_res.issues)
+
+    t_ja = asyncio.run(
+        t_eng.evaluate_text(
+            task_type="title",
+            generated_output="English only title",
+            source_facts="English only title",
+            sop_spec=TextTaskEvalSpec(required_language="ja"),
+        )
+    )
+    assert t_ja.passed is False
+    assert any(i.code == "WRONG_LANGUAGE" for i in t_ja.issues)
+
+    # 5. VideoAutoJudgeEngine handles missing contact_sheet_path="" cleanly
+    v_eng = VideoAutoJudgeEngine(client=_BadJsonVLM())  # type: ignore[arg-type]
+    v_ctx = VideoJudgeContext(
+        reference_image_path=ref_img,
+        video_path=tmp_path / "dummy.mp4",
+        fact_sheet=fs,
+        client=_BadJsonVLM(),
+    )
+    v_ctx.shared["contact_sheet_path"] = ""
+    v_out = asyncio.run(v_eng._op_video_vlm_rubric(v_ctx))
+    assert v_out.passed is False
+    assert any(i.code == "MISSING_CONTACT_SHEET" for i in v_out.issues)
+
+
+def test_round2_skill_policy_restrict_empty_fail_closed_and_evolver_reject_guard(tmp_path: Path) -> None:
+    """Round 2:
+    - Disjoint restrict-mode skills produce empty allowed_tools and FAIL CLOSED (never allow all tools!).
+    - SkillSelfEvolver.reject_proposal refuses to overwrite an already-approved proposal.
+    """
+    from aigc_agent.sop.skill_engine import CompiledSkill, ToolPolicy, ToolPolicyViolation, compose_skills
+    from aigc_agent.sop.skill_evolver import SkillSelfEvolver
+
+    s1 = CompiledSkill(
+        name="s1",
+        title="S1",
+        description="d1",
+        tool_policy=ToolPolicy(mode="restrict", enforcement="enforce", allowed_tools=["tool_a"]),
+        markdown_body="body1",
+        source_path="s1/SKILL.md",
+        manifest_hash="h1",
+    )
+    s2 = CompiledSkill(
+        name="s2",
+        title="S2",
+        description="d2",
+        tool_policy=ToolPolicy(mode="restrict", enforcement="enforce", allowed_tools=["tool_b"]),
+        markdown_body="body2",
+        source_path="s2/SKILL.md",
+        manifest_hash="h2",
+    )
+    bundle = compose_skills(s1, [s2])
+    assert bundle.merged_policy.mode == "restrict"
+    assert bundle.merged_policy.allowed_tools == []
+    guard = SkillPolicyGuard(bundle)
+    try:
+        guard.check_tool_call("generate_image")
+        raise AssertionError("Empty restrict allowlist must fail closed!")
+    except ToolPolicyViolation:
+        pass
+
+    # Evolver reject_proposal guard on already-approved proposal
+    tmp_skills = tmp_path / "skills"
+    shutil.copytree(REPO_ROOT / "skills", tmp_skills)
+    db_path = tmp_path / "mem.db"
+
+    async def _run_evolver():
+        mem = LongTermMemoryStore(db_path)
+        await mem.init_schema()
+        reg = SkillRegistry(tmp_skills)
+        evolver = SkillSelfEvolver(db_path, reg)
+        await evolver.init_schema()
+        for i in range(3):
+            await mem.record_evolve_signal("kr-coupang-beauty", "HUMAN_BANNED_TERM:테스트금지어", "avoid", f"sku_{i}")
+        props = await evolver.scan_and_propose(min_samples=3)
+        assert len(props) == 1
+        assert "crutch:id=HUMAN_BANNED_TERM:테스트금지어" in props[0].unified_diff
+        await evolver.approve_proposal(props[0].proposal_id)
+        try:
+            await evolver.reject_proposal(props[0].proposal_id)
+            raise AssertionError("reject_proposal must reject already-approved proposal!")
+        except ValueError:
+            pass
+
+    asyncio.run(_run_evolver())
+
+
+def test_round2_thread_store_safety_and_failed_turn_and_text_artifact_registry(tmp_path: Path) -> None:
+    """Round 2:
+    - ThreadSessionStore.exists() never creates directories and blocks '../' traversal.
+    - ThreadOrchestrator transitions status to 'failed' on exception and registers artifact_path outputs.
+    """
+    store = ThreadSessionStore(tmp_path / "threads")
+    assert store.exists("does_not_exist") is False
+    assert not (tmp_path / "threads" / "does_not_exist").exists()
+    assert store.exists("../outside") is False
+    try:
+        store.load("../outside")
+        raise AssertionError("Expected FileNotFoundError for traversal thread_id")
+    except FileNotFoundError:
+        pass
+
+    class _FailingOrch:
+        async def execute_complex_prompt(self, **kwargs):
+            raise RuntimeError("boom")
+
+    t_fail = ThreadOrchestrator(orchestrator=_FailingOrch(), session_store=store)  # type: ignore[arg-type]
+    try:
+        asyncio.run(t_fail.run_turn(user_prompt="trigger error", thread_id="thr_err"))
+        raise AssertionError("Expected RuntimeError")
+    except RuntimeError:
+        pass
+    st_err = store.load("thr_err")
+    assert st_err.status == "failed"
+
+    class _TextArtifactOrch:
+        async def execute_complex_prompt(self, **kwargs):
+            return {
+                "status": "completed",
+                "product_key": "coupang:txt:1",
+                "task_outputs": {
+                    "usp_node": {"artifact_path": str(tmp_path / "text_usp.json"), "one_id": "txt_01"},
+                },
+                "cost_summary": {"total_cost_usd": 0.01},
+            }
+
+    t_txt = ThreadOrchestrator(orchestrator=_TextArtifactOrch(), session_store=store)  # type: ignore[arg-type]
+    r_txt = asyncio.run(t_txt.run_turn(user_prompt="generate usp", thread_id="thr_txt"))
+    st_txt = store.load(r_txt["thread_id"])
+    assert "usp_node" in st_txt.asset_registry
+    assert st_txt.asset_registry["usp_node"].kind == "artifact"
+
+
+def test_round2_preread_dedup_kb_summary_strict_segment_and_rsi_knob_validation(tmp_path: Path) -> None:
+    """Round 2:
+    - ensure_mandatory_prereads_in_plan avoids duplicating existing 'preread_1' task_id.
+    - KnowledgeBaseRegistry preserves frontmatter summary even when body is empty.
+    - ItemUnderstandingResult.get_segment(..., strict=True) returns None on unknown id.
+    - render_korean_vector_overlay wraps long spaceless Korean text cleanly.
+    - MetaHarnessRSIProposer ignores out-of-bounds control_knob_updates without corrupting archive JSON.
+    """
+    from aigc_agent.agents.schemas import CandidateAudienceSegment, ItemUnderstandingResult
+    from aigc_agent.harness.genome import HarnessArchive
+    from aigc_agent.harness.rsi_proposer import MetaHarnessRSIProposer
+    from aigc_agent.kb.store import KnowledgeBaseRegistry
+    from aigc_agent.planner import ensure_mandatory_prereads_in_plan, topological_layers
+
+    plan = ExecutionPlan(
+        plan_summary="Collision test",
+        tasks=[
+            PlanTask(task_id="preread_1", title="Custom", tool_name="kb_search", goal="search", params={"query": "x"}),
+            PlanTask(task_id="img_1", title="Img", tool_name="generate_image", goal="img", params={"prompt": "p"}),
+        ],
+    )
+    fixed_plan = ensure_mandatory_prereads_in_plan(plan, {"generate_image": "references/image/prompt-rewrite.md"})
+    layers = topological_layers(fixed_plan.tasks)
+    assert len(layers) == 2
+    assert len({t.task_id for t in fixed_plan.tasks}) == 3
+
+    # KB summary precedence with empty body
+    kb_dir = tmp_path / "kb"
+    kb_dir.mkdir()
+    (kb_dir / "empty_body.md").write_text("---\ndoc_id: g1\ntitle: EmptyBody\nsummary: Keep this summary\n---\n", encoding="utf-8")
+    kb = KnowledgeBaseRegistry(kb_dir)
+    doc = kb.get_doc("g1")
+    assert doc is not None and doc.summary == "Keep this summary"
+
+    # Strict segment lookup
+    item = ItemUnderstandingResult(
+        product_key="k",
+        core_positioning="p",
+        candidate_audiences=[CandidateAudienceSegment(segment_id="seg_1", label="L1", priority_rank=1)],
+    )
+    assert item.get_segment("unknown_seg", strict=True) is None
+    assert item.get_segment("seg_1", strict=True) is not None
+
+    # Spaceless long Korean headline wrapping
+    base_img = tmp_path / "base.png"
+    base_img.write_bytes(_make_png_bytes())
+    out_img = tmp_path / "wrapped.png"
+    vec = render_korean_vector_overlay(
+        base_image_path=base_img,
+        output_path=out_img,
+        headline_ko="프리미엄매트블랙헤어집게핀데일리사종세트",
+        subheadline_ko="",
+    )
+    assert out_img.exists()
+    assert len(vec["text_render_data"]) >= 2
+
+    # RSI proposer validates control_knob_updates
+    runs_dir = tmp_path / "runs"
+    for i in range(2):
+        rdir = runs_dir / f"r{i}"
+        rdir.mkdir(parents=True)
+        (rdir / "orchestrator_result.json").write_text(
+            json.dumps(
+                {
+                    "task_outputs": {"img": {"model": "m1"}},
+                    "task_verdicts": {
+                        "img": [{"passed": False, "score": 0.4, "issues": [{"code": "NEW_DEFECT_X", "message": "bad"}]}]
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+
+    class _BadKnobLLM:
+        async def chat_json(self, **kwargs):
+            return {
+                "model": "test",
+                "data": {
+                    "proposal_title": "Bad knob test",
+                    "rationale": "testing validation",
+                    "new_crutch_module": {
+                        "module_id": "crutch_fix_x",
+                        "category": "blueprint",
+                        "title": "Fix X",
+                        "content": "Always fix X cleanly.",
+                        "prunable": True,
+                        "applies_to_archetypes": ["hero_multi_item"],
+                        "target_failure_code": "NEW_DEFECT_X",
+                    },
+                    "control_knob_updates": {"max_auto_corrections": 99},  # Out of bounds (le=3)!
+                },
+                "usage": {},
+            }
+
+    archive = HarnessArchive(tmp_path / "archive")
+    archive.ensure_baseline()
+    proposer = MetaHarnessRSIProposer(
+        client=_BadKnobLLM(),  # type: ignore[arg-type]
+        archive=archive,
+        skills_root=REPO_ROOT / "skills",
+        sample_product_json=SAMPLE_JSON,
+        sample_image=REPO_ROOT / "tests" / "fixtures" / "coupang_6561756988_main.jpg",
+    )
+    cand = asyncio.run(proposer.propose_additive_evolution(runs_dir, min_failure_count=2))
+    assert cand is not None
+    # Reload from archive must succeed cleanly and preserve valid max_auto_corrections <= 3
+    reloaded = archive.load_genome(cand.genome_id)
+    assert reloaded.control_knobs.max_auto_corrections <= 3
+
+
+
+def test_round2_all_builtin_category_skills_expose_modern_tools() -> None:
+    """Round 2 (caught by live E2E smoke test):
+    All built-in category SKILL.md files must include KB, review, item/profile, and SOP text tools in allowed_tools.
+    """
+    reg = SkillRegistry(REPO_ROOT / "skills")
+    required = {
+        "kb_search",
+        "kb_describe_table",
+        "preprocess_reviews",
+        "understand_item",
+        "build_user_profile",
+        "align_personalization_brief",
+        "generate_text_artifact",
+        "generate_image",
+    }
+    for name in (
+        "core-general-visual-design",
+        "kr-coupang-hair-accessories",
+        "kr-coupang-beauty",
+        "kr-coupang-fashion",
+        "kr-coupang-home-living",
+    ):
+        sk = reg.get(name)
+        missing = required - set(sk.tool_policy.allowed_tools)
+        assert not missing, f"Skill '{name}' missing built-in tools in allowed_tools: {missing}"

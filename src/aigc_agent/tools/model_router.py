@@ -222,6 +222,16 @@ DEFAULT_OPENLUX_CATALOG: List[ModelCapabilityEntry] = [
         completion_price_per_1m=10.00,
         fallback_models=["gemini-3.8-flash:stable"],
     ),
+    ModelCapabilityEntry(
+        model_id="claude-sonnet-5-5",
+        family="anthropic",
+        modalities=["llm", "vlm"],
+        strengths=["deep_planning", "complex_copy", "vlm_critic"],
+        effort="high",
+        prompt_price_per_1m=3.00,
+        completion_price_per_1m=15.00,
+        fallback_models=["gpt-5.4", "gemini-3.8-flash:stable"],
+    ),
 ]
 
 

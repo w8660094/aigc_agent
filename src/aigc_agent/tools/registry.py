@@ -727,9 +727,27 @@ class UnifiedToolRegistry:
             temperature=0.15,
         )
         cost = self.costs.record_llm(f"generate_text_{task_type}", res["model"], res.get("usage") or {}, self.model_router)
-        content = res["data"].get("content")
-        if output_format == "list" and isinstance(content, str):
-            content = [line.lstrip("-•* ").strip() for line in content.splitlines() if line.strip()]
+        raw_data = res["data"] if isinstance(res.get("data"), dict) else {}
+        content = raw_data.get("content")
+        if content is None:
+            for alt_key in (task_type, "items", "usps", "summary", "title", "text", "result"):
+                if raw_data.get(alt_key) is not None:
+                    content = raw_data[alt_key]
+                    break
+            if content is None and len(raw_data) == 1:
+                content = next(iter(raw_data.values()))
+        if output_format == "list":
+            if isinstance(content, list):
+                content = [str(x).strip() for x in content if str(x).strip()]
+            elif isinstance(content, str):
+                content = [line.lstrip("-•* ").strip() for line in content.splitlines() if line.strip()]
+            else:
+                content = []
+        else:
+            if isinstance(content, list):
+                content = "\n".join(str(x).strip() for x in content if str(x).strip())
+            else:
+                content = str(content or "").strip()
 
         artifact_path = self.output_dir / f"text_{task_id}.json"
         artifact_path.write_text(
@@ -909,6 +927,8 @@ class UnifiedToolRegistry:
                 or params.get("base_image_path")
                 or self.source_image_path
             )
+            if not raw_target:
+                raise FileNotFoundError("No target_image_path provided for touch_edit.")
             target_path = Path(str(raw_target))
             if not target_path.exists():
                 raise FileNotFoundError(f"Target image not found for touch_edit: {target_path}")
@@ -926,7 +946,9 @@ class UnifiedToolRegistry:
                 explicit_model=params.get("model"),
             )
             task_id = str(params.get("_task_id") or "touch_edit")
-            out_path = self.img_dir / f"{task_id}_touch_edited.png"
+            attempt = int(params.get("_attempt") or 1)
+            suffix = "" if attempt == 1 else f"_try{attempt}"
+            out_path = self.img_dir / f"{task_id}{suffix}_touch_edited.png"
             edit_res = await self.client.edit_image(
                 prompt=edit_prompt,
                 reference_image_path=target_path,
@@ -968,9 +990,15 @@ class UnifiedToolRegistry:
             or params.get("input_image_path")
             or self.source_image_path
         )
+        if not raw_base:
+            raise FileNotFoundError("No base_image_path provided for render_vector_overlay.")
         base_path = Path(str(raw_base))
+        if not base_path.exists():
+            raise FileNotFoundError(f"Base image not found for render_vector_overlay: {base_path}")
         task_id = str(params.get("_task_id") or "vector_overlay")
-        out_path = self.img_dir / f"{task_id}_vector_ko.png"
+        attempt = int(params.get("_attempt") or 1)
+        suffix = "" if attempt == 1 else f"_try{attempt}"
+        out_path = self.img_dir / f"{task_id}{suffix}_vector_ko.png"
         headline = str(params.get("headline_ko") or params.get("headline") or "")
         subheadline = str(params.get("subheadline_ko") or params.get("subheadline") or "")
         vec_res = render_korean_vector_overlay(
@@ -1021,7 +1049,11 @@ class UnifiedToolRegistry:
             or params.get("reference_image_path")
             or self.source_image_path
         )
+        if not raw_target:
+            raise FileNotFoundError("No target_image_path provided for semantic_ocr_text_edit.")
         target_path = Path(str(raw_target))
+        if not target_path.exists():
+            raise FileNotFoundError(f"Target image not found for semantic_ocr_text_edit: {target_path}")
         expected_lines: List[str] = list(params.get("expected_lines") or [])
         if not expected_lines:
             for k in ("expected_headline_ko", "headline_ko", "expected_subheadline_ko", "subheadline_ko"):
@@ -1050,14 +1082,17 @@ class UnifiedToolRegistry:
             explicit_model=params.get("model") or self.image_model,
         )
         task_id = str(params.get("_task_id") or "ocr_fix")
-        out_path = self.img_dir / f"{task_id}_ocr_edited.png"
-        edit_res = await self.client.edit_image(
-            prompt=diff_prompt,
-            reference_image_path=target_path,
-            output_path=out_path,
-            model=route.selected_model,
-            fallback_models=route.fallback_models,
-        )
+        attempt = int(params.get("_attempt") or 1)
+        suffix = "" if attempt == 1 else f"_try{attempt}"
+        out_path = self.img_dir / f"{task_id}{suffix}_ocr_edited.png"
+        async with self.media_sem:
+            edit_res = await self.client.edit_image(
+                prompt=diff_prompt,
+                reference_image_path=target_path,
+                output_path=out_path,
+                model=route.selected_model,
+                fallback_models=route.fallback_models,
+            )
         cost = self.costs.record_image(task_id, edit_res["model"], self.model_router)
         parent_id = str(params.get("_parent_one_id") or self.source_one_id)
         node = LineageNode(
@@ -1074,6 +1109,7 @@ class UnifiedToolRegistry:
             input_args={**diff0, "route_reason": route.route_reason, "cost_usd": round(cost, 6)},
         )
         self.lineage.append(node)
+        self.wm.artifacts[task_id] = {"one_id": node.one_id, "path": str(out_path), "model": edit_res["model"]}
         return {
             "one_id": node.one_id,
             "path": str(out_path),
@@ -1089,7 +1125,10 @@ class UnifiedToolRegistry:
     async def _tool_comfy_layer_separation(self, params: Dict[str, Any]) -> Dict[str, Any]:
         if not self.comfy:
             raise RuntimeError("ComfyUIWorkflowExecutor not configured for comfy_layer_separation.")
-        return await self.comfy.run_workflow("layer_separation", params)
+        async with self.media_sem:
+            res = await self.comfy.run_workflow("layer_separation", params)
+        self.wm.add_message("tool", "comfy_layer_separation executed")
+        return res
 
     async def _tool_ask_human(self, params: Dict[str, Any]) -> Dict[str, Any]:
         raw_qs = params.get("questions") or []

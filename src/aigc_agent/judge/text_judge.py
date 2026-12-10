@@ -8,7 +8,7 @@ from typing import Any, Callable, Coroutine, Dict, List, Literal, Optional, Set,
 
 from pydantic import BaseModel, Field
 
-from .image_judge import PairwiseJudgeResult
+from .image_judge import PairwiseJudgeResult, _parse_critic_issue_safe
 from .critics import DIM_WEIGHT_RE, HANZI_RE, VOLATILE_NUM_RE
 from .operators import COST_TIER_ORDER, JudgeCostTier, JudgeOperatorOutput, JudgeRole
 from ..tools.media_gateway import OpenLuxClient
@@ -20,6 +20,7 @@ PII_PHONE_RE = re.compile(r"(?:\+?\d{1,3}[-\s]?)?(?:010|011|1[3-9]\d)[-\s]?\d{3,
 PII_EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 PERCENT_RE = re.compile(r"\b\d+(?:\.\d+)?\s*%")
 HANGUL_RE = re.compile(r"[\uac00-\ud7a3]")
+JAPANESE_KANA_RE = re.compile(r"[\u3040-\u30ff]")
 CJK_RE = re.compile(r"[\u4e00-\u9fff\uac00-\ud7a3\u3040-\u30ff]")
 
 TEXT_TASK_DEFAULT_WEIGHTS: Dict[str, Dict[str, float]] = {
@@ -206,14 +207,20 @@ def compute_text_weighted_rubric_score(
 ) -> float:
     base_w = TEXT_TASK_DEFAULT_WEIGHTS.get(task_type, TEXT_TASK_DEFAULT_WEIGHTS["default"])
     w = custom_weights if (custom_weights and abs(sum(custom_weights.values()) - 1.0) <= 0.05) else base_w
+    w_fg = float(w.get("fact_grounding", 0.30))
+    w_sa = float(w.get("sop_adherence", 0.25))
+    w_di = float(w.get("distinctiveness_and_info_density", 0.20))
+    w_tf = float(w.get("tone_and_fluency", 0.15))
+    w_cc = float(w.get("conciseness_and_clarity", 0.10))
+    w_sum = max(1e-6, w_fg + w_sa + w_di + w_tf + w_cc)
     total = (
-        rubric.fact_grounding * w.get("fact_grounding", 0.30)
-        + rubric.sop_adherence * w.get("sop_adherence", 0.25)
-        + rubric.distinctiveness_and_info_density * w.get("distinctiveness_and_info_density", 0.20)
-        + rubric.tone_and_fluency * w.get("tone_and_fluency", 0.15)
-        + rubric.conciseness_and_clarity * w.get("conciseness_and_clarity", 0.10)
+        rubric.fact_grounding * w_fg
+        + rubric.sop_adherence * w_sa
+        + rubric.distinctiveness_and_info_density * w_di
+        + rubric.tone_and_fluency * w_tf
+        + rubric.conciseness_and_clarity * w_cc
     )
-    return round(total / 5.0, 4)
+    return round(max(0.0, min(1.0, total / (5.0 * w_sum))), 4)
 
 
 class TextJudgeOperatorRegistry:
@@ -538,6 +545,16 @@ class TextAutoJudgeEngine:
                         message="Required Chinese language but no Chinese characters found.",
                     )
                 )
+        elif spec.required_language == "ja":
+            if not JAPANESE_KANA_RE.search(full_text):
+                issues.append(
+                    CriticIssue(
+                        code="WRONG_LANGUAGE",
+                        severity="blocker",
+                        field=ctx.task_type,
+                        message="Required Japanese language but no Japanese Kana characters found.",
+                    )
+                )
 
         # 4. Banned terms & regexes
         low_text = full_text.lower()
@@ -603,7 +620,7 @@ class TextAutoJudgeEngine:
             ):
                 for m_num in rex.finditer(full_text):
                     tok_norm = re.sub(r"\s+", "", m_num.group(0).lower())
-                    if src_norm and tok_norm not in src_norm:
+                    if tok_norm not in src_norm:
                         issues.append(
                             CriticIssue(
                                 code=code,
@@ -725,7 +742,7 @@ class TextAutoJudgeEngine:
             conciseness_and_clarity=max(0, min(5, int(r_raw.get("conciseness_and_clarity", 3)))),
         )
         ctx.shared["rubric"] = rubric
-        issues = [CriticIssue(**i) for i in (d.get("issues") or []) if isinstance(i, dict)]
+        issues = [_parse_critic_issue_safe(i, default_field=ctx.task_type) for i in (d.get("issues") or []) if isinstance(i, dict)]
         score = compute_text_weighted_rubric_score(rubric, ctx.task_type, custom_weights=spec.rubric_weights)
         has_blocker = any(i.severity == "blocker" for i in issues)
         hard_fail = rubric.fact_grounding <= 2 or rubric.sop_adherence <= 2

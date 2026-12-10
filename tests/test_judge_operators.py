@@ -39,7 +39,22 @@ def test_pluggable_hard_veto_short_circuits_expensive_vlm_operators(tmp_path: Pa
         async def chat_json(self, **kwargs: Any) -> Dict[str, Any]:
             nonlocal vlm_calls
             vlm_calls += 1
-            return {"model": "gpt-5.4", "data": {"passed": True, "score": 0.99}, "usage": {}}
+            return {
+                "model": "gpt-5.4",
+                "data": {
+                    "rubric": {
+                        "subject_fidelity": 5,
+                        "archetype_execution": 5,
+                        "layout_and_composition": 5,
+                        "cleanliness_and_zero_contamination": 5,
+                        "commercial_polish": 5,
+                    },
+                    "visual_passed": True,
+                    "issues": [],
+                    "suggested_fix": "",
+                },
+                "usage": {},
+            }
 
     engine = AutoJudgeEngine(_CountingVLMClient())  # type: ignore[arg-type]
 

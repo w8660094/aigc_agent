@@ -101,11 +101,12 @@ class GEPATraceCurator:
             task_outputs = data.get("task_outputs") or {}
             task_verdicts = data.get("task_verdicts") or {}
 
-            all_scores: List[float] = []
+            final_scores: List[float] = []
             for tid, verdicts in task_verdicts.items():
                 model_used = str((task_outputs.get(tid) or {}).get("model") or "unknown")
+                if verdicts:
+                    final_scores.append(float(verdicts[-1].get("score") or 0.0))
                 for v in verdicts:
-                    all_scores.append(float(v.get("score") or 0.0))
                     if not v.get("passed", True):
                         issues = v.get("issues") or []
                         if not issues and v.get("suggested_fix"):
@@ -124,12 +125,12 @@ class GEPATraceCurator:
                                 b["messages"].append(msg[:180])
 
             # Positive high-score workflow clustering (Arti 2.0 positive distillation!)
-            min_s = min(all_scores) if all_scores else 0.0
-            if not data.get("needs_human_review", True) and all_scores and min_s >= 0.72:
+            min_s = min(final_scores) if final_scores else 0.0
+            if not data.get("needs_human_review", True) and final_scores and min_s >= 0.72:
                 skills_key = tuple(data.get("active_skills") or [data.get("skill_used") or "default"])
                 pb = pos_buckets[skills_key]
                 pb["count"] += 1
-                pb["scores"].append(sum(all_scores) / len(all_scores))
+                pb["scores"].append(sum(final_scores) / len(final_scores))
                 pb["costs"].append(float((data.get("cost_summary") or {}).get("total_cost_usd") or 0.0))
                 ps = str((data.get("plan") or {}).get("plan_summary") or "")
                 if ps and len(pb["plans"]) < 4:
@@ -270,10 +271,18 @@ class MetaHarnessRSIProposer:
                 diffs.append(f"+crutch:{mod.module_id} [{scope_desc}] ({mod.title})")
 
         allowed_knobs = set(type(cand.control_knobs).model_fields.keys())
-        for k, v in (spec.control_knob_updates or {}).items():
-            if k in allowed_knobs:
-                setattr(cand.control_knobs, k, v)
-                diffs.append(f"~knob:{k}={v}")
+        proposed_knob_patch = {
+            k: v for k, v in (spec.control_knob_updates or {}).items() if k in allowed_knobs
+        }
+        if proposed_knob_patch:
+            merged_knobs = {**cand.control_knobs.model_dump(), **proposed_knob_patch}
+            try:
+                cand.control_knobs = type(cand.control_knobs).model_validate(merged_knobs)
+                for k, v in proposed_knob_patch.items():
+                    diffs.append(f"~knob:{k}={v}")
+            except Exception:
+                # Reject invalid out-of-bounds knob proposal cleanly without corrupting archive JSON
+                pass
 
         # Skip no-op proposals that don't actually change the genome fingerprint
         if cand.fingerprint_hash() == baseline.fingerprint_hash():

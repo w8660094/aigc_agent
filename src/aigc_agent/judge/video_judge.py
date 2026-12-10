@@ -10,6 +10,7 @@ from typing import Any, Callable, Coroutine, Dict, List, Optional, Tuple, Union
 from PIL import Image, ImageChops, ImageStat
 from pydantic import BaseModel, Field
 
+from .image_judge import _parse_critic_issue_safe
 from .operators import COST_TIER_ORDER, JudgeCostTier, JudgeOperatorOutput, JudgeRole
 from ..tools.media_gateway import OpenLuxClient, SmallModelExecutor, encode_image_data_uri
 from ..schemas import CriticIssue, CriticVerdict, EvidenceFactSheet
@@ -81,7 +82,12 @@ def probe_video_metadata(video_path: str | Path) -> VideoProbeInfo:
 def _check_video_ar(w: int, h: int, expected_ar: str) -> bool:
     if w <= 0 or h <= 0 or not expected_ar or ":" not in expected_ar:
         return True
-    ew, eh = [float(x) for x in expected_ar.split(":", 1)]
+    try:
+        ew, eh = [float(x) for x in expected_ar.split(":", 1)]
+        if ew <= 0.0 or eh <= 0.0:
+            return True
+    except ValueError:
+        return True
     target = ew / eh
     actual = w / float(h)
     return abs(actual - target) <= 0.12
@@ -117,14 +123,20 @@ def compute_video_weighted_rubric_score(
         if (custom_weights and abs(sum(custom_weights.values()) - 1.0) <= 0.05)
         else VIDEO_DEFAULT_WEIGHTS
     )
+    w_sf = float(w.get("subject_fidelity", 0.30))
+    w_tc = float(w.get("temporal_consistency", 0.25))
+    w_mn = float(w.get("motion_naturalness", 0.20))
+    w_sa = float(w.get("sop_adherence", 0.15))
+    w_cp = float(w.get("commercial_polish", 0.10))
+    w_sum = max(1e-6, w_sf + w_tc + w_mn + w_sa + w_cp)
     total = (
-        rubric.subject_fidelity * w.get("subject_fidelity", 0.30)
-        + rubric.temporal_consistency * w.get("temporal_consistency", 0.25)
-        + rubric.motion_naturalness * w.get("motion_naturalness", 0.20)
-        + rubric.sop_adherence * w.get("sop_adherence", 0.15)
-        + rubric.commercial_polish * w.get("commercial_polish", 0.10)
+        rubric.subject_fidelity * w_sf
+        + rubric.temporal_consistency * w_tc
+        + rubric.motion_naturalness * w_mn
+        + rubric.sop_adherence * w_sa
+        + rubric.commercial_polish * w_cp
     )
-    return round(total / 5.0, 4)
+    return round(max(0.0, min(1.0, total / (5.0 * w_sum))), 4)
 
 
 class VideoJudgeOperatorSpec(BaseModel):
@@ -564,8 +576,9 @@ class VideoAutoJudgeEngine:
                 passed=True,
                 score=1.0,
             )
-        sheet_path = Path(str(ctx.shared.get("contact_sheet_path") or ""))
-        if not sheet_path.exists():
+        raw_sheet = str(ctx.shared.get("contact_sheet_path") or "").strip()
+        sheet_path = Path(raw_sheet) if raw_sheet else None
+        if sheet_path is None or not sheet_path.is_file():
             return JudgeOperatorOutput(
                 operator_id="op_video_vlm_rubric",
                 role="weighted_scorer",
@@ -646,7 +659,7 @@ class VideoAutoJudgeEngine:
             commercial_polish=max(0, min(5, int(r_raw.get("commercial_polish", 3)))),
         )
         ctx.shared["rubric"] = rubric
-        issues = [CriticIssue(**i) for i in (d.get("issues") or []) if isinstance(i, dict)]
+        issues = [_parse_critic_issue_safe(i, default_field="video") for i in (d.get("issues") or []) if isinstance(i, dict)]
         score = compute_video_weighted_rubric_score(rubric, custom_weights=spec.rubric_weights)
         has_blocker = any(i.severity == "blocker" for i in issues)
         hard_fail = rubric.subject_fidelity <= 2 or rubric.temporal_consistency <= 2 or rubric.sop_adherence <= 2

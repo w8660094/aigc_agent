@@ -30,7 +30,12 @@ async def main() -> None:
     parser.add_argument("--prompt", default="Generate Coupang-compliant Korean title, USP, product summary, review summary, and hero visual.")
     parser.add_argument("--concurrency", type=int, default=3)
     parser.add_argument("--max-budget-usd", type=float, default=None, help="Hard USD budget circuit breaker for the batch")
-    parser.add_argument("--with-l1-judges", action="store_true", default=True, help="Enable L1 Coupang text & visual Judge operators")
+    parser.add_argument(
+        "--with-l1-judges",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Enable/disable L1 Coupang text & visual Judge operators (--no-with-l1-judges to disable)",
+    )
     parser.add_argument("--force", action="store_true", help="Re-run even if SKU already passed")
     args = parser.parse_args()
 

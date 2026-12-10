@@ -279,15 +279,18 @@ class _MockOpenLuxClient:
                 "usage": {},
             }
 
-        # 6. Multimodal VLM Image Critic
+        # 6. Multimodal VLM Image Critic (real 5-dim rubric schema)
         return {
             "model": "mock-vlm-critic",
             "data": {
-                "passed": True,
-                "score": 0.98,
-                "item_count_match": True,
-                "shape_and_finish_preserved": True,
-                "text_accurate": True,
+                "rubric": {
+                    "subject_fidelity": 5,
+                    "archetype_execution": 5,
+                    "layout_and_composition": 5,
+                    "cleanliness_and_zero_contamination": 5,
+                    "commercial_polish": 5,
+                },
+                "visual_passed": True,
                 "issues": [],
                 "suggested_fix": "",
             },
@@ -295,10 +298,14 @@ class _MockOpenLuxClient:
         }
 
     async def edit_image(self, prompt: str, reference_image_path: Any, output_path: Any, **kwargs: Any) -> Dict[str, Any]:
+        from PIL import ImageDraw
+
         self.image_calls += 1
         out = Path(output_path)
         out.parent.mkdir(parents=True, exist_ok=True)
-        Image.new("RGB", (512, 512), color=(248, 244, 236)).save(out)
+        img = Image.new("RGB", (512, 512), color=(248, 244, 236))
+        ImageDraw.Draw(img).rectangle([180, 180, 380, 380], fill=(28, 28, 28))
+        img.save(out)
         return {"model": kwargs.get("model") or "mock-gpt-image-2.5", "output_path": str(out)}
 
 

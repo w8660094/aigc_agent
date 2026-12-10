@@ -16,8 +16,15 @@ extended:
   tool_policy:
     allowed_tools:
       - "read_skill_file"
+      - "kb_search"
+      - "kb_describe_table"
       - "curate_references"
+      - "preprocess_reviews"
+      - "understand_item"
+      - "build_user_profile"
+      - "align_personalization_brief"
       - "generate_korean_copy"
+      - "generate_text_artifact"
       - "generate_image"
       - "edit_image"
       - "touch_edit"

@@ -342,13 +342,18 @@ class HarnessArchive:
         bindings = self._load_bindings()
         hist = bindings.get(model_key) or []
         if hist and hist[-1] != genome_id:
-            try:
-                prev = self.load_genome(hist[-1])
-                if prev.status == "active":
-                    prev.status = "archived"
-                    self.save_genome(prev)
-            except KeyError:
-                pass
+            prev_id = hist[-1]
+            still_active_elsewhere = any(
+                k != model_key and h and h[-1] == prev_id for k, h in bindings.items()
+            )
+            if not still_active_elsewhere:
+                try:
+                    prev = self.load_genome(prev_id)
+                    if prev.status == "active":
+                        prev.status = "archived"
+                        self.save_genome(prev)
+                except KeyError:
+                    pass
         if not hist or hist[-1] != genome_id:
             hist.append(genome_id)
         bindings[model_key] = hist
@@ -395,7 +400,7 @@ class HarnessArchive:
                     self.save_genome(cur)
                 except KeyError:
                     pass
-                return self.get_active_genome("default")
+                return self.get_active_genome("default") or self.ensure_baseline()
             raise ValueError(f"No previous genome to roll back to for model_key='{model_key}'")
         cur_id = hist.pop()
         prev_id = hist[-1]

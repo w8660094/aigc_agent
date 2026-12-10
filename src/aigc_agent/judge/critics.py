@@ -305,12 +305,26 @@ async def vlm_critique_image(
             },
         ],
     )
-    d: Dict[str, Any] = res["data"]
-    issues = [CriticIssue(**i) for i in (d.get("issues") or []) if isinstance(i, dict)]
+    d: Dict[str, Any] = res["data"] if isinstance(res.get("data"), dict) else {}
+    issues: List[CriticIssue] = []
+    for raw_i in d.get("issues") or []:
+        if isinstance(raw_i, dict):
+            sev = "warning" if str(raw_i.get("severity") or "").lower() == "warning" else "blocker"
+            issues.append(
+                CriticIssue(
+                    code=str(raw_i.get("code") or "VISUAL_ISSUE"),
+                    severity=sev,  # type: ignore[arg-type]
+                    field=str(raw_i.get("field") or "image"),
+                    message=str(raw_i.get("message") or raw_i.get("code") or ""),
+                )
+            )
+    raw_score = float(d.get("score", 0.0))
+    if 1.0 < raw_score <= 100.0:
+        raw_score /= 100.0
     return CriticVerdict(
         target="image",
         passed=bool(d.get("passed", False)),
-        score=float(d.get("score", 0.0)),
+        score=round(max(0.0, min(1.0, raw_score)), 4),
         issues=issues,
         suggested_fix=str(d.get("suggested_fix") or ""),
     )
