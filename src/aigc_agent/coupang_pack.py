@@ -75,16 +75,18 @@ def load_coupang_product_pack(
 
     # Resolve main image path
     resolved_img: Optional[Path] = None
-    if main_image_path is not None:
+    if main_image_path is not None and str(main_image_path).strip():
         resolved_img = Path(main_image_path).expanduser().resolve()
     else:
-        images = raw.get("images") or []
-        if images and images[0].get("local_path"):
-            candidate = json_path.parent / images[0]["local_path"]
-            if candidate.exists():
-                resolved_img = candidate.resolve()
+        for im_entry in raw.get("images") or []:
+            rel_img = im_entry.get("local_path") if isinstance(im_entry, dict) else (im_entry if isinstance(im_entry, str) else "")
+            if rel_img and str(rel_img).strip():
+                candidate = (json_path.parent / str(rel_img).strip()).resolve()
+                if candidate.is_file():
+                    resolved_img = candidate
+                    break
 
-    if resolved_img is None or not resolved_img.exists():
+    if resolved_img is None or not resolved_img.is_file():
         raise FileNotFoundError(
             f"Main product image not found for {product_key}. Pass explicit main_image_path."
         )

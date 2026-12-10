@@ -1246,3 +1246,317 @@ def test_round3_l1_safety_errors_surfaced_evolver_fresh_db_and_batch_traversal(t
                 [BatchSKUItem(sku_id="../escape", product_json_path=SAMPLE_JSON, main_image_path=img)]
             )
         )
+
+
+def test_round4_text_and_video_judges_fail_closed_on_missing_rubric_and_accept_flat_rubric(tmp_path: Path) -> None:
+    """Round 4: TextAutoJudgeEngine & VideoAutoJudgeEngine must fail-closed with INVALID_JUDGE_RUBRIC_JSON
+    when LLM/VLM omits rubric keys (never silently default every dimension to 3/5)."""
+    import subprocess
+    from aigc_agent.judge.text_judge import TextAutoJudgeEngine
+    from aigc_agent.judge.video_critic import get_ffmpeg_binary
+    from aigc_agent.judge.video_judge import VideoAutoJudgeEngine
+    from aigc_agent.sop.spec import TextTaskEvalSpec
+
+    class _MalformedClient:
+        async def chat_json(self, **kwargs):
+            return {"model": "test-llm", "data": {"passed": True, "score": 0.99}, "usage": {}}
+
+    t_res = asyncio.run(
+        TextAutoJudgeEngine(_MalformedClient()).evaluate_text(  # type: ignore[arg-type]
+            task_type="title",
+            generated_output="매트 블랙 헤어집게핀 4종 데일리 세트",
+            source_facts={"title_raw": "매트 블랙 헤어집게핀 4종"},
+            sop_spec=TextTaskEvalSpec(required_language="ko"),
+        )
+    )
+    assert t_res.passed is False
+    assert t_res.score == 0.0
+    assert any(i.code == "INVALID_JUDGE_RUBRIC_JSON" for i in t_res.issues)
+
+    img = tmp_path / "ref.png"
+    img.write_bytes(_make_png_bytes())
+    mp4 = tmp_path / "short.mp4"
+    subprocess.run(
+        [
+            get_ffmpeg_binary(),
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=ivory:s=256x256:d=3",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            str(mp4),
+        ],
+        check=True,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    fact_sheet, _ = load_coupang_product_pack(SAMPLE_JSON, img)
+    v_res = asyncio.run(
+        VideoAutoJudgeEngine(_MalformedClient()).evaluate_video(  # type: ignore[arg-type]
+            reference_image_path=img,
+            video_path=mp4,
+            fact_sheet=fact_sheet,
+            work_dir=tmp_path / "vqa",
+        )
+    )
+    assert v_res.passed is False
+    assert v_res.score == 0.0
+    assert any(i.code == "INVALID_JUDGE_RUBRIC_JSON" for i in v_res.issues)
+
+
+def test_round4_skill_compose_restrict_empty_fail_closed_and_symlink_containment(tmp_path: Path) -> None:
+    """Round 4:
+    1) compose_skills must NOT skip mode='restrict' skills with allowed_tools=[] (must fail-closed!).
+    2) SkillRegistry.read_reference_file must block symlinks escaping skills_root.
+    """
+    from aigc_agent.sop.skill_engine import CompiledSkill, ToolPolicy, ToolPolicyViolation, compose_skills
+
+    s_allow = CompiledSkill(
+        name="base-skill",
+        title="Base",
+        description="Base",
+        tool_policy=ToolPolicy(allowed_tools=["generate_image"], mode="restrict", enforcement="enforce"),
+        markdown_body="body",
+        source_path=str(tmp_path / "base/SKILL.md"),
+        manifest_hash="h1",
+    )
+    s_deny_all = CompiledSkill(
+        name="lockdown-overlay",
+        title="Lockdown",
+        description="Lockdown",
+        kind="campaign",
+        tool_policy=ToolPolicy(allowed_tools=[], mode="restrict", enforcement="enforce"),
+        markdown_body="body",
+        source_path=str(tmp_path / "lock/SKILL.md"),
+        manifest_hash="h2",
+    )
+    bundle = compose_skills(s_allow, [s_deny_all])
+    assert bundle.merged_policy.mode == "restrict"
+    assert bundle.merged_policy.allowed_tools == []
+    guard = SkillPolicyGuard(bundle)
+    with pytest.raises(ToolPolicyViolation):
+        guard.check_tool_call("generate_image")
+
+    # Symlink escape check in SkillRegistry.read_reference_file
+    outside = tmp_path / "secret.txt"
+    outside.write_text("TOP_SECRET", encoding="utf-8")
+    skills_dir = tmp_path / "skills"
+    core_ref = skills_dir / "_core" / "references"
+    core_ref.mkdir(parents=True)
+    link_path = core_ref / "leak.md"
+    link_path.symlink_to(outside)
+
+    reg = SkillRegistry(skills_dir)
+    with pytest.raises(ToolPolicyViolation):
+        reg.read_reference_file("references/leak.md")
+
+
+def test_round4_registry_ignores_empty_extra_ref_and_records_edit_image_lineage(tmp_path: Path) -> None:
+    """Round 4:
+    1) Empty extra_reference_images path '' must NOT resolve to CWD '.' (Path('').exists() == True bug).
+    2) _tool_edit_image must record operation_type='edit_image' and tool_id='edit_image' in LineageNode.
+    """
+    seen_extra: list[Any] = []
+
+    class _ImgClient:
+        async def edit_image(self, prompt: str, reference_image_path, output_path, **kwargs):
+            seen_extra.append(kwargs.get("extra_reference_image_paths"))
+            Path(output_path).write_bytes(_make_png_bytes())
+            return {"model": "gemini-3-pro-image-preview", "path": str(output_path)}
+
+    ref_img = tmp_path / "ref.png"
+    ref_img.write_bytes(_make_png_bytes())
+    fact_sheet, _ = load_coupang_product_pack(SAMPLE_JSON, ref_img)
+    wm = WorkingMemory(fact_sheet=fact_sheet)
+    skills = SkillRegistry(REPO_ROOT / "skills")
+    sk = skills.get("kr-coupang-hair-accessories")
+    guard = SkillPolicyGuard(sk)
+    guard.record_file_read("references/image/prompt-rewrite.md")
+    lineage: list[Any] = []
+
+    reg = UnifiedToolRegistry(
+        client=_ImgClient(),  # type: ignore[arg-type]
+        skill_registry=skills,
+        policy_guard=guard,
+        working_memory=wm,
+        output_dir=tmp_path / "out",
+        source_image_path=ref_img,
+        source_one_id="src_1",
+        lineage=lineage,
+        semantic_memories=[],
+        episodic_cases={},
+        extra_reference_images=[{"path": "", "role": "style"}, {"path": "   ", "role": "model"}],
+    )
+    res = asyncio.run(reg.invoke("edit_image", {"target_image_path": str(ref_img), "prompt": "brighten lighting"}))
+    assert res["path"] and Path(res["path"]).is_file()
+    assert seen_extra == [None]
+    assert lineage[-1].tool_id == "edit_image"
+    assert lineage[-1].operation_type == "edit_image"
+
+
+def test_round4_security_guards_genome_comfy_console_thread_and_vector_layout(tmp_path: Path) -> None:
+    """Round 4:
+    1) HarnessArchive blocks path traversal in genome_id.
+    2) ComfyUIWorkflowExecutor blocks path traversal in workflow_name.
+    3) Review Console returns HTTP 400 (not 500) on invalid thread_id and directory base_image_rel='.'.
+    4) render_korean_vector_overlay normalizes invalid position ('center') to a real valid corner.
+    5) L1 exposure guard fails closed when generated_image_path is missing.
+    """
+    from aigc_agent.harness.genome import HarnessArchive, HarnessGenome
+    from aigc_agent.judge.l1_operators import make_visual_exposure_and_color_operator
+    from aigc_agent.judge.operators import JudgeExecutionContext
+    from aigc_agent.tools.media_gateway import ComfyUIWorkflowExecutor
+
+    # 1. HarnessArchive traversal guard
+    archive = HarnessArchive(tmp_path / "archive")
+    with pytest.raises(ValueError, match="Unsafe genome_id"):
+        archive.save_genome(HarnessGenome(genome_id="../evil"))
+    with pytest.raises(KeyError):
+        archive.load_genome("../evil")
+
+    # 2. ComfyUI workflow_name traversal guard
+    wf_dir = tmp_path / "wfs"
+    wf_dir.mkdir()
+    comfy = ComfyUIWorkflowExecutor("http://127.0.0.1:8188", wf_dir)
+    with pytest.raises(ValueError, match="Unsafe ComfyUI workflow_name"):
+        asyncio.run(comfy.run_workflow("../secret", {}))
+
+    # 3. Review Console thread_id & vector-rerender '.' directory guard
+    runs_root = tmp_path / "outputs"
+    sku_dir = runs_root / "sku_r4"
+    sku_dir.mkdir(parents=True)
+    (sku_dir / "ai_fields.json").write_text(json.dumps({"product_key": "sku_r4", "needs_human_review": False}), encoding="utf-8")
+
+    class _EmptyClient:
+        pass
+
+    orch = DAGReActOrchestrator(
+        client=_EmptyClient(),  # type: ignore[arg-type]
+        skill_registry=SkillRegistry(REPO_ROOT / "skills"),
+        memory_store=LongTermMemoryStore(tmp_path / "mem.db"),
+    )
+    t_orch = ThreadOrchestrator(orchestrator=orch, session_store=ThreadSessionStore(tmp_path / "threads"))
+    app = create_review_app(
+        outputs_roots=[runs_root],
+        db_path=tmp_path / "mem.db",
+        skills_root=REPO_ROOT / "skills",
+        thread_orchestrator=t_orch,
+        harness_archive_root=tmp_path / "archive2",
+    )
+    with TestClient(app) as tc:
+        r_dir = tc.post(
+            "/api/skus/sku_r4/vector-rerender",
+            json={"base_image_rel": ".", "headline_ko": "테스트", "subheadline_ko": ""},
+        )
+        assert r_dir.status_code == 400
+        r_turn = tc.post("/api/threads/turn", json={"user_prompt": "hi", "thread_id": "../evil"})
+        assert r_turn.status_code == 400
+        r_sse = tc.get("/api/threads/..evil/events")
+        assert r_sse.status_code == 400
+
+    # 4. Vector layout invalid position normalization + empty headline handling
+    base_img = tmp_path / "base.png"
+    base_img.write_bytes(_make_png_bytes())
+    out_img = tmp_path / "out.png"
+    vec = render_korean_vector_overlay(
+        base_image_path=base_img,
+        output_path=out_img,
+        headline_ko="",
+        subheadline_ko="서브 헤드라인만 표시",
+        position="center",
+    )
+    assert vec["chosen_corner"] in ("top-left", "top-right", "bottom-left", "bottom-right")
+    assert vec["text_render_data"]
+    assert all(r["role"].startswith("subheadline_") for r in vec["text_render_data"])
+
+    # 5. L1 exposure guard fails closed on missing image
+    fact_sheet, _ = load_coupang_product_pack(SAMPLE_JSON, base_img)
+    _, exp_handler = make_visual_exposure_and_color_operator()
+    exp_out = exp_handler(
+        JudgeExecutionContext(
+            reference_image_path=base_img,
+            generated_image_path=tmp_path / "does_not_exist.png",
+            fact_sheet=fact_sheet,
+        )
+    )
+    assert exp_out.passed is False
+    assert exp_out.veto_triggered is True
+
+
+def test_round4_rsi_distill_yaml_safe_session_bus_bounded_and_short_video_sheet(tmp_path: Path) -> None:
+    """Round 4:
+    1) Positive distillation SKILL.md parses cleanly with YAML even when skill names contain quotes/colons.
+    2) SessionEventBus bounds history to max_history.
+    3) extract_5frame_contact_sheet succeeds cleanly on ultra-short (<0.5s) videos.
+    """
+    import subprocess
+    import yaml
+    from aigc_agent.harness.genome import HarnessArchive
+    from aigc_agent.harness.rsi_proposer import MetaHarnessRSIProposer
+    from aigc_agent.judge.video_critic import extract_5frame_contact_sheet, get_ffmpeg_binary
+    from aigc_agent.memory.session import SessionEventBus
+
+    # 1. YAML-safe positive distillation
+    out_root = tmp_path / "runs"
+    for i in range(3):
+        rd = out_root / f"r{i}"
+        rd.mkdir(parents=True)
+        (rd / "orchestrator_result.json").write_text(
+            json.dumps(
+                {
+                    "needs_human_review": False,
+                    "active_skills": ['skill:"quoted":special'],
+                    "task_verdicts": {"t1": [{"passed": True, "score": 0.95}]},
+                    "cost_summary": {"total_cost_usd": 0.05},
+                    "plan": {"plan_summary": "Great plan"},
+                }
+            ),
+            encoding="utf-8",
+        )
+    proposer = MetaHarnessRSIProposer(
+        client=None,  # type: ignore[arg-type]
+        archive=HarnessArchive(tmp_path / "arch"),
+        skills_root=REPO_ROOT / "skills",
+        sample_product_json=SAMPLE_JSON,
+        sample_image=REPO_ROOT / "tests" / "fixtures" / "coupang_6561756988_main.jpg",
+    )
+    drafts = proposer.distill_positive_workflow_skill_drafts(out_root, min_positive_samples=3)
+    assert len(drafts) == 1
+    fm = drafts[0]["markdown_draft"].split("---", 2)[1]
+    parsed_fm = yaml.safe_load(fm)
+    assert parsed_fm["name"] == "auto-distilled-workflow-1"
+
+    # 2. SessionEventBus bounded history
+    bus = SessionEventBus(max_history=50)
+    for i in range(80):
+        bus.publish_raw("ping", {"i": i})
+    assert len(bus.history) == 50
+    assert bus.history[0]["data"]["i"] == 30
+
+    # 3. Ultra-short 0.3s video contact sheet extraction
+    mp4 = tmp_path / "tiny.mp4"
+    subprocess.run(
+        [
+            get_ffmpeg_binary(),
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=ivory:s=128x128:d=0.3",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            str(mp4),
+        ],
+        check=True,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    info = extract_5frame_contact_sheet(mp4, tmp_path / "frames", tmp_path / "sheet.jpg", duration_sec=0.3, thumb_size=64)
+    assert len(info["frame_paths"]) == 5
+    assert Path(info["contact_sheet_path"]).is_file()

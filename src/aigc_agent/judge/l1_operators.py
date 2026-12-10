@@ -5,7 +5,7 @@ import re
 from collections import Counter, deque
 from typing import Any, Dict, List, Optional, Set, Tuple
 
-from PIL import Image, ImageStat
+from PIL import Image
 
 from .image_judge import AutoJudgeEngine
 from .operators import JudgeExecutionContext, JudgeOperatorOutput, JudgeOperatorSpec
@@ -379,7 +379,18 @@ def make_visual_exposure_and_color_operator(
                 operator_id=operator_id,
                 role="hard_veto",
                 cost_tier="L1_small_model",
-                passed=True,
+                passed=False,
+                veto_triggered=True,
+                fail_score_cap=0.0,
+                short_circuit_triggered=True,
+                issues=[
+                    CriticIssue(
+                        code="CORRUPT_IMAGE_FILE",
+                        severity="blocker",
+                        field="image",
+                        message=f"Generated image file missing or not a file: {ctx.generated_image_path}",
+                    )
+                ],
             )
         try:
             with Image.open(ctx.generated_image_path) as im:

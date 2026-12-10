@@ -55,13 +55,16 @@ def extract_5frame_contact_sheet(
     sheet_out.parent.mkdir(parents=True, exist_ok=True)
 
     ffmpeg = get_ffmpeg_binary()
-    timestamps = [
-        0.1,
-        round(duration_sec * 0.25, 2),
-        round(duration_sec * 0.50, 2),
-        round(duration_sec * 0.75, 2),
-        max(0.2, round(duration_sec - 0.2, 2)),
+    safe_dur = max(0.05, float(duration_sec or 0.0))
+    max_ts = max(0.0, round(safe_dur - 0.04, 2))
+    raw_ts = [
+        min(0.1, max_ts),
+        round(safe_dur * 0.25, 2),
+        round(safe_dur * 0.50, 2),
+        round(safe_dur * 0.75, 2),
+        max(0.0, round(safe_dur - 0.2, 2)),
     ]
+    timestamps = [round(max(0.0, min(max_ts, t)), 2) for t in raw_ts]
 
     extracted: List[tuple[Path, float]] = []
     for idx, ts in enumerate(timestamps):

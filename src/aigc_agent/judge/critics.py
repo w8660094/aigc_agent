@@ -195,7 +195,8 @@ async def vlm_semantic_ocr(
         cost_accumulator.record_llm(
             "vlm_semantic_ocr", res.get("model") or vlm_model or "", res.get("usage") or {}, model_router
         )
-    regions = res["data"].get("regions") or []
+    data = res["data"] if isinstance(res.get("data"), dict) else {}
+    regions = data.get("regions") or []
     return [
         {
             "text": str(r.get("text") or ""),

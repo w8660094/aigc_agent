@@ -154,6 +154,7 @@ class DesignAgentRuntime:
             if term not in fact_sheet.forbidden_claims.banned_ko_terms:
                 fact_sheet.forbidden_claims.banned_ko_terms.append(term)
         policy_guard = SkillPolicyGuard(skill)
+        await self.memory.init_schema()
         sem_memories = await self.memory.recall_semantic_hierarchy(
             platform=fact_sheet.platform,
             category_leaf=fact_sheet.category_leaf,
@@ -507,7 +508,12 @@ class DesignAgentRuntime:
         # MICRO-REACT PHASE C: AI Product Video + FFmpeg Silent + 5-Frame Critic
         # =====================================================================
         generated_videos: List[Dict[str, Any]] = []
-        if generate_video and lifestyle_scene_path and lifestyle_scene_path.exists():
+        video_start_frame = (
+            lifestyle_scene_path
+            if (lifestyle_scene_path and lifestyle_scene_path.is_file())
+            else (ref_img_path if ref_img_path.is_file() else None)
+        )
+        if generate_video and video_start_frame is not None:
             policy_guard.check_tool_call("read_skill_file")
             vid_guide = self.skills.read_reference_file(
                 "references/video/prompt-rewrite.md",
@@ -537,7 +543,7 @@ class DesignAgentRuntime:
 
                 vres = await self.client.generate_video_with_fallback(
                     prompt=vid_prompt,
-                    start_frame_path=lifestyle_scene_path,
+                    start_frame_path=video_start_frame,
                     output_path=raw_vid_path,
                     primary_model=self.video_model,
                     duration_sec=5,

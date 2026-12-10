@@ -689,9 +689,45 @@ class VideoAutoJudgeEngine:
                 res.get("usage") or {},
                 ctx.model_router,
             )
-        d = res["data"]
+        d = res["data"] if isinstance(res.get("data"), dict) else {}
         ctx.shared["judge_model"] = str(res.get("model") or "")
-        r_raw = d.get("rubric") or {}
+        vid_dims = (
+            "subject_fidelity",
+            "temporal_consistency",
+            "motion_naturalness",
+            "sop_adherence",
+            "commercial_polish",
+        )
+        r_raw = d.get("rubric")
+        if not isinstance(r_raw, dict) or not any(k in r_raw for k in vid_dims):
+            if any(k in d for k in vid_dims):
+                r_raw = d
+            else:
+                invalid_rubric = VideoRubricScores(
+                    subject_fidelity=0,
+                    temporal_consistency=0,
+                    motion_naturalness=0,
+                    sop_adherence=0,
+                    commercial_polish=0,
+                )
+                ctx.shared["rubric"] = invalid_rubric
+                return JudgeOperatorOutput(
+                    operator_id="op_video_vlm_rubric",
+                    role="weighted_scorer",
+                    cost_tier="L2_vlm",
+                    passed=False,
+                    score=0.0,
+                    fail_score_cap=0.0,
+                    issues=[
+                        CriticIssue(
+                            code="INVALID_JUDGE_RUBRIC_JSON",
+                            severity="blocker",
+                            field="rubric",
+                            message="Video VLM judge response omitted required 5-dim 'rubric' object.",
+                        )
+                    ],
+                    suggested_fix="Retry video judge evaluation with strict 5-dim rubric JSON schema.",
+                )
         rubric = VideoRubricScores(
             subject_fidelity=max(0, min(5, int(r_raw.get("subject_fidelity", 3)))),
             temporal_consistency=max(0, min(5, int(r_raw.get("temporal_consistency", 3)))),

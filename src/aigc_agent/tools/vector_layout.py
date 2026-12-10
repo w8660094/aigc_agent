@@ -171,9 +171,12 @@ def render_korean_vector_overlay(
     pad_x = int(w * 0.020)
     pad_y = int(h * 0.016)
 
+    valid_corners = ("top-left", "top-right", "bottom-left", "bottom-right")
     norm_pos = (position or "auto").strip().lower().replace("_", "-")
+    if norm_pos not in valid_corners:
+        norm_pos = "auto"
     corners = (
-        ["top-left", "top-right", "bottom-left", "bottom-right"]
+        list(valid_corners)
         if norm_pos == "auto"
         else [norm_pos, "top-left", "bottom-left", "top-right", "bottom-right"]
     )
@@ -193,13 +196,14 @@ def render_korean_vector_overlay(
         f_reg = find_korean_font(s_px, font_index=0)
         max_text_w = int(w * max_w_ratio)
 
-        h_lines = _wrap_korean_text(probe_draw, headline_ko, f_bold, max_text_w)
+        has_head = bool((headline_ko or "").strip())
+        h_lines = _wrap_korean_text(probe_draw, headline_ko, f_bold, max_text_w) if has_head else []
         has_sub = bool((subheadline_ko or "").strip())
         s_lines = _wrap_korean_text(probe_draw, subheadline_ko, f_reg, max_text_w) if has_sub else []
 
         line_gap_h = int(h_px * 0.28)
         line_gap_s = int(s_px * 0.32)
-        section_gap = int(h_px * 0.38) if has_sub else 0
+        section_gap = int(h_px * 0.38) if (has_head and has_sub) else 0
 
         h_dims = [probe_draw.textbbox((0, 0), ln, font=f_bold) for ln in h_lines]
         s_dims = [probe_draw.textbbox((0, 0), ln, font=f_reg) for ln in s_lines]

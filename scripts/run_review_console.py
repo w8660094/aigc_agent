@@ -51,7 +51,6 @@ def main() -> None:
         thread_orch = ThreadOrchestrator(
             orchestrator=orch,
             session_store=ThreadSessionStore(threads_root),
-            outputs_root=REPO_ROOT / "data/outputs",
         )
 
     app = create_review_app(

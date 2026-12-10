@@ -495,7 +495,7 @@ def create_review_app(
                 if pngs:
                     base_path = pngs[0]
 
-        if not base_path or not base_path.exists():
+        if not base_path or not base_path.is_file():
             raise HTTPException(status_code=400, detail="No base PNG image available for vector re-render")
 
         out_path = img_dir / "human_vector_rerender.png"
@@ -552,15 +552,18 @@ def create_review_app(
     async def run_thread_turn(req: ThreadTurnRequest) -> Dict[str, Any]:
         if thread_orchestrator is None:
             raise HTTPException(status_code=503, detail="ThreadOrchestrator not attached to Review Console")
-        return await thread_orchestrator.run_turn(
-            user_prompt=req.user_prompt,
-            thread_id=req.thread_id,
-            product_json_path=req.product_json_path,
-            main_image_path=req.main_image_path,
-            extra_reference_images=req.extra_reference_images,
-            allow_ask_human=req.allow_ask_human,
-            user_override_note=req.user_override_note,
-        )
+        try:
+            return await thread_orchestrator.run_turn(
+                user_prompt=req.user_prompt,
+                thread_id=req.thread_id,
+                product_json_path=req.product_json_path,
+                main_image_path=req.main_image_path,
+                extra_reference_images=req.extra_reference_images,
+                allow_ask_human=req.allow_ask_human,
+                user_override_note=req.user_override_note,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
 
     @app.post("/api/threads/{thread_id}/resume")
     async def resume_thread_turn(thread_id: str, req: ThreadResumeRequest) -> Dict[str, Any]:
@@ -575,6 +578,10 @@ def create_review_app(
     async def stream_thread_events(thread_id: str, replay: bool = True) -> StreamingResponse:
         if thread_orchestrator is None:
             raise HTTPException(status_code=503, detail="ThreadOrchestrator not attached to Review Console")
+        try:
+            session_store.state_path(thread_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
         bus = thread_orchestrator.get_event_bus(thread_id)
         return StreamingResponse(bus.subscribe_sse(replay_history=replay), media_type="text/event-stream")
 

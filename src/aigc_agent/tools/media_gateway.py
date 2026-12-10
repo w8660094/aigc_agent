@@ -742,8 +742,14 @@ class ComfyUIWorkflowExecutor:
     ) -> Dict[str, Any]:
         if not self.workflows_dir:
             raise RuntimeError("ComfyUI workflows_dir is not configured.")
-        wf_path = self.workflows_dir / f"{workflow_name}.json"
-        if not wf_path.exists():
+        wf_clean = (workflow_name or "").strip()
+        if not wf_clean or "/" in wf_clean or "\\" in wf_clean or ".." in wf_clean:
+            raise ValueError(f"Unsafe ComfyUI workflow_name: {workflow_name!r}")
+        wf_root = self.workflows_dir.expanduser().resolve()
+        wf_path = (wf_root / f"{wf_clean}.json").resolve()
+        if wf_path.parent != wf_root:
+            raise ValueError(f"Unsafe ComfyUI workflow_name outside workflows_dir: {workflow_name!r}")
+        if not wf_path.is_file():
             raise FileNotFoundError(f"ComfyUI workflow template not found: {wf_path}")
         raw_graph = json.loads(wf_path.read_text(encoding="utf-8"))
         workflow_graph = self._substitute_params(raw_graph, params)

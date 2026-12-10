@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 from uuid import uuid4
 
+import yaml
 from pydantic import BaseModel, Field
 
 from .eval_suite import run_l0_deterministic_gate
@@ -314,20 +315,27 @@ class MetaHarnessRSIProposer:
         drafts: List[Dict[str, Any]] = []
         for idx, pat in enumerate(curation.positive_patterns, 1):
             slug = f"auto-distilled-workflow-{idx}"
+            frontmatter = {
+                "name": slug,
+                "title": f"自动蒸馏高分工作流 ({', '.join(pat.skill_combo)})",
+                "description": (
+                    f"基于 {pat.sample_count} 次高分实测（均分 {pat.avg_score:.2f}、"
+                    f"均成本 ${pat.avg_cost_usd:.3f}）自动蒸馏的成功多模态编排模式。"
+                ),
+                "version": "1.0.0",
+                "namespace": "user-generated",
+                "kind": "workflow",
+                "extended": {
+                    "tool_policy": {
+                        "mode": "permissive",
+                        "enforcement": "enforce",
+                        "allowed_tools": [],
+                    }
+                },
+            }
+            yaml_str = yaml.safe_dump(frontmatter, allow_unicode=True, sort_keys=False).strip()
             md = (
-                "---\n"
-                f'name: "{slug}"\n'
-                f'title: "自动蒸馏高分工作流 ({", ".join(pat.skill_combo)})"\n'
-                f'description: "基于 {pat.sample_count} 次高分实测（均分 {pat.avg_score:.2f}、均成本 ${pat.avg_cost_usd:.3f}）自动蒸馏的成功多模态编排模式。"\n'
-                'version: "1.0.0"\n'
-                'namespace: "user-generated"\n'
-                'kind: "workflow"\n'
-                "extended:\n"
-                "  tool_policy:\n"
-                '    mode: "permissive"\n'
-                '    enforcement: "enforce"\n'
-                "    allowed_tools: []\n"
-                "---\n\n"
+                f"---\n{yaml_str}\n---\n\n"
                 "## 自动蒸馏成功范式\n"
                 + "\n".join(f"- {s}" for s in pat.sample_plan_summaries)
                 + "\n"

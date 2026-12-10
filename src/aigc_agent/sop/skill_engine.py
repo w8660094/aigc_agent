@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from pathlib import Path
 from typing import Any, Dict, List, Literal, Optional, Set, Tuple
 
@@ -127,12 +128,12 @@ def compose_skills(
     all_skills = [primary] + dedup_sec
 
     # 1. allowed_tools: INTERSECTION of all enforcing restrict-mode skills
+    # NOTE: Do NOT skip empty allowed_tools on a restrict-mode skill — empty allowlist means ZERO tools permitted (fail-closed)!
     restrict_sets: List[Set[str]] = [
         set(s.tool_policy.allowed_tools)
         for s in all_skills
         if s.tool_policy.enforcement == "enforce"
         and s.tool_policy.mode == "restrict"
-        and s.tool_policy.allowed_tools
     ]
     if restrict_sets:
         allowed_set = set.intersection(*restrict_sets)
@@ -328,8 +329,15 @@ class SkillRegistry:
         candidates.append(self.skills_root / "_core" / rel)
 
         for c in candidates:
-            if c.exists() and c.is_file():
-                return c.read_text(encoding="utf-8")
+            resolved = c.resolve()
+            try:
+                contained = os.path.commonpath([str(self.skills_root), str(resolved)]) == str(self.skills_root)
+            except ValueError:
+                contained = False
+            if not contained:
+                raise ToolPolicyViolation(f"Unsafe skill reference symlink/path outside skills_root: {relative_path}")
+            if resolved.is_file():
+                return resolved.read_text(encoding="utf-8")
         raise FileNotFoundError(f"Skill reference file not found: {relative_path}")
 
 

@@ -816,23 +816,29 @@ class UnifiedToolRegistry:
             force_t2i = bool(params.get("force_t2i"))
             ref_path: Optional[Path] = None
             if not force_t2i:
-                if raw_ref:
-                    cand = Path(str(raw_ref))
-                    if cand.exists():
+                if raw_ref and str(raw_ref).strip():
+                    cand = Path(str(raw_ref).strip())
+                    if cand.is_file():
                         ref_path = cand
-                if ref_path is None and self.source_image_path and self.source_image_path.exists():
+                if ref_path is None and self.source_image_path and self.source_image_path.is_file():
                     ref_path = self.source_image_path
 
             # Collect extra style/logo/model reference images if available
             extra_refs: List[Path] = []
             for p_raw in params.get("extra_reference_image_paths") or []:
-                ep = Path(str(p_raw))
-                if ep.exists() and ep != ref_path:
+                p_str = str(p_raw or "").strip()
+                if not p_str:
+                    continue
+                ep = Path(p_str)
+                if ep.is_file() and ep != ref_path:
                     extra_refs.append(ep)
             if not extra_refs and ref_path is not None:
                 for ex in self.extra_reference_images:
-                    ep = Path(str(ex.get("path") or ""))
-                    if ep.exists() and ep != ref_path:
+                    p_str = str(ex.get("path") or "").strip()
+                    if not p_str:
+                        continue
+                    ep = Path(p_str)
+                    if ep.is_file() and ep != ref_path:
                         extra_refs.append(ep)
 
             is_t2i = ref_path is None
@@ -904,11 +910,15 @@ class UnifiedToolRegistry:
 
             cost = self.costs.record_image(task_id, gen_res["model"], self.model_router)
             parent_id = str(params.get("_parent_one_id") or self.source_one_id)
+            effective_tool_id = str(params.get("_tool_id_override") or "generate_image")
+            effective_op = str(
+                params.get("_op_override") or ("generate_image_t2i" if is_t2i else "generate_image")
+            )
             node = LineageNode(
                 sku_key=self.wm.fact_sheet.product_key,
                 kind="anchor" if params.get("is_anchor") else "image",
-                operation_type="generate_image_t2i" if is_t2i else "generate_image",
-                tool_id="generate_image",
+                operation_type=effective_op,
+                tool_id=effective_tool_id,
                 model_id=gen_res["model"],
                 parent_one_ids=[parent_id],
                 ancestor_one_ids=[self.source_one_id] if parent_id == self.source_one_id else [self.source_one_id, parent_id],
@@ -949,6 +959,8 @@ class UnifiedToolRegistry:
         )
         if target:
             params["reference_image_path"] = target
+        params["_tool_id_override"] = "edit_image"
+        params["_op_override"] = "edit_image"
         return await self._tool_generate_image(params)
 
     async def _tool_touch_edit(self, params: Dict[str, Any]) -> Dict[str, Any]:
@@ -960,10 +972,10 @@ class UnifiedToolRegistry:
                 or params.get("base_image_path")
                 or self.source_image_path
             )
-            if not raw_target:
+            if not raw_target or not str(raw_target).strip():
                 raise FileNotFoundError("No target_image_path provided for touch_edit.")
-            target_path = Path(str(raw_target))
-            if not target_path.exists():
+            target_path = Path(str(raw_target).strip())
+            if not target_path.is_file():
                 raise FileNotFoundError(f"Target image not found for touch_edit: {target_path}")
             instruction = str(params.get("instruction") or params.get("prompt") or "")
             edit_prompt = (
@@ -1023,10 +1035,10 @@ class UnifiedToolRegistry:
             or params.get("input_image_path")
             or self.source_image_path
         )
-        if not raw_base:
+        if not raw_base or not str(raw_base).strip():
             raise FileNotFoundError("No base_image_path provided for render_vector_overlay.")
-        base_path = Path(str(raw_base))
-        if not base_path.exists():
+        base_path = Path(str(raw_base).strip())
+        if not base_path.is_file():
             raise FileNotFoundError(f"Base image not found for render_vector_overlay: {base_path}")
         task_id = str(params.get("_task_id") or "vector_overlay")
         attempt = int(params.get("_attempt") or 1)
@@ -1082,10 +1094,10 @@ class UnifiedToolRegistry:
             or params.get("reference_image_path")
             or self.source_image_path
         )
-        if not raw_target:
+        if not raw_target or not str(raw_target).strip():
             raise FileNotFoundError("No target_image_path provided for semantic_ocr_text_edit.")
-        target_path = Path(str(raw_target))
-        if not target_path.exists():
+        target_path = Path(str(raw_target).strip())
+        if not target_path.is_file():
             raise FileNotFoundError(f"Target image not found for semantic_ocr_text_edit: {target_path}")
         expected_lines: List[str] = list(params.get("expected_lines") or [])
         if not expected_lines:
@@ -1293,10 +1305,10 @@ class UnifiedToolRegistry:
                 or params.get("image_path")
                 or self.source_image_path
             )
-            if not raw_start:
+            if not raw_start or not str(raw_start).strip():
                 raise ValueError("generate_video requires a start_frame_path or source_image_path (strictly I2V).")
-            start_frame = Path(str(raw_start)).expanduser().resolve()
-            if not start_frame.exists():
+            start_frame = Path(str(raw_start).strip()).expanduser().resolve()
+            if not start_frame.is_file():
                 raise FileNotFoundError(f"Start frame not found for generate_video: {start_frame}")
 
             task_id = str(params.get("_task_id") or "video")

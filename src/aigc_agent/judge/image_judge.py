@@ -699,34 +699,44 @@ class AutoJudgeEngine:
             )
         d = res["data"] if isinstance(res.get("data"), dict) else {}
         ctx.shared["judge_model"] = str(res.get("model") or "")
+        img_dims = (
+            "subject_fidelity",
+            "archetype_execution",
+            "layout_and_composition",
+            "cleanliness_and_zero_contamination",
+            "commercial_polish",
+        )
         r_raw = d.get("rubric")
-        if not isinstance(r_raw, dict) or not r_raw:
-            invalid_rubric = RubricScores(
-                subject_fidelity=0,
-                archetype_execution=0,
-                layout_and_composition=0,
-                cleanliness_and_zero_contamination=0,
-                commercial_polish=0,
-            )
-            ctx.shared["rubric"] = invalid_rubric
-            ctx.shared["filtered_hallucinations"] = []
-            return JudgeOperatorOutput(
-                operator_id="op_vlm_rubric_and_cove",
-                role="weighted_scorer",
-                cost_tier="L2_vlm",
-                passed=False,
-                score=0.0,
-                fail_score_cap=0.0,
-                issues=[
-                    CriticIssue(
-                        code="INVALID_JUDGE_RUBRIC_JSON",
-                        severity="blocker",
-                        field="rubric",
-                        message="VLM judge response omitted required 5-dim 'rubric' object.",
-                    )
-                ],
-                suggested_fix="Retry visual judge evaluation with strict 5-dim rubric JSON schema.",
-            )
+        if not isinstance(r_raw, dict) or not any(k in r_raw for k in img_dims):
+            if any(k in d for k in img_dims):
+                r_raw = d
+            else:
+                invalid_rubric = RubricScores(
+                    subject_fidelity=0,
+                    archetype_execution=0,
+                    layout_and_composition=0,
+                    cleanliness_and_zero_contamination=0,
+                    commercial_polish=0,
+                )
+                ctx.shared["rubric"] = invalid_rubric
+                ctx.shared["filtered_hallucinations"] = []
+                return JudgeOperatorOutput(
+                    operator_id="op_vlm_rubric_and_cove",
+                    role="weighted_scorer",
+                    cost_tier="L2_vlm",
+                    passed=False,
+                    score=0.0,
+                    fail_score_cap=0.0,
+                    issues=[
+                        CriticIssue(
+                            code="INVALID_JUDGE_RUBRIC_JSON",
+                            severity="blocker",
+                            field="rubric",
+                            message="VLM judge response omitted required 5-dim 'rubric' object.",
+                        )
+                    ],
+                    suggested_fix="Retry visual judge evaluation with strict 5-dim rubric JSON schema.",
+                )
 
         rubric = RubricScores(
             subject_fidelity=max(0, min(5, int(r_raw.get("subject_fidelity", 3)))),

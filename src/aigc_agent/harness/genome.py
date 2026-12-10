@@ -308,14 +308,26 @@ class HarnessArchive:
             return base
         return self.get_active_genome("default") or self.list_genomes()[0]
 
+    def _genome_path(self, genome_id: str) -> Path:
+        gid = (genome_id or "").strip()
+        if not gid or "/" in gid or "\\" in gid or ".." in gid:
+            raise ValueError(f"Unsafe genome_id: {genome_id!r}")
+        p = (self.genomes_dir / f"{gid}.json").resolve()
+        if p.parent != self.genomes_dir:
+            raise ValueError(f"Unsafe genome_id outside archive: {genome_id!r}")
+        return p
+
     def save_genome(self, genome: HarnessGenome) -> Path:
-        p = self.genomes_dir / f"{genome.genome_id}.json"
+        p = self._genome_path(genome.genome_id)
         p.write_text(genome.model_dump_json(indent=2), encoding="utf-8")
         return p
 
     def load_genome(self, genome_id: str) -> HarnessGenome:
-        p = self.genomes_dir / f"{genome_id}.json"
-        if not p.exists():
+        try:
+            p = self._genome_path(genome_id)
+        except ValueError as exc:
+            raise KeyError(str(exc)) from exc
+        if not p.is_file():
             raise KeyError(f"HarnessGenome not found: {genome_id}")
         return HarnessGenome.model_validate_json(p.read_text(encoding="utf-8"))
 

@@ -772,9 +772,45 @@ class TextAutoJudgeEngine:
                 res.get("usage") or {},
                 ctx.model_router,
             )
-        d = res["data"]
+        d = res["data"] if isinstance(res.get("data"), dict) else {}
         ctx.shared["judge_model"] = str(res.get("model") or "")
-        r_raw = d.get("rubric") or {}
+        text_dims = (
+            "fact_grounding",
+            "sop_adherence",
+            "distinctiveness_and_info_density",
+            "tone_and_fluency",
+            "conciseness_and_clarity",
+        )
+        r_raw = d.get("rubric")
+        if not isinstance(r_raw, dict) or not any(k in r_raw for k in text_dims):
+            if any(k in d for k in text_dims):
+                r_raw = d
+            else:
+                invalid_rubric = TextRubricScores(
+                    fact_grounding=0,
+                    sop_adherence=0,
+                    distinctiveness_and_info_density=0,
+                    tone_and_fluency=0,
+                    conciseness_and_clarity=0,
+                )
+                ctx.shared["rubric"] = invalid_rubric
+                return JudgeOperatorOutput(
+                    operator_id="op_text_llm_rubric",
+                    role="weighted_scorer",
+                    cost_tier="L2_vlm",
+                    passed=False,
+                    score=0.0,
+                    fail_score_cap=0.0,
+                    issues=[
+                        CriticIssue(
+                            code="INVALID_JUDGE_RUBRIC_JSON",
+                            severity="blocker",
+                            field="rubric",
+                            message="Text LLM judge response omitted required 5-dim 'rubric' object.",
+                        )
+                    ],
+                    suggested_fix="Retry text judge evaluation with strict 5-dim rubric JSON schema.",
+                )
         rubric = TextRubricScores(
             fact_grounding=max(0, min(5, int(r_raw.get("fact_grounding", 3)))),
             sop_adherence=max(0, min(5, int(r_raw.get("sop_adherence", 3)))),

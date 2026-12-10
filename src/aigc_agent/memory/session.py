@@ -185,7 +185,8 @@ class ThreadSessionStore:
 class SessionEventBus:
     """Real-time async pub/sub event bus with Server-Sent Events (SSE) formatting."""
 
-    def __init__(self) -> None:
+    def __init__(self, max_history: int = 2000) -> None:
+        self.max_history = max(50, int(max_history))
         self.history: List[Dict[str, Any]] = []
         self._subscribers: List[asyncio.Queue[Optional[Dict[str, Any]]]] = []
 
@@ -204,6 +205,8 @@ class SessionEventBus:
     def publish_raw(self, event_name: str, data: Dict[str, Any]) -> None:
         envelope = {"event": event_name, "data": data}
         self.history.append(envelope)
+        if len(self.history) > self.max_history:
+            del self.history[: len(self.history) - self.max_history]
         for q in list(self._subscribers):
             try:
                 q.put_nowait(envelope)
