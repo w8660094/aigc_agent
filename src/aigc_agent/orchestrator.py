@@ -11,7 +11,7 @@ from .agents.item_agent import ItemUnderstandingAgent
 from .agents.profile_agent import UserProfileAgent
 from .agents.schemas import ItemUnderstandingResult, PersonalizationBrief, UserProfileResult
 from .kb.store import KnowledgeBaseRegistry
-from .judge.image_judge import AutoJudgeEngine
+from .judge.image_judge import AutoJudgeEngine, check_aspect_ratio_strict
 from .coupang_pack import load_coupang_product_pack
 from .judge.text_judge import TextAutoJudgeEngine
 from .judge.video_judge import VideoAutoJudgeEngine
@@ -30,6 +30,7 @@ from .planner import (
     topological_layers,
 )
 from .schemas import (
+    CriticIssue,
     CriticVerdict,
     EvidenceFactSheet,
     ForbiddenClaims,
@@ -55,6 +56,16 @@ from .sop.skill_engine import (
     compose_skills,
 )
 from .tools.registry import UnifiedToolRegistry, resolve_template_refs
+
+
+def _has_media_file(path: Optional[str | Path]) -> bool:
+    if not path:
+        return False
+    try:
+        file = Path(path)
+        return file.is_file() and file.stat().st_size > 0
+    except OSError:
+        return False
 
 
 class DAGReActOrchestrator:
@@ -664,12 +675,9 @@ class DAGReActOrchestrator:
                         },
                     )
 
-                # If Stage-1 T2I anchor completed, capture it as the visual consistency reference for Stage-2 Critic!
-                if task.is_anchor and result.get("path") and Path(result["path"]).exists():
-                    anchor_img_path = Path(result["path"])
-
                 # --- Automatic Verification per Tool Type ---
                 verdict: Optional[CriticVerdict] = None
+                unavailable_field = None
                 if cur_tool == "generate_korean_copy":
                     parsed = KoreanAIFieldsOutput.model_validate(
                         {
@@ -708,10 +716,18 @@ class DAGReActOrchestrator:
 
                 elif cur_tool == "generate_video":
                     vid_path = result.get("path")
-                    raw_sf = cur_params.get("start_frame_path") or cur_params.get("reference_image_path")
-                    sf_path = Path(str(raw_sf)) if raw_sf else None
-                    vid_ref = (sf_path if (sf_path and sf_path.exists()) else None) or anchor_img_path
-                    if vid_path and vid_ref and vid_ref.exists():
+                    raw_sf = (
+                        result.get("start_frame_path")
+                        or cur_params.get("start_frame_path")
+                        or cur_params.get("reference_image_path")
+                        or cur_params.get("image_path")
+                    )
+                    vid_ref = Path(str(raw_sf).strip()).expanduser() if raw_sf else anchor_img_path
+                    if not _has_media_file(vid_path):
+                        unavailable_field = "path"
+                    elif not _has_media_file(vid_ref):
+                        unavailable_field = "start_frame_path"
+                    else:
                         vid_arch = str(cur_params.get("tool_hint") or "product_loop")
                         sop_vid_spec = skill_bundle.merged_evaluation_policy.resolve_video_spec(vid_arch)
                         v_judge_res = await self.video_auto_judge.evaluate_video(
@@ -743,7 +759,11 @@ class DAGReActOrchestrator:
                 ):
                     img_path = result.get("path")
                     critic_ref = anchor_img_path or (Path(img_path) if img_path else None)
-                    if img_path and Path(img_path).exists() and critic_ref and critic_ref.exists():
+                    if not _has_media_file(img_path):
+                        unavailable_field = "path"
+                    elif not _has_media_file(critic_ref):
+                        unavailable_field = "reference_image_path"
+                    else:
                         exp_lines: List[str] = []
                         if task.typography_mode == "track_b_native" and cur_tool != "render_vector_overlay":
                             exp_lines = list(cur_params.get("expected_lines") or [])
@@ -770,13 +790,12 @@ class DAGReActOrchestrator:
 
                         # For Stage-1 pure T2I anchor itself, skip reference-vs-self comparison if no source photo existed
                         if task.is_anchor and ref_img_path is None:
-                            verdict = CriticVerdict(
-                                target="image",
-                                passed=True,
-                                score=0.95,
-                                issues=[],
-                                suggested_fix="",
-                            )
+                            # No source for comparison, but never promote an unreadable image.
+                            _, width, height, _ = check_aspect_ratio_strict(Path(img_path), effective_default_ar)
+                            if not width or not height:
+                                unavailable_field = "path"
+                            else:
+                                verdict = CriticVerdict(target="image", passed=True, score=0.95)
                         else:
                             archetype = self._infer_task_archetype(task, cur_params)
                             sop_visual_spec = skill_bundle.merged_evaluation_policy.resolve_visual_spec(archetype)
@@ -826,6 +845,17 @@ class DAGReActOrchestrator:
                                     "Use surgical_edit or switch_strategy_to_vector."
                                 )
 
+                if unavailable_field:
+                    verdict = CriticVerdict(
+                        target="video" if cur_tool == "generate_video" else "image",
+                        passed=False,
+                        score=0.0,
+                        issues=[CriticIssue(
+                            code="MEDIA_FILE_UNAVAILABLE",
+                            field=unavailable_field,
+                            message="Media file required for verification is missing, empty or unreadable.",
+                        )],
+                    )
                 if verdict is None:
                     break
 
@@ -846,6 +876,14 @@ class DAGReActOrchestrator:
                 )
 
                 if verdict.passed:
+                    # Publish the anchor only after judging it against the previous reference.
+                    if task.is_anchor and verdict.target == "image":
+                        anchor_img_path = Path(result["path"])
+                    break
+
+                if unavailable_field:
+                    # A prompt repair cannot restore a missing local file.
+                    needs_human_review = True
                     break
 
                 for issue in verdict.issues:
