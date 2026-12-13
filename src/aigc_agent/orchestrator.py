@@ -615,12 +615,27 @@ class DAGReActOrchestrator:
 
         task_outputs: Dict[str, Dict[str, Any]] = {}
         task_verdicts: Dict[str, List[CriticVerdict]] = {}
+        blocked_tasks: Dict[str, List[str]] = {}
         needs_human_review = False
         ask_human_pending: Optional[Dict[str, Any]] = None
         anchor_img_path: Optional[Path] = ref_img_path
 
         async def _execute_task_with_verification(task: PlanTask) -> None:
             nonlocal needs_human_review, ask_human_pending, anchor_img_path
+            # Earlier layers have settled. Only the final verdict matters after repairs.
+            blockers = [
+                dep for dep in task.depends_on
+                if dep in blocked_tasks or (task_verdicts[dep] and not task_verdicts[dep][-1].passed)
+            ]
+            if blockers:
+                blocked_tasks[task.task_id] = blockers
+                log_event(
+                    f"blocked_{task.task_id}",
+                    "macro_gate",
+                    {"task_id": task.task_id, "blocked_by": blockers},
+                )
+                return
+
             max_retries = effective_max_corrections
             cur_params = resolve_template_refs(task.params, task_outputs)
             cur_params["_task_id"] = task.task_id
@@ -1034,6 +1049,7 @@ class DAGReActOrchestrator:
             "project_memory_writes": wm.project_memory_writes,
             "reference_ledger": [r.model_dump() for r in wm.reference_ledger],
             "plan": plan.model_dump(),
+            "blocked_tasks": blocked_tasks,
             "task_outputs": task_outputs,
             "task_verdicts": {
                 tid: [v.model_dump() for v in vs] for tid, vs in task_verdicts.items()

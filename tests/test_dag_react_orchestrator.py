@@ -347,3 +347,54 @@ def test_end_to_end_dag_with_autonomous_text_retry_and_track_b_to_a_strategy_swi
     assert (out_dir / "execution_plan.json").exists()
     assert (out_dir / "lineage.json").exists()
     assert (out_dir / "trace.json").exists()
+
+
+@pytest.mark.parametrize("action, attempts", [("abort_to_dlq", 1), ("refine_prompt", 3)])
+def test_failed_copy_blocks_only_its_descendants(tmp_path: Path, action: str, attempts: int) -> None:
+    class FailingCopyClient(_MockOpenLuxClient):
+        async def chat_json(self, messages: List[Dict[str, Any]], **kwargs: Any) -> Dict[str, Any]:
+            response = await super().chat_json(messages, **kwargs)
+            data = response["data"]
+            if "tasks" in data:
+                # The overlay only depends on the base, so blocking must propagate.
+                tasks = {t["task_id"]: t for t in data["tasks"]}
+                tasks["scene_vector"]["depends_on"] = ["scene_base"]
+                tasks["scene_vector"]["params"] = {"base_image_path": "{{scene_base.path}}", "headline_ko": "세트"}
+                # Keep an independent branch runnable in the same layer as the images.
+                for tid, parent in [("other", "curate_ref"), ("other_end", "other")]:
+                    data["tasks"].append(dict(tasks["curate_ref"], task_id=tid, depends_on=[parent]))
+            elif "ai_title_zh" in data:
+                data["ai_title_zh"] = "X-BG 哑光抓夹4件套"
+            elif "action" in data:
+                data["action"] = action
+            return response
+
+    client = FailingCopyClient()
+
+    async def run() -> Dict[str, Any]:
+        store = LongTermMemoryStore(tmp_path / "mem.db")
+        await store.init_schema()
+        orch = DAGReActOrchestrator(
+            client=client,  # type: ignore[arg-type]
+            skill_registry=SkillRegistry(REPO_ROOT / "skills"),
+            memory_store=store,
+        )
+        return await orch.execute_complex_prompt(
+            user_prompt="生成韩语文案及主图",
+            product_json_path=SAMPLE_JSON,
+            main_image_path=SAMPLE_IMG,
+            output_dir=tmp_path / "out",
+        )
+
+    summary = asyncio.run(run())
+    assert summary["needs_human_review"]
+    assert len(summary["task_verdicts"]["copy_fields"]) == attempts
+    assert summary["task_outputs"]["copy_fields"]["qc_passed"] is False
+    assert "other_end" in summary["task_outputs"]
+    assert client.image_calls == 0
+    assert summary["blocked_tasks"] == {
+        "hero_native": ["copy_fields"],
+        "scene_base": ["copy_fields"],
+        "scene_vector": ["scene_base"],
+    }
+    assert summary["blocked_tasks"].keys().isdisjoint(summary["task_outputs"])
