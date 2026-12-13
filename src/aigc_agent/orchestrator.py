@@ -1,12 +1,12 @@
 from __future__ import annotations
 
-import asyncio
 import json
 import os
 import time
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
+from ._async import gather_settled
 from .agents.item_agent import ItemUnderstandingAgent
 from .agents.profile_agent import UserProfileAgent
 from .agents.schemas import ItemUnderstandingResult, PersonalizationBrief, UserProfileResult
@@ -224,6 +224,7 @@ class DAGReActOrchestrator:
         project_ids: Optional[List[str]] = None,
         write_project_ids: Optional[List[str]] = None,
         auto_write_project_lesson: bool = False,
+        cost_accumulator: Optional[CostAccumulator] = None,
     ) -> Dict[str, Any]:
         t0 = time.monotonic()
         out_root = Path(output_dir).expanduser().resolve()
@@ -231,7 +232,7 @@ class DAGReActOrchestrator:
 
         trace: List[RunTraceEvent] = []
         lineage: List[LineageNode] = []
-        costs = CostAccumulator()
+        costs = cost_accumulator if cost_accumulator is not None else CostAccumulator()
         step = 0
 
         def log_event(phase: str, etype: Any, detail: Dict[str, Any]) -> None:
@@ -457,7 +458,7 @@ class DAGReActOrchestrator:
                     cost_accumulator=costs,
                 )
             keys = list(coros.keys())
-            results_25 = await asyncio.gather(*[coros[k] for k in keys])
+            results_25 = await gather_settled(*coros.values())
             res_map = dict(zip(keys, results_25))
             if "item" in res_map:
                 item_understanding_obj = res_map["item"]
@@ -989,7 +990,7 @@ class DAGReActOrchestrator:
                 "macro_gate",
                 {"stage": stage_idx, "parallel_tasks": [t.task_id for t in layer]},
             )
-            await asyncio.gather(*[_execute_task_with_verification(t) for t in layer])
+            await gather_settled(*(_execute_task_with_verification(t) for t in layer))
             if ask_human_pending is not None:
                 break
 

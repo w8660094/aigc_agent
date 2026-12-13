@@ -34,7 +34,7 @@ flowchart TB
     end
 
     subgraph L3["3. 编排、工具执行与批量调度层 (Orchestration & tools/)"]
-        Batch["异步多 SKU 批处理调度器<br/>batch_runner.py / run_batch.py<br/>断点续跑 + max_budget_usd 硬熔断 + DLQ"]
+        Batch["异步多 SKU 批处理调度器<br/>batch_runner.py / run_batch.py<br/>断点续跑 + max_budget_usd 启动前检查 + DLQ"]
         Orch["DAGReActOrchestrator & ThreadOrchestrator<br/>orchestrator.py + planner.py<br/>拓扑并行分层执行 + 有界 Micro-ReAct 自愈"]
         ToolReg["UnifiedToolRegistry 工具沙箱<br/>tools/registry.py (SkillPolicyGuard 强制校验)"]
 
@@ -203,7 +203,7 @@ sequenceDiagram
     end
 
     Orch-->>Batch: orchestrator_result.json + lineage.json + cost_summary
-    Batch->>Batch: 累加 spent_usd，若 >= max_budget_usd 熔断后续 SKU
+    Batch->>Batch: 启动新 SKU 前汇总成功、失败及运行中已记录的成本，达到预算则跳过后续 SKU
 ```
 
 ---

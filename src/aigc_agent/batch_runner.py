@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
@@ -10,6 +11,7 @@ from .orchestrator import DAGReActOrchestrator
 from .planner import ExecutionPlan
 from .runtime import DesignAgentRuntime
 from .schemas import TypographyMode, utc_now_iso
+from .tools.model_router import CostAccumulator
 
 
 @dataclass
@@ -37,7 +39,7 @@ class AsyncBatchRunner:
 
     Supports:
     - Primary mode (`orchestrator=DAGReActOrchestrator`): full Dynamic DAG + Multimodal SOP (Text/Image/Video) +
-      Harness Genome + Pluggable Auto-Judge + real-time USD budget cap.
+      Harness Genome + Pluggable Auto-Judge + USD admission limit based on recorded costs.
     - Legacy mode (`runtime=DesignAgentRuntime`): preserved for backward compatibility with existing callers.
     """
 
@@ -52,29 +54,31 @@ class AsyncBatchRunner:
     ) -> None:
         if orchestrator is None and runtime is None:
             raise ValueError("AsyncBatchRunner requires either `orchestrator` or `runtime`.")
+        if max_budget_usd is not None:
+            if not math.isfinite(max_budget_usd) or max_budget_usd < 0:
+                raise ValueError("max_budget_usd must be finite and non-negative.")
+            if orchestrator is None and max_budget_usd > 0:
+                raise ValueError("A positive max_budget_usd requires an orchestrator with cost tracking.")
         self.orchestrator = orchestrator
         self.runtime = runtime
+        self._checkpoint_name = "orchestrator_result.json" if orchestrator is not None else "ai_fields.json"
+        self._pending_name = f".{self._checkpoint_name}.pending"
         self.output_root = Path(output_root).expanduser().resolve()
         self.output_root.mkdir(parents=True, exist_ok=True)
         self.max_concurrency = max(1, max_concurrency)
         self.max_budget_usd = max_budget_usd
 
     def _is_already_passed(self, sku_out_dir: Path) -> bool:
-        orch_file = sku_out_dir / "orchestrator_result.json"
-        if orch_file.exists():
-            try:
-                data = json.loads(orch_file.read_text(encoding="utf-8"))
-                return data.get("status") == "completed" and data.get("needs_human_review") is False
-            except Exception:
-                return False
-        ai_fields_file = sku_out_dir / "ai_fields.json"
-        if not ai_fields_file.exists():
+        # An engine may write its result before its final persistence steps fail.
+        if (sku_out_dir / self._pending_name).exists():
             return False
         try:
-            data = json.loads(ai_fields_file.read_text(encoding="utf-8"))
-            return data.get("needs_human_review") is False
-        except Exception:
+            data = json.loads((sku_out_dir / self._checkpoint_name).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
             return False
+        if not isinstance(data, dict) or data.get("needs_human_review") is not False:
+            return False
+        return self.orchestrator is None or data.get("status") == "completed"
 
     async def run_batch(
         self,
@@ -90,34 +94,25 @@ class AsyncBatchRunner:
         enable_user_profiling: bool = False,
     ) -> Dict[str, Any]:
         sem = asyncio.Semaphore(self.max_concurrency)
-        budget_lock = asyncio.Lock()
         spent_usd = 0.0
         budget_halted = False
         started_at = utc_now_iso()
+        active: Dict[Path, CostAccumulator] = {}
 
-        async def _check_budget_ok() -> bool:
-            nonlocal budget_halted
-            if self.max_budget_usd is None:
-                return True
-            async with budget_lock:
-                if spent_usd >= self.max_budget_usd:
-                    budget_halted = True
-                    return False
-                return True
-
-        async def _add_spend(cost: float) -> None:
-            nonlocal spent_usd, budget_halted
-            async with budget_lock:
-                spent_usd = round(spent_usd + max(0.0, float(cost)), 6)
-                if self.max_budget_usd is not None and spent_usd >= self.max_budget_usd:
-                    budget_halted = True
-
-        async def _process_one(item: BatchSKUItem) -> Dict[str, Any]:
+        # Validate the whole batch before starting any billable work.
+        destinations: Dict[Path, BatchSKUItem] = {}
+        for item in items:
             if not item.sku_id or "/" in item.sku_id or "\\" in item.sku_id or item.sku_id in (".", ".."):
                 raise ValueError(f"Unsafe sku_id for batch output directory: '{item.sku_id}'")
             sku_dir = (self.output_root / item.sku_id).resolve()
             if sku_dir.parent != self.output_root:
                 raise ValueError(f"Unsafe sku_id path traversal detected: '{item.sku_id}'")
+            if sku_dir in destinations:
+                raise ValueError(f"Duplicate SKU output directory: '{item.sku_id}'")
+            destinations[sku_dir] = item
+
+        async def _process_one(sku_dir: Path, item: BatchSKUItem) -> Dict[str, Any]:
+            nonlocal spent_usd, budget_halted
             if not force and self._is_already_passed(sku_dir):
                 return {
                     "sku_id": item.sku_id,
@@ -126,14 +121,23 @@ class AsyncBatchRunner:
                     "output_dir": str(sku_dir),
                 }
             async with sem:
-                if not await _check_budget_ok():
+                # No await between admission and registration on this event loop.
+                if self.max_budget_usd is not None:
+                    recorded = spent_usd + sum(c.total_cost_usd for c in active.values())
+                    budget_halted = round(recorded, 6) >= self.max_budget_usd
+                if budget_halted:
                     return {
                         "sku_id": item.sku_id,
                         "status": "skipped_budget_cap",
                         "cost_usd": 0.0,
                         "output_dir": str(sku_dir),
                     }
+                costs = CostAccumulator()
+                active[sku_dir] = costs
+                pending = sku_dir / self._pending_name
                 try:
+                    sku_dir.mkdir(parents=True, exist_ok=True)
+                    pending.touch()
                     if self.orchestrator is not None:
                         plan = plan_builder(item) if plan_builder is not None else None
                         prompt = item.user_prompt or user_prompt
@@ -143,61 +147,77 @@ class AsyncBatchRunner:
                             main_image_path=item.main_image_path,
                             output_dir=sku_dir,
                             prebuilt_plan=plan,
+                            cost_accumulator=costs,
                             enable_progressive_routing=enable_progressive_routing,
                             user_context=item.user_context,
                             target_segment_id=item.target_segment_id,
                             enable_item_understanding=enable_item_understanding,
                             enable_user_profiling=enable_user_profiling,
                         )
-                        sku_cost = float((res_dict.get("cost_summary") or {}).get("total_cost_usd", 0.0))
-                        await _add_spend(sku_cost)
-                        dlq = bool(res_dict.get("needs_human_review", False))
+                        # Use the same ledger on success and failure. A returned
+                        # summary can also report costs from a custom orchestrator.
+                        reported = float((res_dict.get("cost_summary") or {}).get("total_cost_usd", 0.0))
+                        if not math.isfinite(reported) or reported < 0:
+                            raise ValueError("Invalid total_cost_usd in orchestrator result")
+                        costs.total_cost_usd = max(costs.total_cost_usd, reported)
+                        completed = res_dict.get("status") == "completed"
+                        dlq = not completed or res_dict.get("needs_human_review") is not False
                         final_verdicts = [
                             vs[-1] for vs in (res_dict.get("task_verdicts") or {}).values() if vs
                         ]
-                        return {
+                        record = {
                             "sku_id": item.sku_id,
                             "product_key": res_dict.get("product_key", item.sku_id),
                             "status": "dlq_needs_review" if dlq else "passed",
-                            "cost_usd": round(sku_cost, 6),
+                            "cost_usd": round(costs.total_cost_usd, 6),
                             "active_skills": res_dict.get("active_skills") or [],
                             "harness_genome_id": res_dict.get("harness_genome_id"),
                             "min_qc_score": min((float(v.get("score", 0.0)) for v in final_verdicts), default=1.0),
                             "output_dir": str(sku_dir),
                         }
-
-                    # Legacy DesignAgentRuntime path (preserved for backward compatibility)
-                    assert self.runtime is not None
-                    res = await self.runtime.run_product_enrichment(
-                        product_json_path=item.product_json_path,
-                        main_image_path=item.main_image_path,
-                        output_dir=sku_dir,
-                        typography_mode=typography_mode,
-                        generate_images=generate_images,
-                        generate_video=generate_video,
-                    )
-                    ai_data = json.loads((sku_dir / "ai_fields.json").read_text(encoding="utf-8"))
-                    dlq = bool(ai_data.get("needs_human_review", False))
-                    return {
-                        "sku_id": item.sku_id,
-                        "product_key": res.product_key,
-                        "status": "dlq_needs_review" if dlq else "passed",
-                        "cost_usd": 0.0,
-                        "output_dir": str(sku_dir),
-                        "images": len(res.generated_images),
-                        "videos": len(res.generated_videos),
-                        "min_qc_score": min((v.score for v in res.critic_verdicts), default=0.0),
-                    }
+                    else:
+                        # Legacy DesignAgentRuntime path (preserved for backward compatibility)
+                        assert self.runtime is not None
+                        res = await self.runtime.run_product_enrichment(
+                            product_json_path=item.product_json_path,
+                            main_image_path=item.main_image_path,
+                            output_dir=sku_dir,
+                            typography_mode=typography_mode,
+                            generate_images=generate_images,
+                            generate_video=generate_video,
+                        )
+                        ai_data = json.loads((sku_dir / "ai_fields.json").read_text(encoding="utf-8"))
+                        completed = True
+                        dlq = ai_data.get("needs_human_review") is not False
+                        record = {
+                            "sku_id": item.sku_id,
+                            "product_key": res.product_key,
+                            "status": "dlq_needs_review" if dlq else "passed",
+                            "cost_usd": 0.0,
+                            "output_dir": str(sku_dir),
+                            "images": len(res.generated_images),
+                            "videos": len(res.generated_videos),
+                            "min_qc_score": min((v.score for v in res.critic_verdicts), default=0.0),
+                        }
+                    # A completed DLQ item can still be approved in the review console.
+                    if completed:
+                        pending.unlink()
+                    return record
                 except Exception as exc:
                     return {
                         "sku_id": item.sku_id,
                         "status": "failed",
-                        "cost_usd": 0.0,
+                        "cost_usd": round(costs.total_cost_usd, 6),
                         "error": f"{type(exc).__name__}: {exc}",
                         "output_dir": str(sku_dir),
                     }
+                finally:
+                    del active[sku_dir]
+                    spent_usd = round(spent_usd + costs.total_cost_usd, 6)
+                    if self.max_budget_usd is not None and spent_usd >= self.max_budget_usd:
+                        budget_halted = True
 
-        records = list(await asyncio.gather(*[_process_one(it) for it in items]))
+        records = await asyncio.gather(*(_process_one(path, item) for path, item in destinations.items()))
         summary = {
             "engine": "DAGReActOrchestrator" if self.orchestrator is not None else "DesignAgentRuntime",
             "started_at": started_at,
