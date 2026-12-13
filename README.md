@@ -152,10 +152,11 @@ flowchart LR
 - **离线 SOP 编译器**：`SOPCompiler`（`scripts/import_sop.py`）将人工编写的业务 SOP 文档自动编译为可落盘的 `SKILL.md` 并执行双向 Schema 校验，同时显式标注无法纯声明式表达、需工程侧接入自定义算子的规则（`unmappable_rules`）。
 - **渐进式路由与最小权限组合**：`ProgressiveSkillRouter` 按品类锁定合规锚点并按需叠加活动/风格 Skill；`compose_skills()` 自动对多 Skill 执行权限交集与最严合规并集。
 
-### 2. 多模态动态 DAG 编排与受控 ReAct 自愈
-- **统一工具注册中心（`UnifiedToolRegistry`）**：内置 Coupang 评论清洗/去重/PII 脱敏/主题聚类工具 `preprocess_reviews`、通用 SOP 文本生成 `generate_text_artifact`、参考图清点 `curate_references`、文生图/图生图 `generate_image`、局部精修 `touch_edit`、避让前景矢量韩文排版 `render_vector_overlay`、语义 OCR 局部改字 `semantic_ocr_text_edit` 及 I2V 静音视频生成 `generate_video`（自动 `ffmpeg -an` 剥离音轨），支持扩展 ComfyUI 与小模型微服务。
+### 2. 多模态动态 DAG 编排、OpenAI 协议兼容与受控 ReAct 自愈
+- **统一工具注册中心（`UnifiedToolRegistry`）**：内置 Coupang 评论清洗/去重/PII 脱敏/主题聚类工具 `preprocess_reviews`、通用 SOP 文本生成 `generate_text_artifact`、参考图清点 `curate_references`、文生图/图生图 `generate_image`、局部精修 `touch_edit`、避让前景矢量韩文排版 `render_vector_overlay`、语义 OCR 局部改字 `semantic_ocr_text_edit`、渐进式技能加载 `load_skill`、知识库查询 `kb_search`/`kb_describe_table`、项目记忆读写 `project_memory_read`/`project_memory_write` 及 I2V 静音视频生成 `generate_video`（自动 `ffmpeg -an` 剥离音轨），支持扩展 ComfyUI 与小模型微服务。
+- **Tools & Skills 全链路兼容 OpenAI API 格式**：支持直接以标准 OpenAI `{"type": "function", "function": {"name", "description", "parameters"}}` 注册工具（`register_openai_tool`）与技能（`register_openai_skill`）；自动内联展开 Pydantic `$defs`/`$ref` 并按 `SkillPolicyGuard` 导出 `tools` 数组（含渐进式 `load_skill`），提供 `execute_openai_tool_call` 与多轮 `run_openai_tool_loop`，并支持通过 `USE_OPENAI_TOOL_CALLING=true` 让技能路由、DAG 规划与 ReAct 修复走原生函数调用。
 - **拓扑并行与有界自愈**：`DAGReActOrchestrator` 按依赖分层并行执行任务；质检未通过时由 `ReActDecisionAgent` 在重试上限内自主选择 `refine_prompt`、`surgical_edit`、`switch_strategy_to_vector`、`switch_model` 或转入人工复核队列（DLQ）。
-- **多模型动态路由与记账**：`ModelCatalogRouter` 结合能力指纹与 Pareto 路由覆盖，覆盖文本、图像与 I2V 视频模型（Seedance 2.5 / Wan 2.6 I2V），由 `CostAccumulator` 实时计量单步成本。
+- **多端点模型路由与内部 Qwen 3.5（`cfm`）原生兼容**：`OpenLuxClient` 支持按模型独立路由到多个 OpenAI 兼容端点（`OpenAIProviderEndpoint`），可将 Planner（`PLANNER_MODEL`）、文本生成（`TEXT_LLM_MODEL`）与文本质检（`TEXT_JUDGE_MODEL`）配置为内部基于 Qwen 3.5 部署的 `cfm` API（支持纯 `cfm` 免 `OPENLUX_API_KEY` 启动、`CFM_SERVED_MODEL`、`CFM_ENABLE_THINKING`、`CFM_SUPPORTS_VISION`、`<think>` 思考块隔离、`response_format`/`tool_choice`/`tools` 400/422 渐进降级与 Qwen `<tool_call>` 解析）；同时保留图像与 I2V 视频模型（Seedance 2.5 / Wan 2.6 I2V）动态路由与 `CostAccumulator` 实时记账。
 
 ### 3. 三模态可插拔分层 Auto-Judge（Immutable Judge）
 文本、图像、视频三大评估引擎采用统一的角色分类（`hard_veto` / `weighted_scorer` / `advisory` / `tiebreaker`）与成本分层短路机制（低层一票否决命中即刻短路，不消耗后续大模型调用）：
@@ -185,7 +186,14 @@ flowchart LR
   2. **执行期按需查询工具**：`UnifiedToolRegistry` 内置 \$0 工具 `kb_search` 与 `kb_describe_table`，支持 DAG 按需查表结构与业务规范并自动注入下游生成 Guard；
   3. **全链路引用审计**：每次检索自动写入 `WorkingMemory.kb_citations`、`trace.json`（`kb_lookup` 事件）与 `orchestrator_result.json`。
 
-### 7. 高并发批处理与预算熔断
+### 7. 多项目记忆、全层明文视图与双向同步（`memory/`）
+- **多项目同时读/写与权限隔离（`ProjectMemoryStore`）**：支持在单次请求或会话中同时读取多个项目（`project_ids` 按左→右「通用→具体」顺序自动解决同 `memory_key` 冲突并记录覆盖审计），并支持原子写入 1..N 个目标项目，通过 `write_project_ids` 严格隔离只读父项目防止越权污染。
+- **全层明文 Markdown 视图 & 双向同步**：
+  - 项目记忆在 `data/project_memories/<project_id>/` 下自动维护 `MEMORY.md` 索引 + `entries/<slug>.md`（YAML Frontmatter + 正文）+ `archived/` 目录，人工直接修改或拖入 `.md` 文件会在下次读取时自动同步回 SQLite 并递增版本号；
+  - L2 语义记忆与 L3 情景案例自动导出明文视图 `data/memory_views/SEMANTIC_MEMORY.md` 与 `EPISODIC_CASES.md`；
+  - `review_console.py` 内置「**记忆中心 (Memory)**」页面及 `/api/memories/*` 接口，支持在线查看明文、多项目写入、归档与合并召回测试。
+
+### 8. 高并发批处理与预算熔断
 - `AsyncBatchRunner`（`scripts/run_batch.py`）基于 `DAGReActOrchestrator` 运行多 SKU Coupang 批次，内置并发信号量、已通过 SKU 断点续跑（`skipped_passed`）以及硬美元预算熔断器（`--max-budget-usd`，触发后剩余任务标记 `skipped_budget_cap`）。
 
 ---
@@ -208,7 +216,7 @@ aigc_agent/
 │   ├── orchestrator.py              # DAGReActOrchestrator 与 ThreadOrchestrator
 │   ├── batch_runner.py              # 多 SKU 异步批处理、断点续跑与预算熔断
 │   ├── runtime.py                   # 单品运行器（兼容层）
-│   ├── review_console.py            # 轻量 Web 审校台（可选）
+│   ├── review_console.py            # 轻量 Web 审校台、Harness 治理与记忆中心 (/api/memories/*)
 │   ├── judge/                       # 独立三模态可插拔 Auto-Judge 子系统
 │   │   ├── operators.py             # 视觉算子注册与成本分层短路管线
 │   │   ├── l1_operators.py          # 文本 & 视觉 L1 轻量算子包（AC词库/语义去重/负面覆盖/曝光/NSFW）
@@ -218,18 +226,19 @@ aigc_agent/
 │   │   ├── critics.py               # 确定性文本核验、OCR 语义差异检测与底层校验
 │   │   ├── video_critic.py          # FFmpeg 静音剥离、5 帧 Contact Sheet 与帧间漂移
 │   │   └── text_eval_suite.py       # Coupang 文本黄金校准评测集
-│   ├── tools/                       # 工具沙箱、排版渲染、模型路由与多模态网关
-│   │   ├── registry.py              # UnifiedToolRegistry（preprocess_reviews / text / image / video）
-│   │   ├── model_router.py          # 文本 / 图像 / I2V 视频多模型路由与 CostAccumulator
-│   │   ├── media_gateway.py         # OpenLux 多模态网关与 ComfyUI / SmallModel 执行器
+│   ├── tools/                       # 工具沙箱、OpenAI 工具协议、模型路由与多模态网关
+│   │   ├── registry.py              # UnifiedToolRegistry（OpenAI tools 注册/导出/多轮 Loop + 内置全套工具）
+│   │   ├── model_router.py          # 文本(含 cfm) / 图像 / I2V 视频多模型路由与 CostAccumulator
+│   │   ├── media_gateway.py         # OpenAI 兼容多端点网关（OpenLux + 内部 Qwen 3.5 cfm）与 ComfyUI/SmallModel
 │   │   └── vector_layout.py         # Track A 避让前景 Mask 韩文矢量排版引擎
-│   ├── memory/                      # 四层记忆与多轮会话状态管理
-│   │   ├── store.py                 # WorkingMemory 与 SQLite LongTermMemoryStore（L2/L3/L4）
+│   ├── memory/                      # 记忆存储、多项目明文记忆与多轮会话状态管理
+│   │   ├── store.py                 # WorkingMemory 与 SQLite LongTermMemoryStore（L2/L3 明文自动导出）
+│   │   ├── project_memory.py        # ProjectMemoryStore（多项目并发读写、优先级覆盖与 entries/*.md 双向同步）
 │   │   └── session.py               # ThreadSessionStore、ask_human 挂起恢复与 SSE 事件总线
 │   ├── sop/                         # 业务 SOP 契约、编译与 Skill 引擎
 │   │   ├── spec.py                  # 统一多模态评估契约（Text / Image / Video）与最严并集合并
 │   │   ├── compiler.py              # 人工 SOP 文档 -> SKILL.md 离线编译器
-│   │   ├── skill_engine.py          # 渐进式 Skill 路由、组合与 SkillPolicyGuard 沙箱
+│   │   ├── skill_engine.py          # 渐进式 Skill 路由、OpenAI Skill 注册/导出与 SkillPolicyGuard 沙箱
 │   │   └── skill_evolver.py         # L4 离线 Skill 演进与 Diff 审批
 │   ├── harness/                     # Harness 演进、评测探针与底模升级适配
 │   │   ├── genome.py                # 不可变内核 + 可剪枝 Crutch + DGM Pareto Archive
@@ -238,25 +247,46 @@ aigc_agent/
 │   │   └── rsi_proposer.py          # GEPA 轨迹去噪与 Harness 演进提案器
 │   ├── agents/                      # 商品理解与用户画像个性化代理
 │   │   ├── schemas.py               # ItemUnderstandingResult / CandidateAudienceSegment / UserProfileResult / PersonalizationBrief
-│   │   ├── item_agent.py            # ItemUnderstandingAgent（卖点提纯 + 候选目标人群产出）
+│   │   ├── item_agent.py            # ItemUnderstandingAgent（卖点提纯 + 候选目标人群产出，支持纯文本降级）
 │   │   └── profile_agent.py         # UserProfileAgent（用户兴趣画像 + 人群/商品对齐条件化）
 │   └── kb/                          # 企业知识库与数据目录引擎
 │       ├── schemas.py               # DataColumnSpec / DataTableSpec / KnowledgeDoc / KBSearchHit
 │       └── store.py                 # KnowledgeBaseRegistry（渐进式索引 / 中韩英双语检索 / 按角色召回）
-├── scripts/                         # 命令行入口（批处理、SOP 编译、校准、模型适配等）
-└── tests/                           # 50 项离线单元测试与端到端回归测试
+├── scripts/                         # 命令行入口（批处理、SOP 编译、审校台、校准、模型适配等）
+└── tests/                           # 96 项离线单元测试与端到端回归测试（零外部 API / 零 unittest.mock）
 ```
 
 ---
 
-## 环境安装
+## 环境安装与模型配置
 
 要求 Python `>= 3.9`：
 
 ```bash
-cp .env.example .env  # 配置 OPENLUX_API_KEY 及默认模型
+cp .env.example .env
 python3 -m venv .venv
 .venv/bin/pip install --no-build-isolation --no-deps -e ".[dev]"
+```
+
+### 接入内部 Qwen 3.5（`cfm`）与分角色模型配置
+
+在 `.env` 中可将 Planner、文本生成与文本质检独立指向内部 `cfm` OpenAI 兼容服务（支持与 OpenLux 图像/视频模型混用，也支持纯 `cfm` 免 `OPENLUX_API_KEY` 启动）：
+
+```dotenv
+# 内部 Qwen 3.5 部署的 cfm API
+CFM_BASE_URL=http://your-internal-cfm-host:8000/v1
+CFM_API_KEY=                       # 内部免鉴权可留空
+CFM_MODEL=cfm
+CFM_SERVED_MODEL=cfm               # 若服务端 --served-model-name 不同可覆盖
+CFM_ENABLE_THINKING=false          # 控制 Qwen 3.5 chat_template_kwargs.enable_thinking
+CFM_SUPPORTS_VISION=false          # 若为多模态 VL 版本设为 true
+
+# 分角色模型绑定（支持按需分别指定）
+PLANNER_MODEL=cfm
+TEXT_LLM_MODEL=cfm
+TEXT_JUDGE_MODEL=cfm
+USE_OPENAI_TOOL_CALLING=true       # 开启 OpenAI 原生 tools / tool_choice 路由与规划
+LLM_FALLBACK_MODELS=               # 留空禁止跨网回退外部模型
 ```
 
 ---
@@ -268,18 +298,24 @@ python3 -m venv .venv
 .venv/bin/pytest -v
 ```
 
-### 2. 编译业务 SOP 为声明式 `SKILL.md`
+### 2. 启动轻量审校台与记忆中心（Web Console）
+```bash
+.venv/bin/python scripts/run_review_console.py --host 127.0.0.1 --port 8787
+```
+
+### 3. 编译业务 SOP 为声明式 `SKILL.md`
 ```bash
 .venv/bin/python scripts/import_sop.py \
   --sop-file path/to/business_sop.md \
   --skill-name sop-my-category \
-  --skills-root skills
+  --skills-root skills \
+  --llm-model cfm
 ```
 
-### 3. 单商品多模态执行与多 SKU 批量生产
+### 4. 单商品多模态执行与多 SKU 批量生产
 ```bash
-# 单条复杂需求动态 DAG 执行
-.venv/bin/python scripts/run_complex_prompt.py
+# 单条复杂需求动态 DAG 执行（可选 --planner-model / --text-model / --use-openai-tool-calling）
+.venv/bin/python scripts/run_complex_prompt.py --planner-model cfm --text-model cfm
 
 # 多 SKU Coupang 批处理（启用 L1 算子 + 断点续跑 + 硬预算熔断）
 .venv/bin/python scripts/run_batch.py \
@@ -289,7 +325,7 @@ python3 -m venv .venv
   --max-budget-usd 5.0
 ```
 
-### 4. Auto-Judge 离线黄金集校准
+### 5. Auto-Judge 离线黄金集校准
 ```bash
 # 图像 Auto-Judge 校准（15 张人工核验样本）
 .venv/bin/python scripts/calibrate_auto_judge.py
@@ -298,7 +334,7 @@ python3 -m venv .venv
 .venv/bin/python scripts/calibrate_text_auto_judge.py --with-l1
 ```
 
-### 5. 底模升级适配与 Harness 离线演进
+### 6. 底模升级适配与 Harness 离线演进
 ```bash
 # 新底模能力画像、Pareto 路由更新与过时拐杖剪枝
 .venv/bin/python scripts/adapt_new_model.py \
