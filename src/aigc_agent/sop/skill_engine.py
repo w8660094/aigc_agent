@@ -5,7 +5,7 @@ import json
 import os
 import re
 from pathlib import Path
-from typing import Any, Dict, List, Literal, Optional, Set, Tuple
+from typing import Any, Dict, List, Literal, Optional, Set, Tuple, Union
 
 import yaml
 from pydantic import BaseModel, Field
@@ -24,9 +24,19 @@ def _to_openai_fn_name(raw_name: str, prefix: str = "") -> str:
     return full[:64]
 
 
+PrereadPaths = Union[str, List[str]]
+
+
+def preread_paths(value: Optional[PrereadPaths]) -> List[str]:
+    """Accept legacy single paths and composed requirements in declaration order."""
+    if not value:
+        return []
+    return [value] if isinstance(value, str) else value
+
+
 class ToolPolicy(BaseModel):
     allowed_tools: List[str] = Field(default_factory=list)
-    mandatory_prereads: Dict[str, str] = Field(default_factory=dict)
+    mandatory_prereads: Dict[str, PrereadPaths] = Field(default_factory=dict)
     enforcement: str = "enforce"  # enforce | warn
     mode: str = "restrict"        # restrict | permissive
     max_parallel_media: int = 5
@@ -189,9 +199,17 @@ def compose_skills(
         merged_mode = "permissive"
 
     # 2. mandatory_prereads: UNION
-    merged_prereads: Dict[str, str] = {}
-    for s in all_skills:
-        merged_prereads.update(s.tool_policy.mandatory_prereads)
+    paths_by_tool: Dict[str, List[str]] = {}
+    for skill in all_skills:
+        for tool, requirement in skill.tool_policy.mandatory_prereads.items():
+            paths = paths_by_tool.setdefault(tool, [])
+            for path in preread_paths(requirement):
+                if path and path not in paths:
+                    paths.append(path)
+    merged_prereads = {
+        tool: paths[0] if len(paths) == 1 else paths
+        for tool, paths in paths_by_tool.items() if paths
+    }
 
     # 3. strictest resource bounds: MIN
     max_par = min(s.tool_policy.max_parallel_media for s in all_skills)
@@ -660,8 +678,8 @@ class SkillPolicyGuard:
                 raise ToolPolicyViolation(
                     f"Tool '{tool_name}' blocked by skill '{self.skill.name}' tool_policy.allowed_tools={policy.allowed_tools}"
                 )
-        required_ref = policy.mandatory_prereads.get(tool_name)
-        if required_ref and required_ref not in self.read_files:
-            raise ToolPolicyViolation(
-                f"Tool '{tool_name}' requires mandatory pre-read of '{required_ref}' via read_skill_file first."
-            )
+        for required_ref in preread_paths(policy.mandatory_prereads.get(tool_name)):
+            if required_ref not in self.read_files:
+                raise ToolPolicyViolation(
+                    f"Tool '{tool_name}' requires mandatory pre-read of '{required_ref}' via read_skill_file first."
+                )
