@@ -93,7 +93,7 @@ class DAGReActOrchestrator:
         video_judge_registrar: Optional[Callable[[VideoAutoJudgeEngine], None]] = None,
         kb_registry: Optional[KnowledgeBaseRegistry] = None,
         project_memory: Optional[ProjectMemoryStore] = None,
-        use_openai_tool_calling: bool = False,
+        use_openai_tool_calling: Optional[bool] = None,
     ) -> None:
         self.client = client
         self.skills = skill_registry
@@ -119,7 +119,10 @@ class DAGReActOrchestrator:
         )
         self.vlm_model = vlm_model
         self.image_model = image_model
-        self.use_openai_tool_calling = use_openai_tool_calling
+        if use_openai_tool_calling is None:
+            env_tc = (os.getenv("USE_OPENAI_TOOL_CALLING") or "").strip().lower()
+            use_openai_tool_calling = env_tc in ("1", "true", "yes", "on")
+        self.use_openai_tool_calling = bool(use_openai_tool_calling)
         self.fallback_image_models = fallback_image_models or [
             "gpt-image-2.6-sunburst",
             "gemini-nano-banana-2.1",

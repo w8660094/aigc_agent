@@ -112,14 +112,72 @@ def _parse_shorthand_param_spec(spec: Any) -> tuple[Dict[str, Any], bool]:
     return prop, is_required
 
 
+def inline_openai_json_schema(schema: Dict[str, Any]) -> Dict[str, Any]:
+    """Dereference Pydantic `$defs`/`$ref` and simplify `anyOf: [T, null]` for strict OpenAI/vLLM/Qwen 3.5 tools."""
+    if not isinstance(schema, dict):
+        return {"type": "object", "properties": {}, "required": []}
+    defs: Dict[str, Any] = {}
+    for k in ("$defs", "definitions"):
+        if isinstance(schema.get(k), dict):
+            defs.update(schema[k])
+
+    def _resolve(node: Any, seen_refs: frozenset[str]) -> Any:
+        if isinstance(node, list):
+            return [_resolve(item, seen_refs) for item in node]
+        if not isinstance(node, dict):
+            return node
+        if "$ref" in node and isinstance(node["$ref"], str):
+            ref = node["$ref"]
+            ref_name = ref.split("/")[-1]
+            if ref_name in defs and ref_name not in seen_refs:
+                resolved = _resolve(defs[ref_name], seen_refs | {ref_name})
+                if isinstance(resolved, dict):
+                    merged = dict(resolved)
+                    for extra_k, extra_v in node.items():
+                        if extra_k != "$ref" and extra_k not in merged:
+                            merged[extra_k] = _resolve(extra_v, seen_refs)
+                    return merged
+            return {"type": "object"}
+
+        # Simplify Pydantic Optional[T] -> `anyOf: [T, {"type": "null"}]` into clean T schema
+        if "anyOf" in node and isinstance(node["anyOf"], list):
+            non_null = [
+                opt for opt in node["anyOf"]
+                if not (isinstance(opt, dict) and opt.get("type") == "null")
+            ]
+            if len(non_null) == 1:
+                base = _resolve(non_null[0], seen_refs)
+                if isinstance(base, dict):
+                    out_opt = dict(base)
+                    for extra_k, extra_v in node.items():
+                        if extra_k not in ("anyOf", "title") and extra_k not in out_opt:
+                            out_opt[extra_k] = _resolve(extra_v, seen_refs)
+                    return out_opt
+
+        out: Dict[str, Any] = {}
+        for k, v in node.items():
+            if k in ("$defs", "definitions", "title"):
+                continue
+            out[k] = _resolve(v, seen_refs)
+        return out
+
+    result = _resolve(schema, frozenset())
+    if not isinstance(result, dict):
+        return {"type": "object", "properties": {}, "required": []}
+    if "type" not in result and "properties" in result:
+        result["type"] = "object"
+    if result.get("type") == "object":
+        result.setdefault("properties", {})
+        result.setdefault("required", [])
+    return result
+
+
 def normalize_openai_parameters_schema(schema: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     """Ensure any tool parameter dict is a valid OpenAI Chat Completions JSON Schema object."""
     if not schema:
         return {"type": "object", "properties": {}, "required": []}
     if schema.get("type") == "object" and isinstance(schema.get("properties"), dict):
-        out = dict(schema)
-        out.setdefault("required", [])
-        return out
+        return inline_openai_json_schema(schema)
 
     props: Dict[str, Any] = {}
     required: List[str] = []

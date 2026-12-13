@@ -35,6 +35,7 @@ extended:
   tool_policy:
     allowed_tools:
       - "read_skill_file"
+      - "load_skill"
       - "kb_search"
       - "kb_describe_table"
       - "project_memory_read"

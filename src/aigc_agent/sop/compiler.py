@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 from pathlib import Path
 from typing import Any, Dict, List, Literal, Optional
@@ -15,6 +16,7 @@ from .spec import SOPEvaluationPolicy, TextTaskEvalSpec, VisualEvalSpec
 
 DEFAULT_SOP_TOOLS: List[str] = [
     "read_skill_file",
+    "load_skill",
     "kb_search",
     "kb_describe_table",
     "project_memory_read",
@@ -125,7 +127,14 @@ class SOPCompiler:
 
     def __init__(self, client: OpenLuxClient, llm_model: Optional[str] = None) -> None:
         self.client = client
-        self.llm_model = llm_model
+        cfm_default = (os.getenv("CFM_MODEL") or "cfm").strip() if (os.getenv("CFM_BASE_URL") or "").strip() else None
+        self.llm_model = (
+            llm_model
+            or (os.getenv("PLANNER_MODEL") or "").strip()
+            or (os.getenv("TEXT_LLM_MODEL") or "").strip()
+            or (os.getenv("DEFAULT_LLM_MODEL") or "").strip()
+            or cfm_default
+        )
 
     async def compile_sop_document(
         self,

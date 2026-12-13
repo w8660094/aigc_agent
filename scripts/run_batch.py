@@ -37,6 +37,9 @@ async def main() -> None:
         help="Enable/disable L1 Coupang text & visual Judge operators (--no-with-l1-judges to disable)",
     )
     parser.add_argument("--force", action="store_true", help="Re-run even if SKU already passed")
+    parser.add_argument("--planner-model", default=None, help="Optional Planner/Router model override (e.g. 'cfm')")
+    parser.add_argument("--text-model", default=None, help="Optional Text generation model override (e.g. 'cfm')")
+    parser.add_argument("--use-openai-tool-calling", action="store_true", default=None)
     args = parser.parse_args()
 
     items = discover_product_packs(args.packs_root)
@@ -54,10 +57,13 @@ async def main() -> None:
         client=OpenLuxClient(),
         skill_registry=SkillRegistry(REPO_ROOT / "skills"),
         memory_store=memory,
+        planner_model=args.planner_model,
+        text_model=args.text_model,
         harness_archive=archive,
         judge_registrar=register_default_l1_visual_operators if args.with_l1_judges else None,
         text_judge_registrar=register_default_l1_text_operators if args.with_l1_judges else None,
         kb_registry=kb,
+        use_openai_tool_calling=args.use_openai_tool_calling,
     )
     runner = AsyncBatchRunner(
         orchestrator=orch,

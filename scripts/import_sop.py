@@ -32,6 +32,7 @@ async def _main() -> None:
         help="Target skills directory where `<skill-name>/SKILL.md` will be written and validated.",
     )
     parser.add_argument("--version", default="1.0.0", help="Semantic version for the compiled SKILL.md.")
+    parser.add_argument("--llm-model", default=None, help="Optional LLM model override (e.g. 'cfm').")
     args = parser.parse_args()
 
     sop_path = Path(args.sop_file).expanduser().resolve()
@@ -40,7 +41,7 @@ async def _main() -> None:
     raw_sop = sop_path.read_text(encoding="utf-8")
 
     client = OpenLuxClient()
-    compiler = SOPCompiler(client)
+    compiler = SOPCompiler(client, llm_model=args.llm_model)
     result = await compiler.compile_and_write_skill(
         raw_sop_text=raw_sop,
         skills_root=args.skills_root,

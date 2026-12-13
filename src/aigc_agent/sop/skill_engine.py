@@ -561,12 +561,14 @@ class ProgressiveSkillRouter:
         )
         try:
             if self.use_openai_tool_calling and hasattr(self.client, "chat_completion"):
+                from ..tools.registry import inline_openai_json_schema
+
                 select_tool = {
                     "type": "function",
                     "function": {
                         "name": "select_skills",
                         "description": "Select the primary category skill and 0..2 complementary overlay skills.",
-                        "parameters": SkillRoutingDecision.model_json_schema(),
+                        "parameters": inline_openai_json_schema(SkillRoutingDecision.model_json_schema()),
                     },
                 }
                 res = await self.client.chat_json(

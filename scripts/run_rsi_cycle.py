@@ -27,6 +27,7 @@ async def main() -> None:
     parser.add_argument("--min-positive", type=int, default=3)
     parser.add_argument("--only-genome-id", default=None, help="Optionally scan only runs produced by this genome ID")
     parser.add_argument("--no-dedup", action="store_true", help="Disable archive failure-code deduplication")
+    parser.add_argument("--llm-model", default=None, help="Optional LLM model override (e.g. 'cfm')")
     args = parser.parse_args()
 
     curator = GEPATraceCurator()
@@ -49,6 +50,7 @@ async def main() -> None:
             skills_root=REPO_ROOT / "skills",
             sample_product_json=SAMPLE_JSON,
             sample_image=SAMPLE_IMG,
+            llm_model=args.llm_model,
         )
         proposed = await proposer.propose_additive_evolution(
             args.outputs_root,

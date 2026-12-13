@@ -207,6 +207,7 @@ class OpenAIProviderEndpoint(BaseModel):
     model_prefixes: List[str] = Field(default_factory=list)
     supports_response_format: bool = True
     supports_tools: bool = True
+    supports_vision: bool = False
     enable_thinking: Optional[bool] = Field(
         default=None,
         description="Optional Qwen 3 / 3.5 thinking mode toggle sent via `chat_template_kwargs.enable_thinking`.",
@@ -277,6 +278,7 @@ class OpenLuxClient:
                 except json.JSONDecodeError:
                     cfm_extra = {}
             supp_rf = _parse_optional_bool_env("CFM_SUPPORTS_RESPONSE_FORMAT")
+            supp_vis = _parse_optional_bool_env("CFM_SUPPORTS_VISION")
             self.register_cfm_provider(
                 base_url=cfm_base,
                 api_key=(os.getenv("CFM_API_KEY") or "").strip(),
@@ -284,6 +286,7 @@ class OpenLuxClient:
                 served_model=cfm_served,
                 enable_thinking=_parse_optional_bool_env("CFM_ENABLE_THINKING"),
                 supports_response_format=True if supp_rf is None else supp_rf,
+                supports_vision=bool(supp_vis) if supp_vis is not None else False,
                 extra_body=cfm_extra,
             )
 
@@ -309,6 +312,7 @@ class OpenLuxClient:
         enable_thinking: Optional[bool] = None,
         supports_response_format: bool = True,
         supports_tools: bool = True,
+        supports_vision: bool = False,
         extra_body: Optional[Dict[str, Any]] = None,
         extra_headers: Optional[Dict[str, str]] = None,
         timeout_sec: Optional[float] = None,
@@ -325,6 +329,7 @@ class OpenLuxClient:
             model_prefixes=["cfm/", "cfm-"],
             supports_response_format=supports_response_format,
             supports_tools=supports_tools,
+            supports_vision=supports_vision,
             enable_thinking=enable_thinking,
             extra_body=dict(extra_body or {}),
             extra_headers=dict(extra_headers or {}),
@@ -394,7 +399,12 @@ class OpenLuxClient:
             primary = model
             fallbacks = list(fallback_models if fallback_models is not None else self._default_chat_fallbacks(primary, is_vision))
         elif is_vision:
-            primary = os.getenv("DEFAULT_VLM_MODEL") or "gpt-5.4"
+            cfm_ep = self._providers.get("cfm")
+            primary = (
+                os.getenv("DEFAULT_VLM_MODEL")
+                or (cfm_ep.default_model if (cfm_ep is not None and cfm_ep.supports_vision and not self.api_key) else None)
+                or "gpt-5.4"
+            )
             fallbacks = list(fallback_models if fallback_models is not None else self._default_chat_fallbacks(primary, True))
         else:
             primary = (
@@ -458,19 +468,27 @@ class OpenLuxClient:
                 payload.setdefault(k, v)
 
             async with httpx.AsyncClient(timeout=chat_timeout) as client:
-                rf_downgraded = False
+                active_payload = dict(payload)
                 for attempt in range(2):
                     try:
-                        resp = await client.post(url, headers=headers, json=payload)
-                        # Graceful downgrade if an internal Qwen/vLLM server rejects `response_format` with 400/422
-                        if (
-                            resp.status_code in (400, 422)
-                            and "response_format" in payload
-                            and not rf_downgraded
-                        ):
-                            rf_downgraded = True
-                            payload_no_rf = {k: v for k, v in payload.items() if k != "response_format"}
-                            resp = await client.post(url, headers=headers, json=payload_no_rf)
+                        resp = await client.post(url, headers=headers, json=active_payload)
+                        # Progressive graceful downgrade on HTTP 400/422 for internal vLLM/SGLang/Qwen 3.5 quirks:
+                        # 1) Drop `response_format` if unsupported
+                        if resp.status_code in (400, 422) and "response_format" in active_payload:
+                            active_payload = {k: v for k, v in active_payload.items() if k != "response_format"}
+                            resp = await client.post(url, headers=headers, json=active_payload)
+                        # 2) Downgrade named object `tool_choice` -> "auto" if server rejects forced function choice
+                        if resp.status_code in (400, 422) and isinstance(active_payload.get("tool_choice"), dict):
+                            active_payload = {**active_payload, "tool_choice": "auto"}
+                            resp = await client.post(url, headers=headers, json=active_payload)
+                        # 3) Drop `tools`/`tool_choice`/`parallel_tool_calls` if server has no tool parser enabled
+                        if resp.status_code in (400, 422) and "tools" in active_payload:
+                            active_payload = {
+                                k: v
+                                for k, v in active_payload.items()
+                                if k not in ("tools", "tool_choice", "parallel_tool_calls")
+                            }
+                            resp = await client.post(url, headers=headers, json=active_payload)
                         resp.raise_for_status()
                         data = resp.json()
                         choice = (data.get("choices") or [{}])[0]

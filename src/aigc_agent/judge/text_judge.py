@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import json
+import os
 import re
 from typing import Any, Callable, Coroutine, Dict, List, Literal, Optional, Set, Union
 
@@ -403,7 +404,14 @@ class TextAutoJudgeEngine:
         registry: Optional[TextJudgeOperatorRegistry] = None,
     ) -> None:
         self.client = client
-        self.llm_model = llm_model
+        cfm_default = (os.getenv("CFM_MODEL") or "cfm").strip() if (os.getenv("CFM_BASE_URL") or "").strip() else None
+        self.llm_model = (
+            llm_model
+            or (os.getenv("TEXT_JUDGE_MODEL") or "").strip()
+            or (os.getenv("TEXT_LLM_MODEL") or "").strip()
+            or (os.getenv("DEFAULT_LLM_MODEL") or "").strip()
+            or cfm_default
+        )
         self.registry = registry or TextJudgeOperatorRegistry()
         if not self.registry.list_operators(include_disabled=True):
             self._register_builtin_operators()

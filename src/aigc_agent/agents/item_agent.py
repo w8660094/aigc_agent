@@ -90,6 +90,10 @@ class ItemUnderstandingAgent:
 
         ref_path = Path(reference_image_path).expanduser().resolve() if reference_image_path else None
         use_vision = ref_path is not None and ref_path.is_file()
+        text_only_messages: List[Dict[str, Any]] = [
+            {"role": "system", "content": sys_prompt},
+            {"role": "user", "content": user_text},
+        ]
         if use_vision and ref_path is not None:
             ref_uri = encode_image_data_uri(ref_path, max_dim=1024, as_jpeg=True, jpeg_quality=88)
             messages: List[Dict[str, Any]] = [
@@ -104,18 +108,25 @@ class ItemUnderstandingAgent:
             ]
             chosen_model = self.vlm_model
         else:
-            messages = [
-                {"role": "system", "content": sys_prompt},
-                {"role": "user", "content": user_text},
-            ]
+            messages = text_only_messages
             chosen_model = self.llm_model
 
         try:
-            res = await self.client.chat_json(
-                model=chosen_model,
-                messages=messages,
-                temperature=0.15,
-            )
+            try:
+                res = await self.client.chat_json(
+                    model=chosen_model,
+                    messages=messages,
+                    temperature=0.15,
+                )
+            except Exception:
+                if not use_vision:
+                    raise
+                # Graceful fallback for text-only deployments (e.g. internal Qwen 3.5 `cfm` without VLM)
+                res = await self.client.chat_json(
+                    model=self.llm_model,
+                    messages=text_only_messages,
+                    temperature=0.15,
+                )
             cost = 0.0
             if cost_accumulator is not None:
                 cost = cost_accumulator.record_llm(

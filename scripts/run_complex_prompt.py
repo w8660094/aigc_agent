@@ -39,6 +39,9 @@ async def main() -> None:
     parser.add_argument("--output-dir", type=Path, default=REPO_ROOT / "data/outputs/complex-dag-demo")
     parser.add_argument("--enable-item-understanding", action="store_true", default=False)
     parser.add_argument("--enable-user-profiling", action="store_true", default=False)
+    parser.add_argument("--planner-model", type=str, default=None, help="Optional Planner/Router model override (e.g. 'cfm')")
+    parser.add_argument("--text-model", type=str, default=None, help="Optional Text generation model override (e.g. 'cfm')")
+    parser.add_argument("--use-openai-tool-calling", action="store_true", default=None)
     args = parser.parse_args()
 
     memory = LongTermMemoryStore(REPO_ROOT / "data/memory.db")
@@ -61,8 +64,11 @@ async def main() -> None:
         client=OpenLuxClient(),
         skill_registry=SkillRegistry(REPO_ROOT / "skills"),
         memory_store=memory,
+        planner_model=args.planner_model,
+        text_model=args.text_model,
         harness_archive=harness_archive,
         kb_registry=kb,
+        use_openai_tool_calling=args.use_openai_tool_calling,
     )
     register_default_l1_visual_operators(orch.auto_judge)
     register_default_l1_text_operators(orch.text_auto_judge)

@@ -268,8 +268,12 @@ class ModelCatalogRouter:
         routing_overrides: Optional[Dict[str, List[str]]] = None,
     ) -> None:
         self._catalog: Dict[str, ModelCapabilityEntry] = {
-            e.model_id: e for e in (entries or DEFAULT_OPENLUX_CATALOG)
+            e.model_id: e.model_copy(deep=True) for e in (entries or DEFAULT_OPENLUX_CATALOG)
         }
+        if (os.getenv("CFM_SUPPORTS_VISION") or "").strip().lower() in ("1", "true", "yes", "on"):
+            cfm_key = (os.getenv("CFM_MODEL") or "cfm").strip() or "cfm"
+            if cfm_key in self._catalog and "vlm" not in self._catalog[cfm_key].modalities:
+                self._catalog[cfm_key].modalities.append("vlm")
         # Archetype -> [primary_model, fallback_1, ...] loaded from HarnessGenome / Pareto fingerprints
         self._routing_overrides: Dict[str, List[str]] = dict(routing_overrides or {})
 

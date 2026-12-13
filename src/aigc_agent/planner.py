@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field
 
 from .tools.media_gateway import OpenLuxClient
 from .tools.model_router import CostAccumulator, ModelCatalogRouter
+from .tools.registry import inline_openai_json_schema
 from .memory.store import EpisodicCase, WorkingMemory
 from .schemas import CriticVerdict, EvidenceFactSheet
 
@@ -249,7 +250,7 @@ class DynamicTaskPlanner:
                 "function": {
                     "name": "submit_execution_plan",
                     "description": "Submit the verified multi-step DAG ExecutionPlan.",
-                    "parameters": plan_schema,
+                    "parameters": inline_openai_json_schema(plan_schema),
                 },
             }
             res = await self.client.chat_json(
@@ -340,7 +341,7 @@ class ReActDecisionAgent:
                 "function": {
                     "name": "submit_repair_decision",
                     "description": "Submit the structured Micro-ReAct repair decision.",
-                    "parameters": decision_schema,
+                    "parameters": inline_openai_json_schema(decision_schema),
                 },
             }
             res = await self.client.chat_json(

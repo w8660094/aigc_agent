@@ -28,6 +28,9 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Run aigc_agent Review Console")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8787)
+    parser.add_argument("--planner-model", default=None, help="Optional Planner/Router model override (e.g. 'cfm')")
+    parser.add_argument("--text-model", default=None, help="Optional Text generation model override (e.g. 'cfm')")
+    parser.add_argument("--use-openai-tool-calling", action="store_true", default=None)
     args = parser.parse_args()
 
     db_path = REPO_ROOT / "data/memory.db"
@@ -36,15 +39,22 @@ def main() -> None:
     harness_root = REPO_ROOT / "data/harness_archive"
 
     thread_orch = None
-    if os.environ.get("OPENLUX_API_KEY"):
+    if (
+        os.environ.get("OPENLUX_API_KEY")
+        or os.environ.get("OPENAI_API_KEY")
+        or os.environ.get("CFM_BASE_URL")
+    ):
         kb_root = REPO_ROOT / "knowledge_base"
         kb = KnowledgeBaseRegistry(kb_root) if kb_root.exists() else None
         orch = DAGReActOrchestrator(
             client=OpenLuxClient(),
             skill_registry=SkillRegistry(skills_root),
             memory_store=LongTermMemoryStore(db_path),
+            planner_model=args.planner_model,
+            text_model=args.text_model,
             harness_archive=HarnessArchive(harness_root),
             kb_registry=kb,
+            use_openai_tool_calling=args.use_openai_tool_calling,
         )
         register_default_l1_visual_operators(orch.auto_judge)
         register_default_l1_text_operators(orch.text_auto_judge)

@@ -23,10 +23,11 @@ async def _main() -> None:
     parser.add_argument("--with-l1", action="store_true", default=True, help="Register default L1 Coupang text operators.")
     parser.add_argument("--no-l1", dest="with_l1", action="store_false", help="Run baseline L0+L2 without L1 operators.")
     parser.add_argument("--output", default="data/outputs/text_judge_calibration.json", help="Output JSON report path.")
+    parser.add_argument("--llm-model", default=None, help="Optional LLM model override (e.g. 'cfm').")
     args = parser.parse_args()
 
     client = OpenLuxClient()
-    engine = TextAutoJudgeEngine(client)
+    engine = TextAutoJudgeEngine(client, llm_model=args.llm_model)
     if args.with_l1:
         register_default_l1_text_operators(engine)
 

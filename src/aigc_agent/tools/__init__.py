@@ -21,6 +21,7 @@ _EXPORTS = {
     "QualityTier": (".model_router", "QualityTier"),
     "ToolDefinition": (".registry", "ToolDefinition"),
     "UnifiedToolRegistry": (".registry", "UnifiedToolRegistry"),
+    "inline_openai_json_schema": (".registry", "inline_openai_json_schema"),
     "normalize_openai_parameters_schema": (".registry", "normalize_openai_parameters_schema"),
     "resolve_template_refs": (".registry", "resolve_template_refs"),
     "render_korean_vector_overlay": (".vector_layout", "render_korean_vector_overlay"),

@@ -567,3 +567,190 @@ def test_orchestrator_end_to_end_with_cfm_planner_text_and_openai_tool_calling(t
             assert all(r["body"]["model"] == "cfm" for r in srv.requests)
 
         asyncio.run(_run())
+
+
+def test_openai_schema_inlining_and_progressive_tool_choice_downgrade() -> None:
+    """Pydantic `$defs`/`$ref` & `anyOf: [T, null]` inline cleanly for OpenAI/vLLM/Qwen 3.5,
+    and `chat_completion` gracefully downgrades named `tool_choice` -> 'auto' -> no-tools on HTTP 400."""
+    from aigc_agent.planner import ExecutionPlan
+    from aigc_agent.tools.registry import inline_openai_json_schema
+
+    inlined = inline_openai_json_schema(ExecutionPlan.model_json_schema())
+    dumped = json.dumps(inlined)
+    assert '"$defs"' not in dumped
+    assert '"$ref"' not in dumped
+    assert '"anyOf"' not in dumped
+    assert inlined["properties"]["tasks"]["items"]["type"] == "object"
+    assert "task_id" in inlined["properties"]["tasks"]["items"]["properties"]
+
+    # Simulate an internal vLLM/Qwen 3.5 server that rejects named tool_choice AND tools with HTTP 400
+    def _handle(path: str, body: Dict[str, Any], headers: Dict[str, str]) -> Tuple[int, Dict[str, Any]]:
+        if isinstance(body.get("tool_choice"), dict):
+            return 400, {"error": {"message": "named tool_choice unsupported"}}
+        if "tools" in body:
+            return 400, {"error": {"message": "tools parser not enabled"}}
+        return 200, {
+            "choices": [
+                {
+                    "finish_reason": "stop",
+                    "message": {
+                        "role": "assistant",
+                        "content": '{"primary_skill": "kr-coupang-hair-accessories", "secondary_skills": []}',
+                    },
+                }
+            ],
+            "usage": {"prompt_tokens": 20, "completion_tokens": 12},
+        }
+
+    with _LocalOpenAIServer(_handle) as srv:
+        from aigc_agent.tools.media_gateway import OpenAIProviderEndpoint
+
+        client = OpenLuxClient(
+            api_key="",
+            providers=[
+                OpenAIProviderEndpoint(
+                    name="cfm",
+                    base_url=srv.base_url,
+                    default_model="cfm",
+                    api_model_name="cfm",
+                    model_aliases=["cfm"],
+                )
+            ],
+        )
+
+        async def _run() -> None:
+            res = await client.chat_json(
+                model="cfm",
+                messages=[{"role": "user", "content": "select skill"}],
+                tools=[
+                    {
+                        "type": "function",
+                        "function": {
+                            "name": "select_skills",
+                            "description": "select skill",
+                            "parameters": {"type": "object", "properties": {}, "required": []},
+                        },
+                    }
+                ],
+                tool_choice={"type": "function", "function": {"name": "select_skills"}},
+            )
+            assert res["data"]["primary_skill"] == "kr-coupang-hair-accessories"
+            # Verify progressive 3-step downgrade sequence: named dict -> "auto" -> dropped tools
+            assert len(srv.requests) == 3
+            assert isinstance(srv.requests[0]["body"].get("tool_choice"), dict)
+            assert srv.requests[1]["body"].get("tool_choice") == "auto"
+            assert "tools" not in srv.requests[2]["body"]
+
+        asyncio.run(_run())
+
+
+def test_item_agent_text_fallback_and_standalone_cfm_env_defaults(tmp_path: Path, monkeypatch: Any) -> None:
+    """1) ItemUnderstandingAgent falls back cleanly from unavailable VLM to text-only `cfm` instead of deterministic stub.
+    2) Standalone SOPCompiler, TextAutoJudgeEngine, MetaHarnessRSIProposer, ModelCatalogRouter(CFM_SUPPORTS_VISION),
+       and DAGReActOrchestrator(USE_OPENAI_TOOL_CALLING) all honor CFM env vars automatically."""
+    from aigc_agent.agents.item_agent import ItemUnderstandingAgent
+    from aigc_agent.harness.genome import HarnessArchive
+    from aigc_agent.harness.rsi_proposer import MetaHarnessRSIProposer
+    from aigc_agent.judge.text_judge import TextAutoJudgeEngine
+    from aigc_agent.sop.compiler import DEFAULT_SOP_TOOLS, SOPCompiler
+
+    def _handle(path: str, body: Dict[str, Any], headers: Dict[str, str]) -> Tuple[int, Dict[str, Any]]:
+        # Reject image_url messages to simulate text-only CFM server
+        for m in body.get("messages") or []:
+            if isinstance(m.get("content"), list):
+                return 400, {"error": {"message": "vision not supported on text-only cfm"}}
+        return 200, {
+            "choices": [
+                {
+                    "finish_reason": "stop",
+                    "message": {
+                        "role": "assistant",
+                        "content": json.dumps(
+                            {
+                                "product_key": "coupang:6561756988",
+                                "core_positioning": "데일리 무광 블랙 집게핀 4종 세트",
+                                "verified_selling_angles": ["4종 세트 구성", "무광 블랙 마감"],
+                                "visual_style_dna": ["미니멀"],
+                                "risk_and_compliance_gaps": [],
+                                "candidate_audiences": [
+                                    {
+                                        "segment_id": "office_commuter",
+                                        "label": "직장인 데일리 헤어 정리",
+                                        "demographics_hint": "20-30대 여성",
+                                        "core_scenarios": ["출근", "오피스"],
+                                        "key_decision_drivers": ["무광 블랙", "4종 세트"],
+                                        "preferred_copy_tone": "간결한 해요체",
+                                        "preferred_visual_style": "깨끗한 스튜디오",
+                                        "priority_rank": 1,
+                                        "grounding_evidence": ["4종 세트"],
+                                    }
+                                ],
+                            },
+                            ensure_ascii=False,
+                        ),
+                    },
+                }
+            ],
+            "usage": {"prompt_tokens": 50, "completion_tokens": 40},
+        }
+
+    with _LocalOpenAIServer(_handle) as srv:
+        monkeypatch.delenv("OPENLUX_API_KEY", raising=False)
+        monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+        monkeypatch.setenv("CFM_BASE_URL", srv.base_url)
+        monkeypatch.setenv("CFM_MODEL", "cfm")
+        monkeypatch.setenv("CFM_SUPPORTS_VISION", "true")
+        monkeypatch.setenv("PLANNER_MODEL", "cfm")
+        monkeypatch.setenv("TEXT_LLM_MODEL", "cfm")
+        monkeypatch.setenv("TEXT_JUDGE_MODEL", "cfm")
+        monkeypatch.setenv("USE_OPENAI_TOOL_CALLING", "true")
+
+        client = OpenLuxClient()
+        router = ModelCatalogRouter()
+        assert "vlm" in router._catalog["cfm"].modalities
+
+        compiler = SOPCompiler(client)
+        assert compiler.llm_model == "cfm"
+        assert "load_skill" in DEFAULT_SOP_TOOLS
+
+        text_judge = TextAutoJudgeEngine(client)
+        assert text_judge.llm_model == "cfm"
+
+        proposer = MetaHarnessRSIProposer(
+            client=client,
+            archive=HarnessArchive(tmp_path / "archive"),
+            skills_root=REPO_ROOT / "skills",
+            sample_product_json=SAMPLE_JSON,
+            sample_image=SAMPLE_IMG,
+        )
+        assert proposer.llm_model == "cfm"
+
+        orch = DAGReActOrchestrator(
+            client=client,
+            skill_registry=SkillRegistry(REPO_ROOT / "skills"),
+            memory_store=LongTermMemoryStore(tmp_path / "memory.db"),
+        )
+        assert orch.planner_model == "cfm"
+        assert orch.text_model == "cfm"
+        assert orch.use_openai_tool_calling is True
+
+        # Verify ItemUnderstandingAgent falls back cleanly from failed vision call to text-only `cfm`
+        fs = EvidenceFactSheet(
+            product_key="coupang:6561756988",
+            platform="coupang",
+            product_id="6561756988",
+            title_raw="무광 블랙 집게핀 4종 세트",
+            category_path=["뷰티", "헤어액세서리"],
+            category_leaf="헤어액세서리",
+            attributes={"color": "무광 블랙", "pack": "4종 세트"},
+            coverage_status="complete",
+            forbidden_claims=ForbiddenClaims(),
+        )
+        item_agent = ItemUnderstandingAgent(client=client, llm_model="cfm", vlm_model="cfm")
+
+        async def _run() -> None:
+            res = await item_agent.analyze(fs, reference_image_path=SAMPLE_IMG)
+            assert res.model_id == "cfm"
+            assert res.candidate_audiences[0].segment_id == "office_commuter"
+
+        asyncio.run(_run())

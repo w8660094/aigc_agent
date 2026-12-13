@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import copy
 import json
+import os
 from collections import defaultdict
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -188,7 +189,13 @@ class MetaHarnessRSIProposer:
         self.skills_root = Path(skills_root).expanduser().resolve()
         self.sample_product_json = Path(sample_product_json).expanduser().resolve()
         self.sample_image = Path(sample_image).expanduser().resolve()
-        self.llm_model = llm_model
+        cfm_default = (os.getenv("CFM_MODEL") or "cfm").strip() if (os.getenv("CFM_BASE_URL") or "").strip() else None
+        self.llm_model = (
+            llm_model
+            or (os.getenv("PLANNER_MODEL") or "").strip()
+            or (os.getenv("DEFAULT_LLM_MODEL") or "").strip()
+            or cfm_default
+        )
         self.curator = GEPATraceCurator()
 
     async def propose_additive_evolution(
