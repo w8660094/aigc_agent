@@ -20,6 +20,10 @@ from PIL import Image
 import io
 
 
+# Only request validation / media type errors justify changing the image payload.
+_IMAGE_FORMAT_ERRORS = (400, 415, 422)
+
+
 _THINK_BLOCK_RE = re.compile(r"<think>([\s\S]*?)</think>", flags=re.IGNORECASE)
 _QWEN_TOOL_CALL_RE = re.compile(r"<tool_call>\s*([\s\S]*?)\s*</tool_call>", flags=re.IGNORECASE)
 
@@ -660,7 +664,7 @@ class OpenLuxClient:
             headers=self._headers(json_content=True),
             json=payload,
         )
-        if resp.status_code >= 400:
+        if resp.status_code in _IMAGE_FORMAT_ERRORS:
             # Graceful fallback if a specific Gemini variant doesn't support imageConfig
             resp = await client.post(
                 f"{self.base_url}/v1beta/models/{model_id}:generateContent",
@@ -707,7 +711,7 @@ class OpenLuxClient:
             if fallback_models is not None
             else ["gemini-3.1-flash-image", "gpt-image-2.6-sunburst", "gpt-image-1.5"]
         )
-        candidates = [primary] + [m for m in fb_list if m != primary]
+        candidates = list(dict.fromkeys([primary, *fb_list]))
         out_path = Path(output_path).expanduser().resolve()
         out_path.parent.mkdir(parents=True, exist_ok=True)
         ar = self._size_to_aspect_ratio(size, aspect_ratio)
@@ -737,7 +741,7 @@ class OpenLuxClient:
                             "response_format": "b64_json",
                         },
                     )
-                    if resp.status_code >= 400:
+                    if resp.status_code in _IMAGE_FORMAT_ERRORS:
                         resp = await client.post(
                             f"{self.base_url}/v1/images/generations",
                             headers=self._headers(json_content=True),
@@ -783,7 +787,7 @@ class OpenLuxClient:
             if fallback_models is not None
             else ["gemini-3.1-flash-image", "gpt-image-2.6-sunburst", "gpt-image-1.5"]
         )
-        candidates = [primary] + [m for m in fb_list if m != primary]
+        candidates = list(dict.fromkeys([primary, *fb_list]))
         all_refs = [Path(reference_image_path).expanduser().resolve()]
         for ep in extra_reference_image_paths or []:
             ep_str = str(ep or "").strip()
@@ -813,7 +817,8 @@ class OpenLuxClient:
                             reference_paths=all_refs,
                             aspect_ratio=ar,
                         )
-                    if len(all_refs) == 1:
+                    ref_count = len(all_refs)
+                    if ref_count == 1:
                         files: Any = {"image": (ref_path.name, ref_path.read_bytes(), mime)}
                     else:
                         files = []
@@ -832,14 +837,15 @@ class OpenLuxClient:
                         data=form,
                         files=files,
                     )
-                    if resp.status_code >= 400 and len(all_refs) > 1:
+                    if resp.status_code in _IMAGE_FORMAT_ERRORS and ref_count > 1:
+                        ref_count = 1
                         resp = await client.post(
                             f"{self.base_url}/v1/images/edits",
                             headers=self._headers(json_content=False),
                             data=form,
                             files={"image": (ref_path.name, ref_path.read_bytes(), mime)},
                         )
-                    if resp.status_code >= 400:
+                    if resp.status_code in _IMAGE_FORMAT_ERRORS:
                         data_uri = encode_image_data_uri(ref_path)
                         resp = await client.post(
                             f"{self.base_url}/v1/images/edits",
@@ -868,8 +874,8 @@ class OpenLuxClient:
                     return {
                         "model": candidate,
                         "output_path": str(out_path),
-                        "mode": "i2i_multi" if len(all_refs) > 1 else "i2i",
-                        "ref_count": len(all_refs),
+                        "mode": "i2i_multi" if ref_count > 1 else "i2i",
+                        "ref_count": ref_count,
                         "aspect_ratio": ar,
                     }
                 except Exception as exc:

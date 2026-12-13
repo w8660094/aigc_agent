@@ -1343,6 +1343,11 @@ class UnifiedToolRegistry:
                     kwargs_edit["extra_reference_image_paths"] = extra_refs
                 gen_res = await self.client.edit_image(**kwargs_edit)
 
+            # A provider may accept only the primary image after rejecting multi-reference input.
+            requested_mode = "t2i" if is_t2i else ("i2i_multi" if extra_refs else "i2i")
+            image_metadata = {"mode": gen_res.get("mode") or requested_mode}
+            if "ref_count" in gen_res:
+                image_metadata["ref_count"] = gen_res["ref_count"]
             cost = self.costs.record_image(task_id, gen_res["model"], self.model_router)
             parent_id = str(params.get("_parent_one_id") or self.source_one_id)
             effective_tool_id = str(params.get("_tool_id_override") or "generate_image")
@@ -1363,7 +1368,7 @@ class UnifiedToolRegistry:
                 input_args={
                     "task_id": task_id,
                     "typography_mode": params.get("typography_mode"),
-                    "mode": "t2i" if is_t2i else ("i2i_multi" if extra_refs else "i2i"),
+                    **image_metadata,
                     "route_reason": route.route_reason,
                     "cost_usd": round(cost, 6),
                 },
@@ -1378,7 +1383,7 @@ class UnifiedToolRegistry:
                 "one_id": node.one_id,
                 "path": str(out_path),
                 "model": gen_res["model"],
-                "mode": "t2i" if is_t2i else ("i2i_multi" if extra_refs else "i2i"),
+                **image_metadata,
                 "route_reason": route.route_reason,
                 "cost_usd": round(cost, 6),
                 "prompt": full_prompt,
