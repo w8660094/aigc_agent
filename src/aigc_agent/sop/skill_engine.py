@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 from typing import Any, Dict, List, Literal, Optional, Set, Tuple
 
@@ -14,6 +15,13 @@ from .spec import SOPEvaluationPolicy, TextTaskEvalSpec, merge_evaluation_polici
 
 
 SkillKind = Literal["category", "campaign", "style", "workflow"]
+_OPENAI_FN_NAME_SANITIZE_RE = re.compile(r"[^a-zA-Z0-9_-]+")
+
+
+def _to_openai_fn_name(raw_name: str, prefix: str = "") -> str:
+    base = _OPENAI_FN_NAME_SANITIZE_RE.sub("_", (raw_name or "skill").strip()).strip("_") or "skill"
+    full = f"{prefix}{base}" if prefix else base
+    return full[:64]
 
 
 class ToolPolicy(BaseModel):
@@ -38,9 +46,42 @@ class CompiledSkill(BaseModel):
     category_banned_ko_terms: List[str] = Field(default_factory=list)
     tool_policy: ToolPolicy = Field(default_factory=ToolPolicy)
     evaluation_policy: SOPEvaluationPolicy = Field(default_factory=SOPEvaluationPolicy)
+    parameters_schema: Dict[str, Any] = Field(
+        default_factory=dict,
+        description="Optional OpenAI-compatible JSON Schema parameters when this skill is exposed/registered as a tool.",
+    )
     markdown_body: str
     source_path: str
     manifest_hash: str
+
+    def to_openai_tool(self, tool_name_prefix: str = "use_skill_") -> Dict[str, Any]:
+        """Export this Skill as a standard OpenAI Chat Completions `tools` function descriptor."""
+        params = dict(self.parameters_schema) if (
+            isinstance(self.parameters_schema, dict)
+            and self.parameters_schema.get("type") == "object"
+            and isinstance(self.parameters_schema.get("properties"), dict)
+        ) else {
+            "type": "object",
+            "properties": {
+                "goal": {
+                    "type": "string",
+                    "description": f"Optional task goal or section focus when loading skill '{self.name}'.",
+                }
+            },
+            "required": [],
+        }
+        desc_parts = [self.description or self.title]
+        if self.triggers:
+            desc_parts.append(f"Triggers: {', '.join(self.triggers[:6])}")
+        desc_parts.append(f"[skill={self.name} kind={self.kind} v{self.version}]")
+        return {
+            "type": "function",
+            "function": {
+                "name": _to_openai_fn_name(self.name, prefix=tool_name_prefix),
+                "description": " | ".join(p for p in desc_parts if p)[:1024],
+                "parameters": params,
+            },
+        }
 
 
 class SkillRoutingDecision(BaseModel):
@@ -311,6 +352,120 @@ class SkillRegistry:
             raise KeyError(f"Unknown skill: {name}")
         return self._skills[name]
 
+    def register_skill(self, skill: CompiledSkill) -> CompiledSkill:
+        """Programmatically register a CompiledSkill in the registry."""
+        self._skills[skill.name] = skill
+        return skill
+
+    def register_openai_skill(
+        self,
+        openai_tool: Dict[str, Any],
+        *,
+        markdown_body: str = "",
+        kind: SkillKind = "workflow",
+        version: str = "1.0.0",
+        namespace: str = "openai_registered",
+        category_match: Optional[List[str]] = None,
+        triggers: Optional[List[str]] = None,
+        tool_policy: Optional[ToolPolicy] = None,
+        evaluation_policy: Optional[SOPEvaluationPolicy] = None,
+        category_banned_ko_terms: Optional[List[str]] = None,
+    ) -> CompiledSkill:
+        """Register a Skill directly from a standard OpenAI tool/function specification.
+
+        Accepts either:
+        - `{"type": "function", "function": {"name": ..., "description": ..., "parameters": {...}}}`
+        - `{"name": ..., "description": ..., "parameters": {...}}`
+        """
+        fn = openai_tool.get("function") if isinstance(openai_tool.get("function"), dict) else openai_tool
+        if not isinstance(fn, dict) or not str(fn.get("name") or "").strip():
+            raise ValueError("Invalid OpenAI skill spec: missing non-empty 'function.name'.")
+        name = str(fn["name"]).strip()
+        desc = str(fn.get("description") or name).strip()
+        params = fn.get("parameters") if isinstance(fn.get("parameters"), dict) else {"type": "object", "properties": {}, "required": []}
+        body = (markdown_body or desc).strip()
+        digest = hashlib.sha256(
+            json.dumps({"name": name, "desc": desc, "params": params, "body": body}, sort_keys=True, ensure_ascii=False).encode("utf-8")
+        ).hexdigest()
+        skill = CompiledSkill(
+            name=name,
+            title=str(fn.get("title") or name),
+            description=desc,
+            version=version,
+            namespace=namespace,
+            kind=kind,
+            category_match=list(category_match or []),
+            triggers=list(triggers or []),
+            category_banned_ko_terms=list(category_banned_ko_terms or []),
+            tool_policy=tool_policy or ToolPolicy(mode="permissive", enforcement="warn"),
+            evaluation_policy=evaluation_policy or SOPEvaluationPolicy(),
+            parameters_schema=params,
+            markdown_body=body,
+            source_path=f"openai://skill/{name}",
+            manifest_hash=digest,
+        )
+        return self.register_skill(skill)
+
+    def get_openai_skill_loader_tool(self) -> Dict[str, Any]:
+        """Export a single OpenAI-format progressive-disclosure `load_skill` tool with all registered skills."""
+        skill_names = sorted(self._skills.keys())
+        catalog_lines = [
+            f"- {s.name} ({s.kind}): {s.description or s.title}"
+            for s in self._skills.values()
+        ]
+        desc = (
+            "Progressive-disclosure Skill Loader: load full SOP instructions, compliance rules, and tool policy "
+            "for a registered skill by name.\nAvailable skills:\n" + "\n".join(catalog_lines)
+        )
+        skill_name_prop: Dict[str, Any] = {
+            "type": "string",
+            "description": "Exact registered skill name to load.",
+        }
+        if skill_names:
+            skill_name_prop["enum"] = skill_names
+        return {
+            "type": "function",
+            "function": {
+                "name": "load_skill",
+                "description": desc[:1024],
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "skill_name": skill_name_prop,
+                        "include_references": {
+                            "type": "boolean",
+                            "description": "Whether to include mandatory_prereads reference paths in response.",
+                        },
+                    },
+                    "required": ["skill_name"],
+                },
+            },
+        }
+
+    def list_openai_skill_tools(
+        self,
+        kinds: Optional[List[SkillKind]] = None,
+        tool_name_prefix: str = "use_skill_",
+    ) -> List[Dict[str, Any]]:
+        """Export registered skills as standard OpenAI Chat Completions `tools` definitions."""
+        out: List[Dict[str, Any]] = []
+        for s in self._skills.values():
+            if kinds and s.kind not in kinds:
+                continue
+            out.append(s.to_openai_tool(tool_name_prefix=tool_name_prefix))
+        return out
+
+    def resolve_openai_skill_tool_name(
+        self, tool_name: str, tool_name_prefix: str = "use_skill_"
+    ) -> Optional[CompiledSkill]:
+        """Resolve an OpenAI skill tool call name (e.g. `use_skill_kr_coupang_hair_accessories`) back to CompiledSkill."""
+        if tool_name in self._skills:
+            return self._skills[tool_name]
+        for s in self._skills.values():
+            if _to_openai_fn_name(s.name, prefix=tool_name_prefix) == tool_name:
+                return s
+        return None
+
     def read_reference_file(
         self,
         relative_path: str,
@@ -350,10 +505,17 @@ class ProgressiveSkillRouter:
     - Adds 0..2 LLM-selected overlay skills (campaign/style/workflow) and composes them via `compose_skills()`.
     """
 
-    def __init__(self, registry: SkillRegistry, client: Any, llm_model: Optional[str] = None) -> None:
+    def __init__(
+        self,
+        registry: SkillRegistry,
+        client: Any,
+        llm_model: Optional[str] = None,
+        use_openai_tool_calling: bool = False,
+    ) -> None:
         self.registry = registry
         self.client = client
         self.llm_model = llm_model
+        self.use_openai_tool_calling = use_openai_tool_calling
 
     async def route_and_compose(
         self,
@@ -398,14 +560,34 @@ class ProgressiveSkillRouter:
             f"USER REQUEST:\n{user_prompt}\n"
         )
         try:
-            res = await self.client.chat_json(
-                model=self.llm_model,
-                messages=[
-                    {"role": "system", "content": sys_prompt},
-                    {"role": "user", "content": user_msg},
-                ],
-                temperature=0.0,
-            )
+            if self.use_openai_tool_calling and hasattr(self.client, "chat_completion"):
+                select_tool = {
+                    "type": "function",
+                    "function": {
+                        "name": "select_skills",
+                        "description": "Select the primary category skill and 0..2 complementary overlay skills.",
+                        "parameters": SkillRoutingDecision.model_json_schema(),
+                    },
+                }
+                res = await self.client.chat_json(
+                    model=self.llm_model,
+                    messages=[
+                        {"role": "system", "content": sys_prompt},
+                        {"role": "user", "content": user_msg},
+                    ],
+                    temperature=0.0,
+                    tools=[select_tool],
+                    tool_choice={"type": "function", "function": {"name": "select_skills"}},
+                )
+            else:
+                res = await self.client.chat_json(
+                    model=self.llm_model,
+                    messages=[
+                        {"role": "system", "content": sys_prompt},
+                        {"role": "user", "content": user_msg},
+                    ],
+                    temperature=0.0,
+                )
             if cost_accumulator is not None and model_router is not None:
                 cost_accumulator.record_llm(
                     "skill_router", res.get("model") or self.llm_model or "", res.get("usage") or {}, model_router

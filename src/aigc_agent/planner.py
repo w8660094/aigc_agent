@@ -142,9 +142,15 @@ def ensure_mandatory_prereads_in_plan(
 class DynamicTaskPlanner:
     """Decomposes ANY complex natural-language user prompt into a verified multi-step DAG ExecutionPlan."""
 
-    def __init__(self, client: OpenLuxClient, llm_model: Optional[str] = None) -> None:
+    def __init__(
+        self,
+        client: OpenLuxClient,
+        llm_model: Optional[str] = None,
+        use_openai_tool_calling: bool = False,
+    ) -> None:
         self.client = client
         self.llm_model = llm_model
+        self.use_openai_tool_calling = use_openai_tool_calling
 
     async def plan(
         self,
@@ -156,6 +162,7 @@ class DynamicTaskPlanner:
         episodic_cases: Dict[str, List[EpisodicCase]],
         has_reference_image: bool = True,
         tool_definitions: Optional[List[Dict[str, Any]]] = None,
+        openai_tools: Optional[List[Dict[str, Any]]] = None,
         model_catalog_summary: Optional[List[Dict[str, Any]]] = None,
         multi_turn_context: str = "",
         allow_ask_human: bool = False,
@@ -166,15 +173,22 @@ class DynamicTaskPlanner:
         cost_accumulator: Optional[CostAccumulator] = None,
         model_router: Optional[ModelCatalogRouter] = None,
     ) -> ExecutionPlan:
-        schema_json = json.dumps(ExecutionPlan.model_json_schema(), ensure_ascii=False)
+        plan_schema = ExecutionPlan.model_json_schema()
+        schema_json = json.dumps(plan_schema, ensure_ascii=False)
         usable_tools = list(allowed_tools)
         if allow_ask_human and "ask_human" not in usable_tools:
             usable_tools.append("ask_human")
-        tools_block = (
-            json.dumps(tool_definitions, ensure_ascii=False, indent=2)
-            if tool_definitions
-            else json.dumps(usable_tools, ensure_ascii=False)
-        )
+        if openai_tools:
+            tools_block = json.dumps(openai_tools, ensure_ascii=False, indent=2)
+        elif tool_definitions:
+            # Prefer compact OpenAI function specs when present on tool definitions
+            compact = [
+                td["openai_tool"] if isinstance(td, dict) and isinstance(td.get("openai_tool"), dict) else td
+                for td in tool_definitions
+            ]
+            tools_block = json.dumps(compact, ensure_ascii=False, indent=2)
+        else:
+            tools_block = json.dumps(usable_tools, ensure_ascii=False)
         models_block = (
             json.dumps(model_catalog_summary, ensure_ascii=False)
             if model_catalog_summary
@@ -229,14 +243,34 @@ class DynamicTaskPlanner:
             f"PRODUCT EVIDENCE:\n{fact_sheet.model_dump_json(indent=2) if fact_sheet else '{}'}\n\n"
             f"Return STRICT JSON matching ExecutionPlan schema:\n{schema_json}"
         )
-        res = await self.client.chat_json(
-            model=self.llm_model,
-            messages=[
-                {"role": "system", "content": sys_prompt},
-                {"role": "user", "content": user_msg},
-            ],
-            temperature=0.1,
-        )
+        if self.use_openai_tool_calling:
+            submit_plan_tool = {
+                "type": "function",
+                "function": {
+                    "name": "submit_execution_plan",
+                    "description": "Submit the verified multi-step DAG ExecutionPlan.",
+                    "parameters": plan_schema,
+                },
+            }
+            res = await self.client.chat_json(
+                model=self.llm_model,
+                messages=[
+                    {"role": "system", "content": sys_prompt},
+                    {"role": "user", "content": user_msg},
+                ],
+                temperature=0.1,
+                tools=[submit_plan_tool],
+                tool_choice={"type": "function", "function": {"name": "submit_execution_plan"}},
+            )
+        else:
+            res = await self.client.chat_json(
+                model=self.llm_model,
+                messages=[
+                    {"role": "system", "content": sys_prompt},
+                    {"role": "user", "content": user_msg},
+                ],
+                temperature=0.1,
+            )
         if cost_accumulator is not None:
             cost_accumulator.record_llm(
                 "dynamic_planner", res.get("model") or self.llm_model or "", res.get("usage") or {}, model_router or ModelCatalogRouter()
@@ -254,9 +288,15 @@ class ReActDecisionAgent:
     switch_model, or abort_to_dlq.
     """
 
-    def __init__(self, client: OpenLuxClient, llm_model: Optional[str] = None) -> None:
+    def __init__(
+        self,
+        client: OpenLuxClient,
+        llm_model: Optional[str] = None,
+        use_openai_tool_calling: bool = False,
+    ) -> None:
         self.client = client
         self.llm_model = llm_model
+        self.use_openai_tool_calling = use_openai_tool_calling
 
     async def decide_repair(
         self,
@@ -275,7 +315,8 @@ class ReActDecisionAgent:
                 reason="Exhausted max_auto_corrections; routing to human review DLQ.",
             )
 
-        schema_json = json.dumps(ReActRepairDecision.model_json_schema(), ensure_ascii=False)
+        decision_schema = ReActRepairDecision.model_json_schema()
+        schema_json = json.dumps(decision_schema, ensure_ascii=False)
         sys_prompt = (
             "You are a Micro-ReAct Repair Controller inside a Multimodal Design Agent.\n"
             "A task just failed automated Critic verification. Inspect the Observation and choose the best repair action:\n"
@@ -293,14 +334,34 @@ class ReActDecisionAgent:
             f"AVAILABLE_FALLBACK_MODELS: {available_fallback_models}\n"
             f"{working_memory.build_pinned_guard_context()}"
         )
-        res = await self.client.chat_json(
-            model=self.llm_model,
-            messages=[
-                {"role": "system", "content": sys_prompt},
-                {"role": "user", "content": obs},
-            ],
-            temperature=0.1,
-        )
+        if self.use_openai_tool_calling:
+            repair_tool = {
+                "type": "function",
+                "function": {
+                    "name": "submit_repair_decision",
+                    "description": "Submit the structured Micro-ReAct repair decision.",
+                    "parameters": decision_schema,
+                },
+            }
+            res = await self.client.chat_json(
+                model=self.llm_model,
+                messages=[
+                    {"role": "system", "content": sys_prompt},
+                    {"role": "user", "content": obs},
+                ],
+                temperature=0.1,
+                tools=[repair_tool],
+                tool_choice={"type": "function", "function": {"name": "submit_repair_decision"}},
+            )
+        else:
+            res = await self.client.chat_json(
+                model=self.llm_model,
+                messages=[
+                    {"role": "system", "content": sys_prompt},
+                    {"role": "user", "content": obs},
+                ],
+                temperature=0.1,
+            )
         if cost_accumulator is not None:
             cost_accumulator.record_llm(
                 f"react_repair_{task.task_id}",

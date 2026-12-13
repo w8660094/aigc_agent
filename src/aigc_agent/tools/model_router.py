@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import os
 from typing import Any, Dict, List, Literal, Optional
 from pydantic import BaseModel, Field
 
 
 QualityTier = Literal["quality", "balanced", "fast"]
+LLMRole = Literal["planner", "text", "router", "judge", "default"]
 
 
 class ModelCapabilityEntry(BaseModel):
@@ -232,6 +234,24 @@ DEFAULT_OPENLUX_CATALOG: List[ModelCapabilityEntry] = [
         completion_price_per_1m=15.00,
         fallback_models=["gpt-5.4", "gemini-3.8-flash:stable"],
     ),
+    ModelCapabilityEntry(
+        model_id="cfm",
+        family="qwen3.5",
+        modalities=["llm"],
+        strengths=[
+            "deep_planning",
+            "complex_copy",
+            "fast_json",
+            "tool_calling",
+            "skill_routing",
+            "text_judge",
+            "internal_cfm",
+        ],
+        effort="high",
+        prompt_price_per_1m=0.0,
+        completion_price_per_1m=0.0,
+        fallback_models=[],
+    ),
 ]
 
 
@@ -456,6 +476,62 @@ class ModelCatalogRouter:
             fallback_models=list(entry.fallback_models),
             route_reason=reason,
             est_unit_cost_usd=entry.est_unit_cost_usd,
+        )
+
+    def select_llm_model(
+        self,
+        role: LLMRole = "default",
+        explicit_model: Optional[str] = None,
+    ) -> ModelRouteDecision:
+        """Select text/planner/router/judge LLM model honoring role env vars (including internal Qwen 3.5 `cfm`).
+
+        Resolution priority:
+        1. `explicit_model` passed in code
+        2. Role-specific env var:
+           - planner / router -> `PLANNER_MODEL`
+           - text             -> `TEXT_LLM_MODEL`
+           - judge            -> `TEXT_JUDGE_MODEL`
+        3. `DEFAULT_LLM_MODEL`
+        4. `CFM_MODEL` (or `"cfm"`) when `CFM_BASE_URL` is set
+        5. Catalog default (`gemini-3.8-flash:stable`)
+        """
+        if explicit_model:
+            entry = self._catalog.get(explicit_model)
+            return ModelRouteDecision(
+                selected_model=explicit_model,
+                fallback_models=list(entry.fallback_models) if entry else [],
+                route_reason=f"Explicit LLM override for role='{role}': {explicit_model}",
+                est_unit_cost_usd=0.0,
+            )
+
+        role_env_map = {
+            "planner": "PLANNER_MODEL",
+            "router": "PLANNER_MODEL",
+            "text": "TEXT_LLM_MODEL",
+            "judge": "TEXT_JUDGE_MODEL",
+            "default": "DEFAULT_LLM_MODEL",
+        }
+        env_key = role_env_map.get(role, "DEFAULT_LLM_MODEL")
+        chosen = (os.getenv(env_key) or "").strip()
+        if chosen:
+            reason = f"Env {env_key} selected for role='{role}': {chosen}"
+        else:
+            chosen = (os.getenv("DEFAULT_LLM_MODEL") or "").strip()
+            if chosen:
+                reason = f"Env DEFAULT_LLM_MODEL selected for role='{role}': {chosen}"
+            elif (os.getenv("CFM_BASE_URL") or "").strip():
+                chosen = (os.getenv("CFM_MODEL") or "cfm").strip() or "cfm"
+                reason = f"Internal Qwen 3.5 CFM_BASE_URL configured -> '{chosen}' for role='{role}'"
+            else:
+                chosen = "gemini-3.8-flash:stable"
+                reason = f"Default catalog LLM selected for role='{role}': {chosen}"
+
+        entry = self._catalog.get(chosen)
+        return ModelRouteDecision(
+            selected_model=chosen,
+            fallback_models=list(entry.fallback_models) if entry else [],
+            route_reason=reason,
+            est_unit_cost_usd=0.0,
         )
 
     def estimate_llm_cost(self, model_id: str, prompt_tokens: int, completion_tokens: int) -> float:

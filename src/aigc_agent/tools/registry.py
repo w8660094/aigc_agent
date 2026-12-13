@@ -70,8 +70,71 @@ def _hash_str(s: str) -> str:
 ToolHandler = Callable[[Dict[str, Any]], Coroutine[Any, Any, Dict[str, Any]]]
 
 
+def _parse_shorthand_param_spec(spec: Any) -> tuple[Dict[str, Any], bool]:
+    """Convert legacy shorthand annotation (e.g. \"optional int (default 3)\") into JSON Schema + is_required."""
+    if isinstance(spec, dict) and ("type" in spec or "anyOf" in spec or "enum" in spec):
+        prop = dict(spec)
+        is_req = not bool(prop.pop("optional", False))
+        return prop, is_req
+
+    raw = str(spec or "string").strip()
+    low = raw.lower()
+    is_required = not low.startswith("optional")
+    body = re.sub(r"^optional\s+", "", raw, flags=re.IGNORECASE).strip()
+    body_low = body.lower()
+
+    enum_vals = re.findall(r"'([^']+)'", body)
+    prop: Dict[str, Any]
+    if body_low.startswith("list[") or body_low.startswith("array"):
+        if "{" in body:
+            item_schema: Dict[str, Any] = {"type": "object"}
+        elif enum_vals:
+            item_schema = {"type": "string", "enum": enum_vals}
+        elif "int" in body_low:
+            item_schema = {"type": "integer"}
+        elif "float" in body_low or "number" in body_low:
+            item_schema = {"type": "number"}
+        else:
+            item_schema = {"type": "string"}
+        prop = {"type": "array", "items": item_schema, "description": raw}
+    elif enum_vals and ("|" in body) and not any(t in body_low.split()[0] for t in ("dict", "int", "float", "bool")):
+        prop = {"type": "string", "enum": enum_vals, "description": raw}
+    elif body_low.startswith("int"):
+        prop = {"type": "integer", "description": raw}
+    elif body_low.startswith("float") or body_low.startswith("number"):
+        prop = {"type": "number", "description": raw}
+    elif body_low.startswith("bool"):
+        prop = {"type": "boolean", "description": raw}
+    elif body_low.startswith("dict") or body_low.startswith("object"):
+        prop = {"type": "object", "description": raw}
+    else:
+        prop = {"type": "string", "description": raw}
+    return prop, is_required
+
+
+def normalize_openai_parameters_schema(schema: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """Ensure any tool parameter dict is a valid OpenAI Chat Completions JSON Schema object."""
+    if not schema:
+        return {"type": "object", "properties": {}, "required": []}
+    if schema.get("type") == "object" and isinstance(schema.get("properties"), dict):
+        out = dict(schema)
+        out.setdefault("required", [])
+        return out
+
+    props: Dict[str, Any] = {}
+    required: List[str] = []
+    for k, v in schema.items():
+        if k in ("type", "properties", "required", "additionalProperties"):
+            continue
+        prop, is_req = _parse_shorthand_param_spec(v)
+        props[k] = prop
+        if is_req:
+            required.append(k)
+    return {"type": "object", "properties": props, "required": required}
+
+
 class ToolDefinition(BaseModel):
-    """Dynamic plugin-style Tool descriptor exposed to DynamicTaskPlanner & Policy Guard."""
+    """Dynamic plugin-style Tool descriptor compatible with OpenAI Chat Completions `tools` format."""
 
     name: str
     description: str
@@ -79,6 +142,41 @@ class ToolDefinition(BaseModel):
     parameters_schema: Dict[str, Any] = Field(default_factory=dict)
     is_media: bool = False
     default_model_hint: str = ""
+
+    def to_openai_tool(self) -> Dict[str, Any]:
+        """Export as strict OpenAI `{"type": "function", "function": {"name", "description", "parameters"}}`."""
+        return {
+            "type": "function",
+            "function": {
+                "name": self.name,
+                "description": self.description,
+                "parameters": normalize_openai_parameters_schema(self.parameters_schema),
+            },
+        }
+
+    @classmethod
+    def from_openai_tool(
+        cls,
+        tool_spec: Dict[str, Any],
+        *,
+        executor_type: ToolExecutorType = ToolExecutorType.CLOUD_API,
+        is_media: bool = False,
+        default_model_hint: str = "",
+    ) -> "ToolDefinition":
+        """Build a ToolDefinition directly from an OpenAI tool/function specification."""
+        fn = tool_spec.get("function") if isinstance(tool_spec.get("function"), dict) else tool_spec
+        if not isinstance(fn, dict) or not str(fn.get("name") or "").strip():
+            raise ValueError("Invalid OpenAI tool spec: missing non-empty 'function.name'.")
+        return cls(
+            name=str(fn["name"]).strip(),
+            description=str(fn.get("description") or fn["name"]).strip(),
+            executor_type=executor_type,
+            parameters_schema=normalize_openai_parameters_schema(
+                fn.get("parameters") if isinstance(fn.get("parameters"), dict) else {}
+            ),
+            is_media=is_media,
+            default_model_hint=default_model_hint,
+        )
 
 
 class UnifiedToolRegistry:
@@ -105,6 +203,7 @@ class UnifiedToolRegistry:
         semantic_memories: List[str],
         episodic_cases: Dict[str, List[EpisodicCase]],
         llm_model: Optional[str] = None,
+        text_model: Optional[str] = None,
         vlm_model: Optional[str] = None,
         image_model: Optional[str] = None,
         small_model_executor: Optional[SmallModelExecutor] = None,
@@ -135,6 +234,7 @@ class UnifiedToolRegistry:
         self.semantic_memories = semantic_memories
         self.episodic_cases = episodic_cases
         self.llm_model = llm_model
+        self.text_model = text_model or llm_model
         self.vlm_model = vlm_model
         self.image_model = image_model
         self.small_model = small_model_executor
@@ -149,10 +249,10 @@ class UnifiedToolRegistry:
         self.read_project_ids: List[str] = list(read_project_ids or [])
         self.write_project_ids: Optional[List[str]] = list(write_project_ids) if write_project_ids is not None else None
         self.item_agent = ItemUnderstandingAgent(
-            client=client, llm_model=llm_model, vlm_model=vlm_model, model_router=self.model_router, kb_registry=kb_registry
+            client=client, llm_model=self.text_model, vlm_model=vlm_model, model_router=self.model_router, kb_registry=kb_registry
         )
         self.profile_agent = UserProfileAgent(
-            client=client, llm_model=llm_model, model_router=self.model_router, kb_registry=kb_registry
+            client=client, llm_model=self.text_model, model_router=self.model_router, kb_registry=kb_registry
         )
         policy_max_parallel = max(1, policy_guard.skill.tool_policy.max_parallel_media)
         if max_parallel_media_override is not None:
@@ -415,6 +515,28 @@ class UnifiedToolRegistry:
                 ),
                 self._tool_ask_human,
             ),
+            (
+                ToolDefinition(
+                    name="load_skill",
+                    description="Progressive-disclosure Skill Loader: load a registered Skill's full SOP instructions, compliance rules, and tool policy by skill_name.",
+                    executor_type=ToolExecutorType.LOCAL_DETERMINISTIC,
+                    parameters_schema={
+                        "type": "object",
+                        "properties": {
+                            "skill_name": {
+                                "type": "string",
+                                "description": "Exact registered skill name to load.",
+                            },
+                            "include_references": {
+                                "type": "boolean",
+                                "description": "Whether to include mandatory_prereads reference paths.",
+                            },
+                        },
+                        "required": ["skill_name"],
+                    },
+                ),
+                self._tool_load_skill,
+            ),
         ]
         for defn, handler in builtins:
             self.register_tool(defn, handler)
@@ -423,6 +545,29 @@ class UnifiedToolRegistry:
         """Dynamically register any custom tool, MCP adapter, small model, or ComfyUI workflow."""
         self._definitions[definition.name] = definition
         self._handlers[definition.name] = handler
+
+    def register_openai_tool(
+        self,
+        openai_tool: Dict[str, Any],
+        handler: ToolHandler,
+        *,
+        executor_type: ToolExecutorType = ToolExecutorType.CLOUD_API,
+        is_media: bool = False,
+        default_model_hint: str = "",
+    ) -> ToolDefinition:
+        """Register a tool directly from a standard OpenAI Chat Completions tool schema.
+
+        Accepts either `{"type": "function", "function": {"name": ..., "description": ..., "parameters": {...}}}`
+        or a bare function schema dict `{"name": ..., "description": ..., "parameters": {...}}`.
+        """
+        defn = ToolDefinition.from_openai_tool(
+            openai_tool,
+            executor_type=executor_type,
+            is_media=is_media,
+            default_model_hint=default_model_hint,
+        )
+        self.register_tool(defn, handler)
+        return defn
 
     async def _run_comfy_with_lineage(self, tool_name: str, workflow_name: str, params: Dict[str, Any]) -> Dict[str, Any]:
         if not self.comfy:
@@ -509,7 +654,7 @@ class UnifiedToolRegistry:
         return list(self._definitions.keys())
 
     def list_tool_definitions(self, allowed_tools: Optional[List[str]] = None) -> List[Dict[str, Any]]:
-        """Export live ToolDefinition schemas filtered by SkillPolicy allowed_tools."""
+        """Export live ToolDefinition schemas filtered by SkillPolicy allowed_tools (with OpenAI JSON Schema included)."""
         is_restrict = self.policy.skill.tool_policy.mode == "restrict" and self.policy.skill.tool_policy.enforcement == "enforce"
         if allowed_tools is not None and (bool(allowed_tools) or is_restrict):
             allow_set: Optional[set[str]] = set(allowed_tools)
@@ -519,8 +664,170 @@ class UnifiedToolRegistry:
         for name, defn in self._definitions.items():
             if allow_set is not None and name not in allow_set and name != "ask_human":
                 continue
-            out.append(defn.model_dump())
+            dumped = defn.model_dump()
+            dumped["openai_tool"] = defn.to_openai_tool()
+            out.append(dumped)
         return out
+
+    def list_openai_tools(
+        self,
+        allowed_tools: Optional[List[str]] = None,
+        *,
+        include_skill_loader: bool = False,
+        include_skill_tools: bool = False,
+        include_ask_human: bool = False,
+    ) -> List[Dict[str, Any]]:
+        """Export policy-permitted tools (and optionally Skills) in strict OpenAI Chat Completions `tools` format."""
+        is_restrict = self.policy.skill.tool_policy.mode == "restrict" and self.policy.skill.tool_policy.enforcement == "enforce"
+        if allowed_tools is not None and (bool(allowed_tools) or is_restrict):
+            allow_set: Optional[set[str]] = set(allowed_tools)
+        elif is_restrict:
+            allow_set = set(self.policy.skill.tool_policy.allowed_tools)
+        else:
+            allow_set = None
+
+        out: List[Dict[str, Any]] = []
+        seen_names: set[str] = set()
+        for name, defn in self._definitions.items():
+            if name == "ask_human" and not include_ask_human:
+                continue
+            if name == "load_skill" and not include_skill_loader and (allow_set is None or "load_skill" not in allow_set):
+                continue
+            if allow_set is not None and name not in allow_set:
+                if not (name == "ask_human" and include_ask_human) and not (name == "load_skill" and include_skill_loader):
+                    continue
+            if name == "load_skill":
+                out.append(self.skills.get_openai_skill_loader_tool())
+            else:
+                out.append(defn.to_openai_tool())
+            seen_names.add(name)
+
+        if include_skill_loader and "load_skill" not in seen_names:
+            out.append(self.skills.get_openai_skill_loader_tool())
+            seen_names.add("load_skill")
+
+        if include_skill_tools:
+            for st in self.skills.list_openai_skill_tools():
+                sname = st["function"]["name"]
+                if sname not in seen_names:
+                    out.append(st)
+                    seen_names.add(sname)
+        return out
+
+    async def execute_openai_tool_call(self, tool_call: Dict[str, Any]) -> Dict[str, Any]:
+        """Execute a single OpenAI assistant `tool_call` object and return an OpenAI `role='tool'` message."""
+        call_id = str(tool_call.get("id") or f"call_{self._next_step()}")
+        fn = tool_call.get("function") if isinstance(tool_call.get("function"), dict) else {}
+        name = str(fn.get("name") or tool_call.get("name") or "").strip()
+        raw_args = fn.get("arguments") if "arguments" in fn else tool_call.get("arguments", "{}")
+
+        try:
+            if isinstance(raw_args, dict):
+                args = raw_args
+            elif isinstance(raw_args, str) and raw_args.strip():
+                parsed_args = json.loads(raw_args)
+                if not isinstance(parsed_args, dict):
+                    raise ValueError(f"Tool arguments for '{name}' must be a JSON object.")
+                args = parsed_args
+            else:
+                args = {}
+
+            if name == "load_skill":
+                result = await self._tool_load_skill(args)
+            elif name.startswith("use_skill_"):
+                resolved_skill = self.skills.resolve_openai_skill_tool_name(name)
+                if resolved_skill is None:
+                    raise KeyError(f"Unknown OpenAI skill tool: {name}")
+                result = await self._tool_load_skill({"skill_name": resolved_skill.name, **args})
+            else:
+                result = await self.invoke(name, args)
+            content = json.dumps(result, ensure_ascii=False)
+        except Exception as exc:
+            content = json.dumps(
+                {"error": str(exc), "error_type": type(exc).__name__, "tool": name},
+                ensure_ascii=False,
+            )
+
+        return {
+            "role": "tool",
+            "tool_call_id": call_id,
+            "name": name,
+            "content": content,
+        }
+
+    async def execute_openai_tool_calls(self, tool_calls: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """Execute a batch of OpenAI `tool_calls` sequentially (preserving read_skill_file preread order)."""
+        results: List[Dict[str, Any]] = []
+        for tc in tool_calls:
+            results.append(await self.execute_openai_tool_call(tc))
+        return results
+
+    async def run_openai_tool_loop(
+        self,
+        messages: List[Dict[str, Any]],
+        *,
+        model: Optional[str] = None,
+        allowed_tools: Optional[List[str]] = None,
+        include_skill_loader: bool = True,
+        include_skill_tools: bool = False,
+        max_rounds: int = 6,
+        temperature: float = 0.2,
+        extra_body: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """Run a standard OpenAI Chat Completions multi-turn function/tool-calling loop (compatible with `cfm` / Qwen 3.5)."""
+        conv: List[Dict[str, Any]] = [dict(m) for m in messages]
+        openai_tools = self.list_openai_tools(
+            allowed_tools=allowed_tools,
+            include_skill_loader=include_skill_loader,
+            include_skill_tools=include_skill_tools,
+        )
+        eff_model = model or self.text_model or self.llm_model
+        tool_history: List[Dict[str, Any]] = []
+        last_res: Dict[str, Any] = {}
+
+        for round_idx in range(1, max(1, int(max_rounds)) + 1):
+            last_res = await self.client.chat_completion(
+                messages=conv,
+                model=eff_model,
+                temperature=temperature,
+                tools=openai_tools if openai_tools else None,
+                extra_body=extra_body,
+            )
+            self.costs.record_llm(
+                f"openai_tool_loop_r{round_idx}",
+                last_res.get("model") or eff_model or "",
+                last_res.get("usage") or {},
+                self.model_router,
+            )
+            assistant_msg = last_res.get("message") or {
+                "role": "assistant",
+                "content": last_res.get("content", ""),
+            }
+            conv.append(assistant_msg)
+            tcs = last_res.get("tool_calls") or []
+            if not tcs:
+                return {
+                    "model": last_res.get("model") or eff_model,
+                    "content": last_res.get("content", ""),
+                    "reasoning_content": last_res.get("reasoning_content", ""),
+                    "rounds": round_idx,
+                    "tool_history": tool_history,
+                    "messages": conv,
+                }
+            tool_msgs = await self.execute_openai_tool_calls(tcs)
+            for tc, tm in zip(tcs, tool_msgs):
+                tool_history.append({"tool_call": tc, "tool_message": tm})
+                conv.append(tm)
+
+        return {
+            "model": last_res.get("model") or eff_model,
+            "content": last_res.get("content", ""),
+            "reasoning_content": last_res.get("reasoning_content", ""),
+            "rounds": max(1, int(max_rounds)),
+            "tool_history": tool_history,
+            "messages": conv,
+            "truncated_by_max_rounds": True,
+        }
 
     def _next_step(self) -> int:
         self._step_counter += 1
@@ -534,6 +841,27 @@ class UnifiedToolRegistry:
         if not handler:
             raise KeyError(f"Unregistered tool: {tool_name}")
         return await handler(params)
+
+    async def _tool_load_skill(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        skill_name = str(params.get("skill_name") or "").strip()
+        if not skill_name:
+            return {"available_skills": self.skills.list_index()}
+        skill = self.skills.get(skill_name)
+        include_refs = bool(params.get("include_references", True))
+        payload: Dict[str, Any] = {
+            "name": skill.name,
+            "title": skill.title,
+            "kind": skill.kind,
+            "version": skill.version,
+            "description": skill.description,
+            "category_banned_ko_terms": skill.category_banned_ko_terms,
+            "allowed_tools": skill.tool_policy.allowed_tools,
+            "instructions": skill.markdown_body,
+        }
+        if include_refs:
+            payload["mandatory_prereads"] = skill.tool_policy.mandatory_prereads
+        self.wm.add_message("tool", f"load_skill({skill.name}) loaded ({len(skill.markdown_body)} chars)")
+        return payload
 
     async def _tool_read_skill_file(self, params: Dict[str, Any]) -> Dict[str, Any]:
         rel_path = str(params.get("relative_path") or "references/image/prompt-rewrite.md")
@@ -691,7 +1019,7 @@ class UnifiedToolRegistry:
             user_prompt += f"\n=== MANDATORY REVISION FROM CRITIC ===\n{critic_feedback}\n"
 
         res = await self.client.chat_json(
-            model=params.get("model") or self.llm_model,
+            model=params.get("model") or self.text_model,
             messages=[
                 {"role": "system", "content": sys_prompt},
                 {"role": "user", "content": user_prompt},
@@ -801,7 +1129,7 @@ class UnifiedToolRegistry:
             user_prompt += f"\n=== MANDATORY REVISION FROM AUTO-JUDGE ===\n{critic_feedback}\n"
 
         res = await self.client.chat_json(
-            model=params.get("model") or self.llm_model,
+            model=params.get("model") or self.text_model,
             messages=[
                 {"role": "system", "content": sys_prompt},
                 {"role": "user", "content": user_prompt},

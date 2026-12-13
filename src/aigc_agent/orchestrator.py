@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import time
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
@@ -75,6 +76,8 @@ class DAGReActOrchestrator:
         skill_registry: SkillRegistry,
         memory_store: LongTermMemoryStore,
         llm_model: Optional[str] = None,
+        planner_model: Optional[str] = None,
+        text_model: Optional[str] = None,
         vlm_model: Optional[str] = None,
         image_model: Optional[str] = None,
         fallback_image_models: Optional[List[str]] = None,
@@ -90,13 +93,33 @@ class DAGReActOrchestrator:
         video_judge_registrar: Optional[Callable[[VideoAutoJudgeEngine], None]] = None,
         kb_registry: Optional[KnowledgeBaseRegistry] = None,
         project_memory: Optional[ProjectMemoryStore] = None,
+        use_openai_tool_calling: bool = False,
     ) -> None:
         self.client = client
         self.skills = skill_registry
         self.memory = memory_store
-        self.llm_model = llm_model
+        cfm_env_default = (os.getenv("CFM_MODEL") or "cfm").strip() if (os.getenv("CFM_BASE_URL") or "").strip() else None
+        self.llm_model = llm_model or (os.getenv("DEFAULT_LLM_MODEL") or "").strip() or cfm_env_default
+        self.planner_model = (
+            planner_model
+            or (os.getenv("PLANNER_MODEL") or "").strip()
+            or llm_model
+            or self.llm_model
+        )
+        self.text_model = (
+            text_model
+            or (os.getenv("TEXT_LLM_MODEL") or "").strip()
+            or llm_model
+            or self.llm_model
+        )
+        self.text_judge_model = (
+            (os.getenv("TEXT_JUDGE_MODEL") or "").strip()
+            or self.text_model
+            or self.llm_model
+        )
         self.vlm_model = vlm_model
         self.image_model = image_model
+        self.use_openai_tool_calling = use_openai_tool_calling
         self.fallback_image_models = fallback_image_models or [
             "gpt-image-2.6-sunburst",
             "gemini-nano-banana-2.1",
@@ -117,24 +140,33 @@ class DAGReActOrchestrator:
             self.model_router.load_routing_overrides(self.harness_genome.routing_overrides)
         self.quality_tier: QualityTier = quality_tier
         self.tool_registrar = tool_registrar
-        self.skill_router = ProgressiveSkillRouter(skill_registry, client, llm_model=llm_model)
+        self.skill_router = ProgressiveSkillRouter(
+            skill_registry,
+            client,
+            llm_model=self.planner_model,
+            use_openai_tool_calling=use_openai_tool_calling,
+        )
         self.kb = kb_registry
         self.project_memory = project_memory or ProjectMemoryStore(
             db_path=memory_store.db_path,
             export_root=memory_store.db_path.parent / "project_memories",
         )
         self.item_agent = ItemUnderstandingAgent(
-            client, llm_model=llm_model, vlm_model=vlm_model, model_router=self.model_router, kb_registry=kb_registry
+            client, llm_model=self.text_model, vlm_model=vlm_model, model_router=self.model_router, kb_registry=kb_registry
         )
         self.profile_agent = UserProfileAgent(
-            client, llm_model=llm_model, model_router=self.model_router, kb_registry=kb_registry
+            client, llm_model=self.text_model, model_router=self.model_router, kb_registry=kb_registry
         )
-        self.planner = DynamicTaskPlanner(client, llm_model=llm_model)
-        self.react_decider = ReActDecisionAgent(client, llm_model=llm_model)
+        self.planner = DynamicTaskPlanner(
+            client, llm_model=self.planner_model, use_openai_tool_calling=use_openai_tool_calling
+        )
+        self.react_decider = ReActDecisionAgent(
+            client, llm_model=self.planner_model, use_openai_tool_calling=use_openai_tool_calling
+        )
         self.auto_judge = AutoJudgeEngine(client, vlm_model=vlm_model)
         if judge_registrar is not None:
             judge_registrar(self.auto_judge)
-        self.text_auto_judge = TextAutoJudgeEngine(client, llm_model=llm_model)
+        self.text_auto_judge = TextAutoJudgeEngine(client, llm_model=self.text_judge_model)
         if text_judge_registrar is not None:
             text_judge_registrar(self.text_auto_judge)
         self.video_auto_judge = VideoAutoJudgeEngine(
@@ -474,6 +506,7 @@ class DAGReActOrchestrator:
             semantic_memories=[m.content for m in sem_memories],
             episodic_cases=epi_cases,
             llm_model=self.llm_model,
+            text_model=self.text_model,
             vlm_model=self.vlm_model,
             image_model=self.image_model,
             small_model_executor=self.small_model,
@@ -494,6 +527,10 @@ class DAGReActOrchestrator:
             self.tool_registrar(registry)
 
         live_tool_defs = registry.list_tool_definitions(skill_bundle.merged_policy.allowed_tools)
+        live_openai_tools = registry.list_openai_tools(
+            skill_bundle.merged_policy.allowed_tools,
+            include_ask_human=allow_ask_human,
+        )
 
         # Load Visual Director Blueprint Guide compiled through active HarnessGenome (pruned crutches omitted!)
         try:
@@ -547,6 +584,7 @@ class DAGReActOrchestrator:
                 episodic_cases=epi_cases,
                 has_reference_image=has_ref_image,
                 tool_definitions=live_tool_defs,
+                openai_tools=live_openai_tools,
                 model_catalog_summary=self.model_router.describe_for_planner(),
                 multi_turn_context=multi_turn_context,
                 allow_ask_human=allow_ask_human,

@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import os
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -79,11 +80,23 @@ class DesignAgentRuntime:
         self.skills = skill_registry
         self.memory = memory_store
         self.small_model = small_model_executor
-        self.llm_model = llm_model
+        cfm_env_default = (os.getenv("CFM_MODEL") or "cfm").strip() if (os.getenv("CFM_BASE_URL") or "").strip() else None
+        self.llm_model = (
+            llm_model
+            or (os.getenv("TEXT_LLM_MODEL") or "").strip()
+            or (os.getenv("DEFAULT_LLM_MODEL") or "").strip()
+            or cfm_env_default
+        )
+        self.planner_model = (
+            (os.getenv("PLANNER_MODEL") or "").strip()
+            or llm_model
+            or (os.getenv("DEFAULT_LLM_MODEL") or "").strip()
+            or cfm_env_default
+        )
         self.vlm_model = vlm_model
         self.image_model = image_model
         self.video_model = video_model
-        self.skill_router = ProgressiveSkillRouter(skill_registry, openlux_client, llm_model=llm_model)
+        self.skill_router = ProgressiveSkillRouter(skill_registry, openlux_client, llm_model=self.planner_model)
 
     async def run_product_enrichment(
         self,

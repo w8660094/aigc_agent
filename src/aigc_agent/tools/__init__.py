@@ -7,16 +7,21 @@ from typing import Any
 
 _EXPORTS = {
     "ComfyUIWorkflowExecutor": (".media_gateway", "ComfyUIWorkflowExecutor"),
+    "OpenAIProviderEndpoint": (".media_gateway", "OpenAIProviderEndpoint"),
     "OpenLuxClient": (".media_gateway", "OpenLuxClient"),
     "SmallModelExecutor": (".media_gateway", "SmallModelExecutor"),
     "encode_image_data_uri": (".media_gateway", "encode_image_data_uri"),
+    "parse_qwen_tool_calls": (".media_gateway", "parse_qwen_tool_calls"),
+    "strip_thinking_tags": (".media_gateway", "strip_thinking_tags"),
     "CostAccumulator": (".model_router", "CostAccumulator"),
+    "LLMRole": (".model_router", "LLMRole"),
     "ModelCapabilityEntry": (".model_router", "ModelCapabilityEntry"),
     "ModelCatalogRouter": (".model_router", "ModelCatalogRouter"),
     "ModelRouteDecision": (".model_router", "ModelRouteDecision"),
     "QualityTier": (".model_router", "QualityTier"),
     "ToolDefinition": (".registry", "ToolDefinition"),
     "UnifiedToolRegistry": (".registry", "UnifiedToolRegistry"),
+    "normalize_openai_parameters_schema": (".registry", "normalize_openai_parameters_schema"),
     "resolve_template_refs": (".registry", "resolve_template_refs"),
     "render_korean_vector_overlay": (".vector_layout", "render_korean_vector_overlay"),
 }

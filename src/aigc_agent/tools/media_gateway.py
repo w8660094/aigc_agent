@@ -7,7 +7,8 @@ import mimetypes
 import os
 import re
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
+from uuid import uuid4
 
 import httpx
 from pydantic import BaseModel, Field
@@ -17,6 +18,101 @@ from ..schemas import ToolExecutorType
 
 from PIL import Image
 import io
+
+
+_THINK_BLOCK_RE = re.compile(r"<think>([\s\S]*?)</think>", flags=re.IGNORECASE)
+_QWEN_TOOL_CALL_RE = re.compile(r"<tool_call>\s*([\s\S]*?)\s*</tool_call>", flags=re.IGNORECASE)
+
+
+def strip_thinking_tags(raw_text: str) -> Tuple[str, str]:
+    """Strip Qwen 3 / Qwen 3.5 / CFM `<think>...</think>` reasoning blocks cleanly.
+
+    Returns `(clean_content, extracted_reasoning)` so JSON extraction and downstream
+    text deliverables are never polluted by internal chain-of-thought text.
+    """
+    text = raw_text or ""
+    thoughts: List[str] = []
+
+    def _collect(m: re.Match[str]) -> str:
+        t = (m.group(1) or "").strip()
+        if t:
+            thoughts.append(t)
+        return ""
+
+    cleaned = _THINK_BLOCK_RE.sub(_collect, text)
+    # Handle truncated unclosed `<think>...` if max_tokens cut off mid-thought
+    lower_clean = cleaned.lower()
+    open_idx = lower_clean.find("<think>")
+    if open_idx != -1:
+        tail = cleaned[open_idx + len("<think>") :].strip()
+        if tail:
+            thoughts.append(tail)
+        cleaned = cleaned[:open_idx]
+    return cleaned.strip(), "\n\n".join(thoughts).strip()
+
+
+def _normalize_openai_tool_calls(raw_tool_calls: Any) -> List[Dict[str, Any]]:
+    """Normalize provider tool_calls into strict OpenAI Chat Completions format."""
+    if not isinstance(raw_tool_calls, list):
+        return []
+    out: List[Dict[str, Any]] = []
+    for tc in raw_tool_calls:
+        if not isinstance(tc, dict):
+            continue
+        fn = tc.get("function") if isinstance(tc.get("function"), dict) else {}
+        name = str(fn.get("name") or tc.get("name") or "").strip()
+        if not name:
+            continue
+        raw_args = fn.get("arguments") if "arguments" in fn else tc.get("arguments", "{}")
+        if isinstance(raw_args, str):
+            args_str = raw_args.strip() or "{}"
+        else:
+            args_str = json.dumps(raw_args if raw_args is not None else {}, ensure_ascii=False)
+        out.append(
+            {
+                "id": str(tc.get("id") or f"call_{uuid4().hex[:12]}"),
+                "type": "function",
+                "function": {"name": name, "arguments": args_str},
+            }
+        )
+    return out
+
+
+def parse_qwen_tool_calls(raw_text: str) -> Tuple[str, List[Dict[str, Any]]]:
+    """Fallback parser for Qwen `<tool_call>{"name": ..., "arguments": ...}</tool_call>` XML tags.
+
+    Used automatically when an internal vLLM/SGLang Qwen 3.5 (`cfm`) server returns tool calls
+    inline in `message.content` instead of structured `message.tool_calls`.
+    """
+    text = raw_text or ""
+    if "<tool_call>" not in text.lower():
+        return text, []
+    found: List[Dict[str, Any]] = []
+
+    def _extract(m: re.Match[str]) -> str:
+        body = (m.group(1) or "").strip()
+        try:
+            obj = json.loads(body)
+        except json.JSONDecodeError:
+            try:
+                obj = extract_json_object(body)
+            except Exception:
+                return m.group(0)
+        if isinstance(obj, dict) and obj.get("name"):
+            args = obj.get("arguments", {})
+            args_str = args if isinstance(args, str) else json.dumps(args, ensure_ascii=False)
+            found.append(
+                {
+                    "id": str(obj.get("id") or f"call_{uuid4().hex[:12]}"),
+                    "type": "function",
+                    "function": {"name": str(obj["name"]).strip(), "arguments": args_str},
+                }
+            )
+            return ""
+        return m.group(0)
+
+    cleaned = _QWEN_TOOL_CALL_RE.sub(_extract, text).strip()
+    return cleaned, found
 
 
 def encode_image_data_uri(
@@ -41,8 +137,8 @@ def encode_image_data_uri(
 
 
 def extract_json_object(raw_text: str) -> Dict[str, Any]:
-    """Robustly extract a JSON object from LLM output (handles fenced ```json blocks & trailing prose)."""
-    text = (raw_text or "").strip()
+    """Robustly extract a JSON object from LLM output (handles Qwen `<think>` tags, fenced ```json blocks & trailing prose)."""
+    text, _ = strip_thinking_tags(raw_text or "")
     decoder = json.JSONDecoder()
 
     # 1. Try fenced ```json ... ``` blocks first (non-greedy so multiple blocks don't merge)
@@ -74,6 +170,65 @@ def extract_json_object(raw_text: str) -> Dict[str, Any]:
     return json.loads(text)
 
 
+def _chat_completions_url(base_url: str) -> str:
+    """Normalize an OpenAI-compatible base URL into its `/chat/completions` endpoint."""
+    cleaned = (base_url or "").strip().rstrip("/")
+    if cleaned.endswith("/chat/completions"):
+        return cleaned
+    if cleaned.endswith("/v1") or re.search(r"/v\d+(?:beta\d*)?$", cleaned):
+        return f"{cleaned}/chat/completions"
+    return f"{cleaned}/v1/chat/completions"
+
+
+def _parse_optional_bool_env(name: str) -> Optional[bool]:
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        return None
+    val = raw.strip().lower()
+    if val in ("1", "true", "yes", "on"):
+        return True
+    if val in ("0", "false", "no", "off"):
+        return False
+    return None
+
+
+class OpenAIProviderEndpoint(BaseModel):
+    """Configuration for an OpenAI-compatible LLM/VLM provider (e.g. internal Qwen 3.5 `cfm` API)."""
+
+    name: str
+    base_url: str
+    api_key: str = ""
+    default_model: Optional[str] = None
+    api_model_name: Optional[str] = Field(
+        default=None,
+        description="Optional wire-level model name sent in HTTP payload (e.g. vLLM --served-model-name).",
+    )
+    model_aliases: List[str] = Field(default_factory=list)
+    model_prefixes: List[str] = Field(default_factory=list)
+    supports_response_format: bool = True
+    supports_tools: bool = True
+    enable_thinking: Optional[bool] = Field(
+        default=None,
+        description="Optional Qwen 3 / 3.5 thinking mode toggle sent via `chat_template_kwargs.enable_thinking`.",
+    )
+    extra_body: Dict[str, Any] = Field(default_factory=dict)
+    extra_headers: Dict[str, str] = Field(default_factory=dict)
+    timeout_sec: Optional[float] = None
+
+    def matches_model(self, model_id: str) -> bool:
+        mid = (model_id or "").strip()
+        if not mid:
+            return False
+        mid_l = mid.lower()
+        if self.default_model and mid_l == self.default_model.strip().lower():
+            return True
+        if any(mid_l == a.strip().lower() for a in self.model_aliases if a.strip()):
+            return True
+        if any(mid_l.startswith(p.strip().lower()) for p in self.model_prefixes if p.strip()):
+            return True
+        return False
+
+
 class MediaToolSpec(BaseModel):
     tool_id: str
     category: str
@@ -85,13 +240,14 @@ class MediaToolSpec(BaseModel):
 
 
 class OpenLuxClient:
-    """Unified API-First Client for OpenLux (https://api.openlux.ai).
+    """Unified OpenAI-Compatible Multimodal Client (OpenLux + Internal Qwen 3.5 `cfm` + Custom OpenAI Providers).
 
     Supports:
-    - OpenAI-compatible multimodal LLM/VLM (/v1/chat/completions)
-    - OpenAI-compatible image edit & generation (/v1/images/edits, /v1/images/generations)
-    - Volcengine Ark Seedance 2.5 video tasks (/api/v3/contents/generations/tasks)
-    - Alibaba Bailian Wan 3.0 video tasks (/alibailian/api/v1/services/aigc/video-generation/video-synthesis)
+    - OpenAI-compatible LLM/VLM (`/v1/chat/completions`) with native `tools`/`tool_calls`, `response_format`,
+      per-model provider routing (e.g. routing `cfm` to internal Qwen 3.5 API while keeping image/video on OpenLux),
+      and Qwen 3.5 `<think>` / `<tool_call>` / `chat_template_kwargs.enable_thinking` compatibility.
+    - OpenAI-compatible image edit & generation (`/v1/images/edits`, `/v1/images/generations`) & Gemini `/v1beta`
+    - Volcengine Ark Seedance 2.5 & Alibaba Bailian Wan 2.6 I2V video tasks
     """
 
     def __init__(
@@ -99,18 +255,121 @@ class OpenLuxClient:
         base_url: Optional[str] = None,
         api_key: Optional[str] = None,
         timeout_sec: float = 180.0,
+        providers: Optional[List[OpenAIProviderEndpoint]] = None,
     ) -> None:
         self.base_url = (base_url or os.getenv("OPENLUX_BASE_URL") or "https://api.openlux.ai").rstrip("/")
-        self.api_key = api_key or os.getenv("OPENLUX_API_KEY") or ""
-        if not self.api_key:
-            raise ValueError("OPENLUX_API_KEY is missing. Set it in .env or environment.")
+        self.api_key = api_key if api_key is not None else (os.getenv("OPENLUX_API_KEY") or os.getenv("OPENAI_API_KEY") or "")
         self.timeout = httpx.Timeout(timeout_sec, connect=20.0)
+        self._providers: Dict[str, OpenAIProviderEndpoint] = {}
+
+        # Auto-register internal Qwen 3.5 `cfm` endpoint from env when CFM_BASE_URL is configured
+        cfm_base = (os.getenv("CFM_BASE_URL") or "").strip()
+        if cfm_base:
+            cfm_model = (os.getenv("CFM_MODEL") or "cfm").strip() or "cfm"
+            cfm_served = (os.getenv("CFM_SERVED_MODEL") or "").strip() or None
+            cfm_extra_raw = (os.getenv("CFM_EXTRA_BODY") or "").strip()
+            cfm_extra: Dict[str, Any] = {}
+            if cfm_extra_raw:
+                try:
+                    parsed_ex = json.loads(cfm_extra_raw)
+                    if isinstance(parsed_ex, dict):
+                        cfm_extra = parsed_ex
+                except json.JSONDecodeError:
+                    cfm_extra = {}
+            supp_rf = _parse_optional_bool_env("CFM_SUPPORTS_RESPONSE_FORMAT")
+            self.register_cfm_provider(
+                base_url=cfm_base,
+                api_key=(os.getenv("CFM_API_KEY") or "").strip(),
+                model_name=cfm_model,
+                served_model=cfm_served,
+                enable_thinking=_parse_optional_bool_env("CFM_ENABLE_THINKING"),
+                supports_response_format=True if supp_rf is None else supp_rf,
+                extra_body=cfm_extra,
+            )
+
+        for ep in providers or []:
+            self.register_provider(ep)
+
+        if not self.api_key and not self._providers:
+            raise ValueError(
+                "No LLM/API credentials configured. Set OPENLUX_API_KEY (or CFM_BASE_URL / providers) in .env or environment."
+            )
+
+    def register_provider(self, endpoint: OpenAIProviderEndpoint) -> None:
+        """Register a custom OpenAI-compatible provider endpoint (routed by model alias/prefix)."""
+        self._providers[endpoint.name] = endpoint
+
+    def register_cfm_provider(
+        self,
+        base_url: str,
+        *,
+        api_key: str = "",
+        model_name: str = "cfm",
+        served_model: Optional[str] = None,
+        enable_thinking: Optional[bool] = None,
+        supports_response_format: bool = True,
+        supports_tools: bool = True,
+        extra_body: Optional[Dict[str, Any]] = None,
+        extra_headers: Optional[Dict[str, str]] = None,
+        timeout_sec: Optional[float] = None,
+    ) -> OpenAIProviderEndpoint:
+        """Convenience helper to register the internal Qwen 3.5-based `cfm` OpenAI-compatible API."""
+        aliases = list(dict.fromkeys([model_name, "cfm"]))
+        ep = OpenAIProviderEndpoint(
+            name="cfm",
+            base_url=base_url.rstrip("/"),
+            api_key=api_key,
+            default_model=model_name,
+            api_model_name=served_model or model_name,
+            model_aliases=aliases,
+            model_prefixes=["cfm/", "cfm-"],
+            supports_response_format=supports_response_format,
+            supports_tools=supports_tools,
+            enable_thinking=enable_thinking,
+            extra_body=dict(extra_body or {}),
+            extra_headers=dict(extra_headers or {}),
+            timeout_sec=timeout_sec,
+        )
+        self.register_provider(ep)
+        return ep
+
+    def list_providers(self) -> List[OpenAIProviderEndpoint]:
+        return list(self._providers.values())
+
+    def resolve_chat_endpoint(
+        self, model_id: str
+    ) -> Tuple[str, Dict[str, str], str, Optional[OpenAIProviderEndpoint]]:
+        """Resolve `(chat_completions_url, headers, wire_model_name, provider)` for a given `model_id`."""
+        for ep in self._providers.values():
+            if ep.matches_model(model_id):
+                headers: Dict[str, str] = {"Content-Type": "application/json", **ep.extra_headers}
+                if ep.api_key:
+                    headers["Authorization"] = f"Bearer {ep.api_key}"
+                wire_model = ep.api_model_name if (ep.api_model_name and model_id.lower() in {a.lower() for a in ([ep.default_model or ""] + ep.model_aliases)}) else model_id
+                return _chat_completions_url(ep.base_url), headers, wire_model, ep
+
+        return _chat_completions_url(self.base_url), self._headers(json_content=True), model_id, None
 
     def _headers(self, json_content: bool = True) -> Dict[str, str]:
-        h = {"Authorization": f"Bearer {self.api_key}"}
+        h: Dict[str, str] = {}
+        if self.api_key:
+            h["Authorization"] = f"Bearer {self.api_key}"
         if json_content:
             h["Content-Type"] = "application/json"
         return h
+
+    def _default_chat_fallbacks(self, primary: str, is_vision: bool) -> List[str]:
+        env_fb = os.getenv("LLM_FALLBACK_MODELS")
+        if env_fb is not None:
+            return [m.strip() for m in env_fb.split(",") if m.strip() and m.strip() != primary]
+        # If primary routes to a dedicated internal provider (e.g. `cfm`) and no OPENLUX_API_KEY is set,
+        # do NOT attempt unauthenticated fallback to external cloud models.
+        _, _, _, provider = self.resolve_chat_endpoint(primary)
+        if provider is not None and not self.api_key:
+            return []
+        if is_vision:
+            return ["claude-sonnet-5-5", "gemini-3.8-flash:stable"]
+        return ["gpt-5.4", "claude-sonnet-5-5"]
 
     async def chat_completion(
         self,
@@ -119,6 +378,12 @@ class OpenLuxClient:
         fallback_models: Optional[List[str]] = None,
         temperature: float = 0.2,
         response_json: bool = False,
+        response_format: Optional[Dict[str, Any]] = None,
+        tools: Optional[List[Dict[str, Any]]] = None,
+        tool_choice: Optional[Any] = None,
+        parallel_tool_calls: Optional[bool] = None,
+        max_tokens: Optional[int] = None,
+        extra_body: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         is_vision = any(
             isinstance(m.get("content"), list)
@@ -127,57 +392,134 @@ class OpenLuxClient:
         )
         if model:
             primary = model
-            default_fb = ["claude-sonnet-5-5", "gemini-3.8-flash:stable"] if is_vision else ["gpt-5.4", "claude-sonnet-5-5"]
-            fallbacks = list(fallback_models if fallback_models is not None else default_fb)
+            fallbacks = list(fallback_models if fallback_models is not None else self._default_chat_fallbacks(primary, is_vision))
         elif is_vision:
             primary = os.getenv("DEFAULT_VLM_MODEL") or "gpt-5.4"
-            fallbacks = list(fallback_models if fallback_models is not None else ["claude-sonnet-5-5", "gemini-3.8-flash:stable"])
+            fallbacks = list(fallback_models if fallback_models is not None else self._default_chat_fallbacks(primary, True))
         else:
-            primary = os.getenv("DEFAULT_LLM_MODEL") or "gemini-3.8-flash:stable"
-            fallbacks = list(fallback_models if fallback_models is not None else ["gpt-5.4", "claude-sonnet-5-5"])
+            primary = (
+                os.getenv("DEFAULT_LLM_MODEL")
+                or (self._providers["cfm"].default_model if "cfm" in self._providers and not self.api_key else None)
+                or "gemini-3.8-flash:stable"
+            )
+            fallbacks = list(fallback_models if fallback_models is not None else self._default_chat_fallbacks(primary, False))
 
         candidates: List[str] = []
         for c in [primary] + fallbacks:
             if c and c not in candidates:
                 candidates.append(c)
         last_err: Optional[Exception] = None
-        chat_timeout = httpx.Timeout(min(float(self.timeout.read or 60.0), 60.0), connect=15.0)
+        default_chat_timeout = min(float(self.timeout.read or 60.0), 60.0)
 
-        async with httpx.AsyncClient(timeout=chat_timeout) as client:
-            for candidate in candidates:
-                payload: Dict[str, Any] = {
-                    "model": candidate,
-                    "messages": messages,
-                    "temperature": temperature,
-                }
-                if response_json:
-                    payload["response_format"] = {"type": "json_object"}
+        for candidate in candidates:
+            url, headers, wire_model, provider = self.resolve_chat_endpoint(candidate)
+            cand_timeout_val = (
+                float(provider.timeout_sec)
+                if (provider is not None and provider.timeout_sec is not None)
+                else default_chat_timeout
+            )
+            chat_timeout = httpx.Timeout(cand_timeout_val, connect=15.0)
+
+            payload: Dict[str, Any] = {
+                "model": wire_model,
+                "messages": messages,
+                "temperature": temperature,
+            }
+            if max_tokens is not None:
+                payload["max_tokens"] = int(max_tokens)
+
+            # Effective response_format (OpenAI standard; gracefully skipped/downgraded if provider rejects it)
+            eff_rf: Optional[Dict[str, Any]] = response_format
+            if eff_rf is None and response_json:
+                eff_rf = {"type": "json_object"}
+            if eff_rf is not None and (provider is None or provider.supports_response_format):
+                payload["response_format"] = eff_rf
+
+            # OpenAI standard function/tool calling fields
+            if tools and (provider is None or provider.supports_tools):
+                payload["tools"] = tools
+                if tool_choice is not None:
+                    payload["tool_choice"] = tool_choice
+                if parallel_tool_calls is not None:
+                    payload["parallel_tool_calls"] = bool(parallel_tool_calls)
+
+            # Qwen 3 / 3.5 / CFM extra_body & `chat_template_kwargs.enable_thinking`
+            merged_extra: Dict[str, Any] = {}
+            if provider is not None:
+                if provider.extra_body:
+                    merged_extra.update(provider.extra_body)
+                if provider.enable_thinking is not None:
+                    ctk = dict(merged_extra.get("chat_template_kwargs") or {})
+                    ctk.setdefault("enable_thinking", bool(provider.enable_thinking))
+                    merged_extra["chat_template_kwargs"] = ctk
+            if extra_body:
+                merged_extra.update(extra_body)
+            for k, v in merged_extra.items():
+                payload.setdefault(k, v)
+
+            async with httpx.AsyncClient(timeout=chat_timeout) as client:
+                rf_downgraded = False
                 for attempt in range(2):
                     try:
-                        resp = await client.post(
-                            f"{self.base_url}/v1/chat/completions",
-                            headers=self._headers(json_content=True),
-                            json=payload,
-                        )
+                        resp = await client.post(url, headers=headers, json=payload)
+                        # Graceful downgrade if an internal Qwen/vLLM server rejects `response_format` with 400/422
+                        if (
+                            resp.status_code in (400, 422)
+                            and "response_format" in payload
+                            and not rf_downgraded
+                        ):
+                            rf_downgraded = True
+                            payload_no_rf = {k: v for k, v in payload.items() if k != "response_format"}
+                            resp = await client.post(url, headers=headers, json=payload_no_rf)
                         resp.raise_for_status()
                         data = resp.json()
-                        raw_content = data["choices"][0]["message"].get("content")
+                        choice = (data.get("choices") or [{}])[0]
+                        msg = choice.get("message") or {}
+                        raw_content = msg.get("content")
                         if isinstance(raw_content, list):
-                            content = "".join(
+                            raw_text = "".join(
                                 str(part.get("text", ""))
                                 for part in raw_content
                                 if isinstance(part, dict) and part.get("type") in ("text", "output_text", None)
                             )
                         else:
-                            content = str(raw_content or "")
-                        return {"model": candidate, "content": content, "usage": data.get("usage", {})}
+                            raw_text = str(raw_content or "")
+
+                        # Strip Qwen 3.5 `<think>...</think>` reasoning blocks cleanly
+                        clean_content, think_tag_reasoning = strip_thinking_tags(raw_text)
+                        api_reasoning = str(msg.get("reasoning_content") or msg.get("reasoning") or "").strip()
+                        reasoning_content = "\n\n".join(x for x in (api_reasoning, think_tag_reasoning) if x).strip()
+
+                        # Normalize OpenAI `tool_calls` (with Qwen `<tool_call>` XML fallback if needed)
+                        tool_calls = _normalize_openai_tool_calls(msg.get("tool_calls"))
+                        if not tool_calls and tools and clean_content:
+                            clean_content, parsed_qwen_tcs = parse_qwen_tool_calls(clean_content)
+                            tool_calls = parsed_qwen_tcs
+
+                        assistant_message: Dict[str, Any] = {
+                            "role": "assistant",
+                            "content": clean_content if clean_content else (None if tool_calls else ""),
+                        }
+                        if tool_calls:
+                            assistant_message["tool_calls"] = tool_calls
+
+                        return {
+                            "model": candidate,
+                            "wire_model": wire_model,
+                            "content": clean_content,
+                            "reasoning_content": reasoning_content,
+                            "tool_calls": tool_calls,
+                            "finish_reason": choice.get("finish_reason"),
+                            "message": assistant_message,
+                            "usage": data.get("usage", {}),
+                        }
                     except Exception as exc:
                         last_err = exc
                         if attempt == 0 and isinstance(exc, (httpx.ReadTimeout, httpx.ConnectTimeout, httpx.RemoteProtocolError)):
                             await asyncio.sleep(1.0)
                             continue
                         break
-        raise RuntimeError(f"All OpenLux chat models failed: {type(last_err).__name__}: {last_err}")
+        raise RuntimeError(f"All chat models failed ({candidates}): {type(last_err).__name__}: {last_err}")
 
     async def chat_json(
         self,
@@ -185,16 +527,35 @@ class OpenLuxClient:
         model: Optional[str] = None,
         fallback_models: Optional[List[str]] = None,
         temperature: float = 0.2,
+        tools: Optional[List[Dict[str, Any]]] = None,
+        tool_choice: Optional[Any] = None,
+        max_tokens: Optional[int] = None,
+        extra_body: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         res = await self.chat_completion(
             messages=messages,
             model=model,
             fallback_models=fallback_models,
             temperature=temperature,
-            response_json=True,
+            response_json=not bool(tools),
+            tools=tools,
+            tool_choice=tool_choice,
+            max_tokens=max_tokens,
+            extra_body=extra_body,
         )
-        parsed = extract_json_object(res["content"])
-        return {"model": res["model"], "data": parsed, "usage": res["usage"]}
+        tcs = res.get("tool_calls") or []
+        if tcs:
+            raw_args = (tcs[0].get("function") or {}).get("arguments") or "{}"
+            parsed = extract_json_object(raw_args) if isinstance(raw_args, str) else dict(raw_args)
+        else:
+            parsed = extract_json_object(res["content"])
+        return {
+            "model": res["model"],
+            "data": parsed,
+            "usage": res["usage"],
+            "reasoning_content": res.get("reasoning_content", ""),
+            "tool_calls": tcs,
+        }
 
     @staticmethod
     def _is_gemini_native_image_model(model_id: str) -> bool:
