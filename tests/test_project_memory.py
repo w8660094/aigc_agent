@@ -325,3 +325,228 @@ def test_orchestrator_and_thread_multi_project_memory_end_to_end(tmp_path: Path)
         assert len(disk_res["project_memory_writes"]) == 4
 
     asyncio.run(_run())
+
+
+def test_long_term_memory_plaintext_markdown_auto_sync(tmp_path: Path) -> None:
+    """L2 Semantic Memory and L3 Episodic Cases automatically sync to human-readable Markdown files."""
+    from aigc_agent.memory import EpisodicCase, SemanticMemoryItem
+
+    async def _run() -> None:
+        ltm = LongTermMemoryStore(tmp_path / "memory.db", export_root=tmp_path / "memory_views")
+        await ltm.init_schema()
+
+        await ltm.upsert_semantic_memory(
+            SemanticMemoryItem(
+                scope_level="platform",
+                scope_key="coupang",
+                dimension="aesthetic_memory",
+                content="主图保持 1:1 比例，严禁价格标签与星级角标。",
+            )
+        )
+        await ltm.record_episodic_case(
+            EpisodicCase(
+                sku_key="6561756988",
+                category_leaf="hair_accessories",
+                outcome="positive",
+                task_type="image",
+                model_id="gemini-2.5-flash-image",
+                prompt_or_rule="clean warm beige marble studio hero",
+                lesson_summary="四件套发夹主体居中且无幻觉配件，一次通过 VLM 质检。",
+                score=0.94,
+            )
+        )
+
+        sem_md = tmp_path / "memory_views" / "SEMANTIC_MEMORY.md"
+        epi_md = tmp_path / "memory_views" / "EPISODIC_CASES.md"
+        assert sem_md.is_file()
+        assert epi_md.is_file()
+        assert "严禁价格标签" in sem_md.read_text(encoding="utf-8")
+        assert "四件套发夹主体居中" in epi_md.read_text(encoding="utf-8")
+
+        sems = await ltm.list_semantic_memories()
+        epis = await ltm.list_episodic_cases()
+        assert len(sems) == 1
+        assert len(epis) == 1
+
+        views = await ltm.export_markdown_views()
+        assert Path(views["semantic_md"]).is_file()
+        assert Path(views["episodic_md"]).is_file()
+
+    asyncio.run(_run())
+
+
+def test_project_memory_bidirectional_disk_sync_and_archive(tmp_path: Path) -> None:
+    """Claude-Code-style `MEMORY.md` + `entries/<slug>.md` YAML-frontmatter files with bidirectional sync:
+    1) Agent writes create `entries/<key>.md` and linked `MEMORY.md`.
+    2) Human directly edits `entries/<key>.md` on disk -> next recall auto-syncs & bumps version to v2.
+    3) Human drops a brand-new `.md` file into `entries/` (and even a brand-new project dir!) -> auto-discovered.
+    4) Archiving moves the entry file from `entries/` into `archived/`.
+    """
+
+    async def _run() -> None:
+        export_root = tmp_path / "project_memories"
+        store = ProjectMemoryStore(tmp_path / "memory.db", export_root=export_root)
+        await store.init_schema()
+
+        await store.upsert_memory(
+            "brand-core",
+            "主图背景统一使用暖米白大理石。",
+            category="brand_guideline",
+            title="主图背景规范",
+            memory_key="hero_bg",
+            tags=["visual"],
+            importance=0.9,
+        )
+
+        entry_file = export_root / "brand-core" / "entries" / "hero_bg.md"
+        index_file = export_root / "brand-core" / "MEMORY.md"
+        assert entry_file.is_file()
+        assert index_file.is_file()
+        assert "[主图背景规范](entries/hero_bg.md)" in index_file.read_text(encoding="utf-8")
+
+        # Human directly edits `entries/hero_bg.md` on disk!
+        orig_text = entry_file.read_text(encoding="utf-8")
+        edited_text = orig_text.replace(
+            "主图背景统一使用暖米白大理石。",
+            "主图背景升级为低饱和浅燕麦色亚麻布纹，左上角留白 30%。",
+        )
+        entry_file.write_text(edited_text, encoding="utf-8")
+
+        # Human also drops a brand-new plain Markdown file without YAML frontmatter!
+        new_human_file = export_root / "brand-core" / "entries" / "shipping_redline.md"
+        new_human_file.write_text(
+            "# 物流文案红线\n\n严禁承诺次日达或免运费，除非 SKU 事实表包含 Rocket 标识。\n",
+            encoding="utf-8",
+        )
+
+        # Human even creates a brand-new project directory directly on disk!
+        disk_proj_entries = export_root / "human-new-proj" / "entries"
+        disk_proj_entries.mkdir(parents=True, exist_ok=True)
+        (disk_proj_entries / "launch_rule.md").write_text(
+            "---\ncategory: decision\ntitle: 新品首发规则\nimportance: 0.88\ntags: [launch]\n---\n\n"
+            "新品首周优先生成 1:1 主图与韩语 5 点卖点。\n",
+            encoding="utf-8",
+        )
+
+        # Automatic discovery in list_projects()
+        projs = await store.list_projects()
+        proj_ids = {p["project_id"] for p in projs}
+        assert {"brand-core", "human-new-proj"}.issubset(proj_ids)
+
+        # Next multi-project recall auto-syncs all human disk edits & new files!
+        recall = await store.recall_multi_project(["brand-core", "human-new-proj"], query="背景 物流 新品")
+        by_key = {h.entry.memory_key: h.entry for h in recall.hits}
+        assert "hero_bg" in by_key
+        assert by_key["hero_bg"].version == 2
+        assert "浅燕麦色亚麻布纹" in by_key["hero_bg"].content
+        assert by_key["hero_bg"].source == "human_disk_sync"
+
+        assert "shipping_redline" in by_key
+        assert by_key["shipping_redline"].title == "物流文案红线"
+        assert "Rocket" in by_key["shipping_redline"].content
+
+        assert "launch_rule" in by_key
+        assert by_key["launch_rule"].project_id == "human-new-proj"
+
+        # Repeated read with no further edits must NOT bump version again (idempotent)
+        recall2 = await store.recall_multi_project(["brand-core"], query="背景")
+        hero_entry = next(h.entry for h in recall2.hits if h.entry.memory_key == "hero_bg")
+        assert hero_entry.version == 2
+
+        # Archiving via API moves `entries/hero_bg.md` into `archived/hero_bg.md`
+        affected = await store.archive_memory("brand-core", memory_key="hero_bg")
+        assert affected == 1
+        assert not entry_file.exists()
+        assert (export_root / "brand-core" / "archived" / "hero_bg.md").is_file()
+
+        # Archiving via human frontmatter edit (`status: archived`) also moves file to `archived/`
+        redline_text = new_human_file.read_text(encoding="utf-8")
+        new_human_file.write_text(redline_text.replace("status: active", "status: archived"), encoding="utf-8")
+        remaining = await store.list_project_memories("brand-core")
+        assert remaining == []
+        assert not new_human_file.exists()
+        assert (export_root / "brand-core" / "archived" / "shipping_redline.md").is_file()
+
+    asyncio.run(_run())
+
+
+def test_review_console_memory_center_apis_and_ui(tmp_path: Path) -> None:
+    """Review Console exposes plaintext Memory Center REST APIs and UI tab."""
+    from fastapi.testclient import TestClient
+    from aigc_agent.review_console import create_review_app
+
+    app = create_review_app(
+        outputs_roots=[tmp_path / "outputs"],
+        db_path=tmp_path / "memory.db",
+        skills_root=REPO_ROOT / "skills",
+    )
+
+    with TestClient(app) as client:
+        # 1. HTML includes the new Memory Center tab
+        html = client.get("/").text
+        assert "记忆中心 (Memory)" in html
+
+        # 2. Simultaneous multi-project write via API
+        r_write = client.post(
+            "/api/memories/projects/write",
+            json={
+                "project_ids": ["brand-core", "kr-q4"],
+                "category": "brand_guideline",
+                "memory_key": "tone_guide",
+                "title": "韩语敬语风格",
+                "content": "全程使用自然韩语 해요체，禁止生硬机翻。",
+                "tags": ["ko", "tone"],
+                "importance": 0.9,
+            },
+        )
+        assert r_write.status_code == 200
+        assert r_write.json()["written_projects"] == ["brand-core", "kr-q4"]
+
+        # 3. Override `tone_guide` in `kr-q4`
+        r_override = client.post(
+            "/api/memories/projects/write",
+            json={
+                "project_ids": ["kr-q4"],
+                "category": "decision",
+                "memory_key": "tone_guide",
+                "title": "Q4大促短促有力风格",
+                "content": "Q4 大促主图标题采用 12 字以内极简韩语体言止。",
+                "importance": 0.95,
+            },
+        )
+        assert r_override.status_code == 200
+
+        # 4. Overview returns projects + L2/L3 plaintext views
+        r_ov = client.get("/api/memories/overview")
+        assert r_ov.status_code == 200
+        ov = r_ov.json()
+        assert len(ov["projects"]) == 2
+        assert "# L2 Semantic Memory View" in ov["semantic_md_content"]
+        assert "# L3 Episodic Cases View" in ov["episodic_md_content"]
+
+        # 5. Project detail returns plaintext MEMORY.md & entry file paths
+        r_proj = client.get("/api/memories/projects/brand-core")
+        assert r_proj.status_code == 200
+        pd = r_proj.json()
+        assert pd["project_id"] == "brand-core"
+        assert len(pd["entries"]) == 1
+        assert "entries/tone_guide.md" in pd["memory_md_content"]
+        entry_id = pd["entries"][0]["memory_id"]
+        assert entry_id in pd["entry_files"]
+
+        # 6. Multi-project recall resolves conflict in favor of right-hand `kr-q4`
+        r_rec = client.get("/api/memories/projects-recall", params={"project_ids": "brand-core,kr-q4", "query": "韩语"})
+        assert r_rec.status_code == 200
+        rec = r_rec.json()
+        assert len(rec["conflicts_resolved"]) == 1
+        assert rec["conflicts_resolved"][0]["winner_project_id"] == "kr-q4"
+        assert "12 字以内极简韩语体言止" in rec["context_block"]
+
+        # 7. Archive entry in brand-core via API
+        r_arch = client.post(
+            "/api/memories/projects/brand-core/archive",
+            json={"memory_id": entry_id},
+        )
+        assert r_arch.status_code == 200
+        assert r_arch.json()["affected"] == 1
+        assert client.get("/api/memories/projects/brand-core").json()["entries"] == []

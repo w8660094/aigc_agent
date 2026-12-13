@@ -3,11 +3,13 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 from pathlib import Path
 from typing import Any, Dict, List, Literal, Optional, Sequence, Set, Tuple, Union
 from uuid import uuid4
 
 import aiosqlite
+import yaml
 from pydantic import BaseModel, Field
 
 from ..schemas import utc_now_iso
@@ -23,7 +25,63 @@ ProjectMemoryCategory = Literal[
 ]
 ProjectMemoryStatus = Literal["active", "archived"]
 
+_VALID_CATEGORIES: Set[str] = {
+    "brand_guideline",
+    "decision",
+    "preference",
+    "fact",
+    "lesson",
+    "asset_ref",
+}
 _SAFE_PROJECT_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
+_FRONTMATTER_RE = re.compile(r"^---\r?\n(.*?)\r?\n---\r?\n?(.*)$", re.DOTALL)
+
+
+def _slugify_filename(name: str) -> str:
+    return re.sub(r"[^A-Za-z0-9_.-]+", "_", (name or "").strip()).strip("._")
+
+
+def _parse_frontmatter(raw_text: str) -> Tuple[Dict[str, Any], str]:
+    """Parse optional YAML frontmatter + Markdown body from a plaintext entry file."""
+    text = (raw_text or "").lstrip("\ufeff")
+    m = _FRONTMATTER_RE.match(text)
+    if not m:
+        return {}, text.strip()
+    yaml_block, body = m.group(1), m.group(2)
+    try:
+        parsed = yaml.safe_load(yaml_block)
+        meta = parsed if isinstance(parsed, dict) else {}
+    except yaml.YAMLError:
+        meta = {}
+    return meta, body.strip()
+
+
+def _entry_filename(entry: "ProjectMemoryEntry") -> str:
+    if entry.memory_key:
+        slug = _slugify_filename(entry.memory_key)
+        if slug:
+            return f"{slug}.md"
+    return f"{entry.memory_id}.md"
+
+
+def _render_entry_markdown(entry: "ProjectMemoryEntry") -> str:
+    """Render a single ProjectMemoryEntry as a human-editable YAML-frontmatter Markdown file."""
+    frontmatter: Dict[str, Any] = {
+        "memory_id": entry.memory_id,
+        "project_id": entry.project_id,
+        "memory_key": entry.memory_key,
+        "category": entry.category,
+        "title": entry.title,
+        "tags": list(entry.tags),
+        "importance": round(float(entry.importance), 4),
+        "version": int(entry.version),
+        "status": entry.status,
+        "source": entry.source,
+        "author": entry.author,
+        "updated_at": entry.updated_at,
+    }
+    yaml_str = yaml.safe_dump(frontmatter, allow_unicode=True, sort_keys=False).strip()
+    return f"---\n{yaml_str}\n---\n\n{entry.content.strip()}\n"
 
 
 def validate_project_id(project_id: str) -> str:
@@ -200,21 +258,31 @@ class ProjectMemoryStore:
             updated_at=row[14],
         )
 
-    def _export_path(self, project_id: str) -> Optional[Path]:
+    def _project_dir(self, project_id: str, create: bool = True) -> Optional[Path]:
         if self.export_root is None:
             return None
         pid = validate_project_id(project_id)
         pdir = (self.export_root / pid).resolve()
         if os.path.commonpath([str(self.export_root), str(pdir)]) != str(self.export_root) or pdir == self.export_root:
             raise ValueError(f"Unsafe project export directory for {project_id!r}")
-        pdir.mkdir(parents=True, exist_ok=True)
-        return pdir / "MEMORY.md"
+        if create:
+            pdir.mkdir(parents=True, exist_ok=True)
+        return pdir
+
+    def _export_path(self, project_id: str) -> Optional[Path]:
+        pdir = self._project_dir(project_id, create=True)
+        return (pdir / "MEMORY.md") if pdir is not None else None
 
     async def _sync_project_markdown(self, db: aiosqlite.Connection, project_id: str) -> Optional[str]:
-        """Auto-render a Claude-Code-style human-readable MEMORY.md index for `project_id`."""
-        md_path = self._export_path(project_id)
-        if md_path is None:
+        """Auto-render Claude-Code-style MEMORY.md index + per-entry YAML-frontmatter files in entries/."""
+        pdir = self._project_dir(project_id, create=True)
+        if pdir is None:
             return None
+        md_path = pdir / "MEMORY.md"
+        entries_dir = pdir / "entries"
+        archived_dir = pdir / "archived"
+        entries_dir.mkdir(parents=True, exist_ok=True)
+
         async with db.execute(
             """
             SELECT memory_id, project_id, memory_key, category, title, content,
@@ -228,10 +296,32 @@ class ProjectMemoryStore:
         ) as cur:
             entries = [self._row_to_entry(r) for r in await cur.fetchall()]
 
+        active_filenames: Dict[str, str] = {}
+        used_names: Set[str] = set()
+        for e in entries:
+            fname = _entry_filename(e)
+            if fname in used_names:
+                stem = Path(fname).stem
+                fname = f"{stem}__{e.memory_id}.md"
+            used_names.add(fname)
+            active_filenames[e.memory_id] = fname
+            entry_file = entries_dir / fname
+            rendered = _render_entry_markdown(e)
+            if not entry_file.exists() or entry_file.read_text(encoding="utf-8") != rendered:
+                entry_file.write_text(rendered, encoding="utf-8")
+
+        # Move stale/archived .md files out of active entries/ into archived/
+        for existing_file in sorted(entries_dir.glob("*.md")):
+            if existing_file.name not in used_names:
+                archived_dir.mkdir(parents=True, exist_ok=True)
+                dest = archived_dir / existing_file.name
+                shutil.move(str(existing_file), str(dest))
+
         lines = [
             f"# Project Memory Index — `{project_id}`",
             "",
             f"- **Active Entries**: {len(entries)}",
+            f"- **Entries Directory**: `entries/` (human-editable YAML-frontmatter `.md` files; edits auto-sync back on read)",
             f"- **Last Synced (UTC)**: {utc_now_iso()}",
             "",
         ]
@@ -241,15 +331,312 @@ class ProjectMemoryStore:
         for cat in sorted(by_cat.keys()):
             lines.append(f"## {cat}")
             for e in by_cat[cat]:
+                fname = active_filenames[e.memory_id]
                 key_tag = f" `key={e.memory_key}`" if e.memory_key else ""
-                title_part = f"**{e.title}** — " if e.title else ""
+                link_label = e.title or e.memory_key or e.memory_id
+                link_part = f"[{link_label}](entries/{fname})"
                 tags_part = f" _(tags: {', '.join(e.tags)})_" if e.tags else ""
+                first_line = e.content.splitlines()[0].strip() if e.content else ""
+                snippet = first_line if len(first_line) <= 180 else first_line[:177] + "..."
                 lines.append(
-                    f"- [{e.memory_id} | v{e.version} | imp={e.importance:.2f}]{key_tag} {title_part}{e.content}{tags_part}"
+                    f"- [{e.memory_id} | v{e.version} | imp={e.importance:.2f}]{key_tag} {link_part} — {snippet}{tags_part}"
                 )
             lines.append("")
         md_path.write_text("\n".join(lines).strip() + "\n", encoding="utf-8")
         return str(md_path)
+
+    async def _sync_project_from_disk_conn(
+        self, db: aiosqlite.Connection, project_id: str
+    ) -> Dict[str, int]:
+        """Ingest human edits or newly dropped `.md` files under `<export_root>/<project_id>/entries/`."""
+        stats = {"created": 0, "updated": 0, "archived": 0}
+        pdir = self._project_dir(project_id, create=False)
+        if pdir is None:
+            return stats
+        entries_dir = pdir / "entries"
+        if not entries_dir.is_dir():
+            return stats
+
+        md_files = sorted(entries_dir.glob("*.md"))
+        if not md_files:
+            return stats
+
+        async with db.execute(
+            """
+            SELECT memory_id, project_id, memory_key, category, title, content,
+                   tags_json, importance, source, author, version, status,
+                   metadata_json, created_at, updated_at
+            FROM project_memories
+            WHERE project_id = ?
+            """,
+            (project_id,),
+        ) as cur:
+            all_rows = [self._row_to_entry(r) for r in await cur.fetchall()]
+
+        by_id: Dict[str, ProjectMemoryEntry] = {e.memory_id: e for e in all_rows}
+        active_by_key: Dict[str, ProjectMemoryEntry] = {
+            e.memory_key: e for e in all_rows if e.status == "active" and e.memory_key
+        }
+
+        dirty = False
+        now = utc_now_iso()
+
+        for md_file in md_files:
+            try:
+                raw_text = md_file.read_text(encoding="utf-8")
+            except OSError:
+                continue
+            meta, body = _parse_frontmatter(raw_text)
+            if not body:
+                continue
+
+            # Support plain human-dropped Markdown without frontmatter (extract `# Heading` as title)
+            title = str(meta.get("title") or "").strip()
+            content = body
+            if not meta and not title and body.startswith("# "):
+                parts = body.splitlines()
+                if len(parts) >= 2 and "\n".join(parts[1:]).strip():
+                    title = parts[0][2:].strip()
+                    content = "\n".join(parts[1:]).strip()
+
+            raw_cat = str(meta.get("category") or "fact").strip().lower()
+            category: ProjectMemoryCategory = (
+                raw_cat if raw_cat in _VALID_CATEGORIES else "fact"  # type: ignore[assignment]
+            )
+            raw_tags = meta.get("tags")
+            if isinstance(raw_tags, list):
+                tags = [str(t).strip() for t in raw_tags if str(t).strip()]
+            elif isinstance(raw_tags, str):
+                tags = [t.strip() for t in raw_tags.split(",") if t.strip()]
+            else:
+                tags = []
+            try:
+                importance = max(0.0, min(1.0, float(meta.get("importance", 0.7))))
+            except (TypeError, ValueError):
+                importance = 0.7
+            status_str = str(meta.get("status") or "active").strip().lower()
+            m_id = str(meta.get("memory_id") or "").strip() or None
+            m_key_raw = meta.get("memory_key")
+            m_key = str(m_key_raw).strip() if m_key_raw is not None and str(m_key_raw).strip() else None
+            if m_id is None and m_key is None:
+                derived = _slugify_filename(md_file.stem)
+                if derived:
+                    m_key = derived
+            author = str(meta.get("author") or "human_file_edit").strip() or "human_file_edit"
+
+            existing: Optional[ProjectMemoryEntry] = None
+            if m_id and m_id in by_id:
+                existing = by_id[m_id]
+            elif m_key and m_key in active_by_key:
+                existing = active_by_key[m_key]
+
+            if existing is not None:
+                if status_str == "archived":
+                    if existing.status == "active":
+                        await db.execute(
+                            "UPDATE project_memories SET status='archived', updated_at=? WHERE memory_id=?",
+                            (now, existing.memory_id),
+                        )
+                        await db.execute(
+                            """
+                            INSERT INTO project_memory_audit (audit_id, project_id, memory_id, action, actor, detail_json, created_at)
+                            VALUES (?, ?, ?, 'human_disk_archive', ?, ?, ?)
+                            """,
+                            (
+                                f"aud_{uuid4().hex[:10]}",
+                                project_id,
+                                existing.memory_id,
+                                author,
+                                json.dumps({"file": md_file.name}, ensure_ascii=False),
+                                now,
+                            ),
+                        )
+                        stats["archived"] += 1
+                        dirty = True
+                    continue
+
+                if existing.status == "active":
+                    changed = (
+                        content != existing.content
+                        or title != existing.title
+                        or category != existing.category
+                        or tags != existing.tags
+                        or abs(importance - existing.importance) > 1e-6
+                    )
+                    if changed:
+                        next_ver = existing.version + 1
+                        await db.execute(
+                            """
+                            UPDATE project_memories
+                            SET category=?, title=?, content=?, tags_json=?, importance=?,
+                                source='human_disk_sync', author=?, version=?, updated_at=?
+                            WHERE memory_id=?
+                            """,
+                            (
+                                category,
+                                title,
+                                content,
+                                json.dumps(tags, ensure_ascii=False),
+                                importance,
+                                author,
+                                next_ver,
+                                now,
+                                existing.memory_id,
+                            ),
+                        )
+                        await db.execute(
+                            """
+                            INSERT INTO project_memory_audit (audit_id, project_id, memory_id, action, actor, detail_json, created_at)
+                            VALUES (?, ?, ?, 'human_disk_sync', ?, ?, ?)
+                            """,
+                            (
+                                f"aud_{uuid4().hex[:10]}",
+                                project_id,
+                                existing.memory_id,
+                                author,
+                                json.dumps({"file": md_file.name, "version": next_ver}, ensure_ascii=False),
+                                now,
+                            ),
+                        )
+                        stats["updated"] += 1
+                        dirty = True
+            else:
+                if status_str == "archived":
+                    dirty = True
+                    continue
+                new_id = m_id if (m_id and m_id not in by_id) else f"pmem_{uuid4().hex[:12]}"
+                new_entry = ProjectMemoryEntry(
+                    memory_id=new_id,
+                    project_id=project_id,
+                    memory_key=m_key,
+                    category=category,
+                    title=title,
+                    content=content,
+                    tags=tags,
+                    importance=importance,
+                    source="human_disk_create",
+                    author=author,
+                    version=1,
+                    status="active",
+                    metadata={"disk_file": md_file.name},
+                    created_at=now,
+                    updated_at=now,
+                )
+                await db.execute(
+                    """
+                    INSERT INTO project_memories (
+                        memory_id, project_id, memory_key, category, title, content,
+                        tags_json, importance, source, author, version, status,
+                        metadata_json, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        new_entry.memory_id,
+                        new_entry.project_id,
+                        new_entry.memory_key,
+                        new_entry.category,
+                        new_entry.title,
+                        new_entry.content,
+                        json.dumps(new_entry.tags, ensure_ascii=False),
+                        new_entry.importance,
+                        new_entry.source,
+                        new_entry.author,
+                        new_entry.version,
+                        new_entry.status,
+                        json.dumps(new_entry.metadata, ensure_ascii=False),
+                        new_entry.created_at,
+                        new_entry.updated_at,
+                    ),
+                )
+                await db.execute(
+                    """
+                    INSERT INTO project_memory_audit (audit_id, project_id, memory_id, action, actor, detail_json, created_at)
+                    VALUES (?, ?, ?, 'human_disk_create', ?, ?, ?)
+                    """,
+                    (
+                        f"aud_{uuid4().hex[:10]}",
+                        project_id,
+                        new_entry.memory_id,
+                        author,
+                        json.dumps({"file": md_file.name, "memory_key": m_key}, ensure_ascii=False),
+                        now,
+                    ),
+                )
+                by_id[new_entry.memory_id] = new_entry
+                if new_entry.memory_key:
+                    active_by_key[new_entry.memory_key] = new_entry
+                stats["created"] += 1
+                dirty = True
+
+        if dirty:
+            await self._sync_project_markdown(db, project_id)
+        return stats
+
+    async def sync_from_disk(
+        self, project_ids: Optional[Sequence[str]] = None
+    ) -> Dict[str, int]:
+        """Bidirectionally sync human edits / newly dropped `.md` files from `export_root` into SQLite."""
+        totals = {"created": 0, "updated": 0, "archived": 0}
+        if self.export_root is None or not self.export_root.exists():
+            return totals
+        await self.init_schema()
+
+        target_pids: List[str] = []
+        if project_ids is None:
+            for child in sorted(self.export_root.iterdir()):
+                if child.is_dir() and (child / "entries").is_dir():
+                    try:
+                        target_pids.append(validate_project_id(child.name))
+                    except ValueError:
+                        continue
+        else:
+            target_pids = list(dict.fromkeys(validate_project_id(p) for p in project_ids))
+
+        if not target_pids:
+            return totals
+
+        async with aiosqlite.connect(self.db_path) as db:
+            any_change = False
+            for pid in target_pids:
+                st = await self._sync_project_from_disk_conn(db, pid)
+                for k in totals:
+                    totals[k] += st[k]
+                if st["created"] or st["updated"] or st["archived"]:
+                    any_change = True
+            if any_change:
+                await db.commit()
+        return totals
+
+    async def get_project_markdown_info(self, project_id: str) -> Dict[str, Any]:
+        """Return synced active entries + plaintext `MEMORY.md` content and per-entry `.md` paths."""
+        pid = validate_project_id(project_id)
+        entries = await self.list_project_memories([pid], sync_disk_edits=True)
+        pdir = self._project_dir(pid, create=False)
+        md_path: Optional[Path] = (pdir / "MEMORY.md") if pdir is not None else None
+        if md_path is not None and not md_path.exists() and entries:
+            async with aiosqlite.connect(self.db_path) as db:
+                await self._sync_project_markdown(db, pid)
+        md_text = md_path.read_text(encoding="utf-8") if (md_path and md_path.is_file()) else ""
+        entry_files: Dict[str, str] = {}
+        if pdir is not None:
+            entries_dir = pdir / "entries"
+            used_names: Set[str] = set()
+            for e in entries:
+                fname = _entry_filename(e)
+                if fname in used_names:
+                    fname = f"{Path(fname).stem}__{e.memory_id}.md"
+                used_names.add(fname)
+                fp = entries_dir / fname
+                if fp.is_file():
+                    entry_files[e.memory_id] = str(fp)
+        return {
+            "project_id": pid,
+            "memory_md_path": str(md_path) if md_path else None,
+            "memory_md_content": md_text,
+            "entries_dir": str(pdir / "entries") if pdir else None,
+            "entry_files": entry_files,
+            "entries": [e.model_dump() for e in entries],
+        }
 
     async def upsert_memory(
         self,
@@ -304,6 +691,8 @@ class ProjectMemoryStore:
 
         async with aiosqlite.connect(self.db_path) as db:
             for pid in clean_pids:
+                # Preserve any un-synced human edits/new files on disk before mutating
+                await self._sync_project_from_disk_conn(db, pid)
                 existing_row = None
                 if clean_key is not None:
                     async with db.execute(
@@ -467,6 +856,7 @@ class ProjectMemoryStore:
 
         now = utc_now_iso()
         async with aiosqlite.connect(self.db_path) as db:
+            await self._sync_project_from_disk_conn(db, pid)
             if memory_id:
                 cur = await db.execute(
                     "UPDATE project_memories SET status='archived', updated_at=? WHERE project_id=? AND memory_id=? AND status='active'",
@@ -499,9 +889,11 @@ class ProjectMemoryStore:
             await db.commit()
         return affected
 
-    async def list_projects(self) -> List[Dict[str, Any]]:
+    async def list_projects(self, *, sync_disk_edits: bool = True) -> List[Dict[str, Any]]:
         """List all projects with active memory counts and last update timestamps."""
         await self.init_schema()
+        if sync_disk_edits and self.export_root is not None:
+            await self.sync_from_disk()
         out: List[Dict[str, Any]] = []
         async with aiosqlite.connect(self.db_path) as db:
             async with db.execute(
@@ -514,7 +906,15 @@ class ProjectMemoryStore:
                 """
             ) as cur:
                 for pid, cnt, last_upd in await cur.fetchall():
-                    out.append({"project_id": pid, "active_memories": int(cnt), "last_updated": last_upd})
+                    pdir = self._project_dir(pid, create=False)
+                    out.append(
+                        {
+                            "project_id": pid,
+                            "active_memories": int(cnt),
+                            "last_updated": last_upd,
+                            "memory_md_path": str(pdir / "MEMORY.md") if pdir is not None else None,
+                        }
+                    )
         return out
 
     async def list_project_memories(
@@ -523,6 +923,7 @@ class ProjectMemoryStore:
         *,
         categories: Optional[Sequence[ProjectMemoryCategory]] = None,
         include_archived: bool = False,
+        sync_disk_edits: bool = True,
     ) -> List[ProjectMemoryEntry]:
         """List raw memory entries across 1..N projects."""
         await self.init_schema()
@@ -530,6 +931,8 @@ class ProjectMemoryStore:
         clean_pids = list(dict.fromkeys(validate_project_id(p) for p in raw_list))
         if not clean_pids:
             return []
+        if sync_disk_edits and self.export_root is not None:
+            await self.sync_from_disk(clean_pids)
 
         placeholders = ",".join("?" for _ in clean_pids)
         params: List[Any] = list(clean_pids)
@@ -559,6 +962,7 @@ class ProjectMemoryStore:
         top_k: int = 12,
         max_chars: int = 2400,
         resolve_conflicts: bool = True,
+        sync_disk_edits: bool = True,
     ) -> ProjectMemoryRecallResult:
         """Simultaneously recall memories from 1..N projects with precedence conflict resolution.
 
@@ -573,7 +977,12 @@ class ProjectMemoryStore:
         if not clean_pids:
             return ProjectMemoryRecallResult(project_ids=[], query=query)
 
-        entries = await self.list_project_memories(clean_pids, categories=categories, include_archived=False)
+        entries = await self.list_project_memories(
+            clean_pids,
+            categories=categories,
+            include_archived=False,
+            sync_disk_edits=sync_disk_edits,
+        )
         prio_rank = {pid: idx for idx, pid in enumerate(clean_pids)}
         per_project_counts = {pid: 0 for pid in clean_pids}
         for e in entries:
@@ -733,7 +1142,12 @@ class ProjectMemoryStore:
                 continue
             if line.startswith("- ") or line.startswith("* "):
                 body = line[2:].strip()
-                if not body or body.startswith("**Active Entries**") or body.startswith("**Last Synced"):
+                if (
+                    not body
+                    or body.startswith("**Active Entries**")
+                    or body.startswith("**Entries Directory**")
+                    or body.startswith("**Last Synced")
+                ):
                     continue
                 mkey: Optional[str] = None
                 m = re.search(r"`key=([A-Za-z0-9_.-]+)`", body)

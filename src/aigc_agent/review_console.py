@@ -11,6 +11,7 @@ from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from .harness.genome import HarnessArchive
+from .memory.project_memory import ProjectMemoryCategory, ProjectMemoryStore
 from .memory.store import LongTermMemoryStore
 from .orchestrator import ThreadOrchestrator
 from .memory.session import ThreadSessionStore
@@ -56,6 +57,23 @@ class ThreadTurnRequest(BaseModel):
 
 class ThreadResumeRequest(BaseModel):
     human_answers: Dict[str, str]
+
+
+class ProjectMemoryWriteRequest(BaseModel):
+    project_ids: List[str]
+    content: str
+    category: ProjectMemoryCategory = "brand_guideline"
+    title: str = ""
+    memory_key: Optional[str] = None
+    tags: List[str] = Field(default_factory=list)
+    importance: float = Field(default=0.8, ge=0.0, le=1.0)
+    author: str = "human_console"
+
+
+class ProjectMemoryArchiveRequest(BaseModel):
+    memory_id: Optional[str] = None
+    memory_key: Optional[str] = None
+    actor: str = "human_console"
 
 
 def _discover_run_dirs(outputs_roots: List[Path]) -> Dict[str, Path]:
@@ -201,13 +219,105 @@ REVIEW_CONSOLE_HTML = """<!DOCTYPE html>
     <button class="tab" onclick="switchTab('passed', this)">已通过</button>
     <button class="tab" onclick="switchTab('evolve', this)">L4 Skill 自进化提案</button>
     <button class="tab" onclick="switchTab('harness', this)">Harness RSI 基因与模型指纹</button>
+    <button class="tab" onclick="switchTab('memory', this)">记忆中心 (Memory)</button>
   </div>
 </header>
 <main id="app">加载中...</main>
 <script>
 let currentTab = 'all';
+let selectedMemoryProject = null;
 async function loadData() {
   const app = document.getElementById('app');
+  if (currentTab === 'memory') {
+    const ovRes = await fetch('/api/memories/overview');
+    const ov = await ovRes.json();
+    const projects = ov.projects || [];
+    if (!selectedMemoryProject && projects.length) {
+      selectedMemoryProject = projects[0].project_id;
+    }
+    const pills = projects.map(p =>
+      `<button class="btn ${p.project_id===selectedMemoryProject?'':'secondary'}" onclick="selectMemoryProject('${escapeAttr(p.project_id)}')">${escapeHtml(p.project_id)} (${Number(p.active_memories)||0})</button>`
+    ).join(' ') || '<span class="muted">暂无项目记忆，请在下方写入或在 data/project_memories/&lt;project_id&gt;/entries/ 放入 .md 文件</span>';
+
+    let projDetailHtml = '<div class="muted">选择一个项目查看明文 MEMORY.md 与条目</div>';
+    if (selectedMemoryProject) {
+      const pRes = await fetch('/api/memories/projects/' + encodeURIComponent(selectedMemoryProject));
+      if (pRes.ok) {
+        const pd = await pRes.json();
+        const entriesHtml = (pd.entries || []).map(e => {
+          const fpath = (pd.entry_files || {})[e.memory_id] || '';
+          return `<div style="padding:8px 0;border-bottom:1px solid var(--border)">
+            <div class="row">
+              <div><strong>${escapeHtml(e.title || e.memory_key || e.memory_id)}</strong> <span class="badge info">${escapeHtml(e.category)}</span> ${e.memory_key ? `<code>key=${escapeHtml(e.memory_key)}</code>` : ''} <span class="muted">v${Number(e.version)||1} · imp=${Number(e.importance).toFixed(2)}</span></div>
+              <button class="btn danger" onclick="archiveProjectMemory('${escapeAttr(pd.project_id)}','${escapeAttr(e.memory_id)}')">归档</button>
+            </div>
+            <div style="margin-top:4px;font-size:13px;white-space:pre-wrap">${escapeHtml(e.content)}</div>
+            ${fpath ? `<div class="muted" style="margin-top:3px">明文文件: <code>${escapeHtml(fpath)}</code></div>` : ''}
+          </div>`;
+        }).join('') || '<div class="muted">该项目下暂无活跃记忆条目</div>';
+        projDetailHtml = `<div class="muted">目录: <code>${escapeHtml(pd.entries_dir || '')}</code>（支持直接修改 .md 文件，下次读取自动双向同步）</div>
+          <div>${entriesHtml}</div>
+          <label>MEMORY.md 明文索引 (${escapeHtml(pd.memory_md_path || '')})</label>
+          <pre class="diff">${escapeHtml(pd.memory_md_content || '(empty)')}</pre>`;
+      }
+    }
+
+    app.innerHTML = `<div class="grid">
+      <div class="card">
+        <strong>写入项目记忆（支持同时写入多个项目）</strong>
+        <label>目标项目 ID（逗号分隔，如 brand-core,kr-q4）</label>
+        <input id="pm-projects" value="${escapeAttr(selectedMemoryProject || 'brand-core')}" />
+        <div class="row">
+          <div style="flex:1"><label>分类 (category)</label>
+            <select id="pm-category">
+              <option value="brand_guideline">brand_guideline</option>
+              <option value="decision">decision</option>
+              <option value="preference">preference</option>
+              <option value="fact">fact</option>
+              <option value="lesson">lesson</option>
+              <option value="asset_ref">asset_ref</option>
+            </select>
+          </div>
+          <div style="flex:1"><label>稳定槽位键 memory_key（可选，用于幂等覆盖）</label><input id="pm-key" placeholder="如 hero_bg_palette" /></div>
+        </div>
+        <div class="row">
+          <div style="flex:2"><label>标题 (title)</label><input id="pm-title" placeholder="简短标题" /></div>
+          <div style="flex:1"><label>重要度 (0~1)</label><input id="pm-imp" type="number" step="0.05" min="0" max="1" value="0.85" /></div>
+        </div>
+        <label>标签（逗号分隔，可选）</label>
+        <input id="pm-tags" placeholder="visual, hero, coupang" />
+        <label>记忆内容 (content)</label>
+        <textarea id="pm-content" placeholder="输入可被多个项目共享或覆盖的规则/经验..."></textarea>
+        <div class="row"><button class="btn ok" onclick="writeProjectMemory()">保存并同步明文 Markdown</button></div>
+      </div>
+      <div class="card">
+        <strong>多项目合并召回测试（左→右优先级覆盖）</strong>
+        <label>项目列表（逗号分隔，一般→具体，右侧覆盖左侧同 key）</label>
+        <input id="pm-recall-pids" value="${escapeAttr(projects.map(p=>p.project_id).slice(0,3).join(','))}" placeholder="brand-core,kr-q4,hair-promo" />
+        <label>检索关键词 (query，留空按重要度排序)</label>
+        <input id="pm-recall-q" placeholder="如 背景 色调 卖点" />
+        <div class="row"><button class="btn" onclick="testMultiProjectRecall()">执行多项目召回</button></div>
+        <pre class="diff" id="pm-recall-out">点击上方按钮预览注入 Prompt 的上下文块与冲突覆盖记录...</pre>
+      </div>
+    </div>
+    <div class="card" style="margin-top:16px">
+      <div class="row"><strong>项目明文记忆库 (Project Memories)</strong><div class="row">${pills}</div></div>
+      ${projDetailHtml}
+    </div>
+    <div class="grid" style="margin-top:16px">
+      <div class="card">
+        <div class="row"><strong>L2 语义记忆明文视图 (SEMANTIC_MEMORY.md)</strong><span class="badge info">${Number(ov.semantic_count)||0} 条</span></div>
+        <div class="muted">路径: <code>${escapeHtml(ov.semantic_md_path || '')}</code></div>
+        <pre class="diff">${escapeHtml(ov.semantic_md_content || '(empty)')}</pre>
+      </div>
+      <div class="card">
+        <div class="row"><strong>L3 情景案例明文视图 (EPISODIC_CASES.md)</strong><span class="badge info">${Number(ov.episodic_count)||0} 条</span></div>
+        <div class="muted">路径: <code>${escapeHtml(ov.episodic_md_path || '')}</code></div>
+        <pre class="diff">${escapeHtml(ov.episodic_md_content || '(empty)')}</pre>
+      </div>
+    </div>`;
+    return;
+  }
   if (currentTab === 'harness') {
     const [gRes, fRes] = await Promise.all([fetch('/api/harness/genomes'), fetch('/api/harness/fingerprints')]);
     const gData = await gRes.json();
@@ -356,6 +466,43 @@ async function rollbackModel(mk){
   if(!r.ok){ alert('回滚失败: ' + await r.text()); return; }
   loadData();
 }
+function selectMemoryProject(pid){
+  selectedMemoryProject = pid;
+  loadData();
+}
+async function writeProjectMemory(){
+  const pids = (document.getElementById('pm-projects').value || '').split(',').map(s=>s.trim()).filter(Boolean);
+  const tags = (document.getElementById('pm-tags').value || '').split(',').map(s=>s.trim()).filter(Boolean);
+  const body = {
+    project_ids: pids,
+    category: document.getElementById('pm-category').value,
+    memory_key: (document.getElementById('pm-key').value || '').trim() || null,
+    title: (document.getElementById('pm-title').value || '').trim(),
+    importance: parseFloat(document.getElementById('pm-imp').value || '0.85'),
+    tags: tags,
+    content: (document.getElementById('pm-content').value || '').trim(),
+  };
+  const r = await fetch('/api/memories/projects/write', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)});
+  if(!r.ok){ alert('写入失败: ' + await r.text()); return; }
+  if(pids.length) selectedMemoryProject = pids[0];
+  loadData();
+}
+async function archiveProjectMemory(pid, mid){
+  const r = await fetch('/api/memories/projects/'+encodeURIComponent(pid)+'/archive', {
+    method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({memory_id: mid})
+  });
+  if(!r.ok){ alert('归档失败: ' + await r.text()); return; }
+  loadData();
+}
+async function testMultiProjectRecall(){
+  const pids = (document.getElementById('pm-recall-pids').value || '').trim();
+  const q = (document.getElementById('pm-recall-q').value || '').trim();
+  const out = document.getElementById('pm-recall-out');
+  const r = await fetch('/api/memories/projects-recall?project_ids='+encodeURIComponent(pids)+'&query='+encodeURIComponent(q));
+  if(!r.ok){ out.textContent = '召回失败: ' + await r.text(); return; }
+  const data = await r.json();
+  out.textContent = (data.context_block || '(无命中记忆)') + '\n\n--- conflicts_resolved ---\n' + JSON.stringify(data.conflicts_resolved || [], null, 2);
+}
 loadData();
 </script>
 </body>
@@ -370,9 +517,20 @@ def create_review_app(
     threads_root: Optional[Path] = None,
     thread_orchestrator: Optional[ThreadOrchestrator] = None,
     harness_archive_root: Optional[Path] = None,
+    project_memory_store: Optional[ProjectMemoryStore] = None,
 ) -> FastAPI:
     registry = SkillRegistry(skills_root)
     memory_store = LongTermMemoryStore(db_path)
+    if project_memory_store is not None:
+        project_memory = project_memory_store
+    elif (
+        thread_orchestrator is not None
+        and getattr(thread_orchestrator, "orchestrator", None) is not None
+        and getattr(thread_orchestrator.orchestrator, "project_memory", None) is not None
+    ):
+        project_memory = thread_orchestrator.orchestrator.project_memory
+    else:
+        project_memory = ProjectMemoryStore(db_path, export_root=db_path.parent / "project_memories")
     evolver = SkillSelfEvolver(db_path, registry)
     harness_archive = HarnessArchive(harness_archive_root or (db_path.parent / "harness_archive"))
     harness_archive.ensure_baseline()
@@ -385,6 +543,7 @@ def create_review_app(
     @asynccontextmanager
     async def _lifespan(_app: FastAPI):
         await memory_store.init_schema()
+        await project_memory.init_schema()
         await evolver.init_schema()
         yield
 
@@ -632,6 +791,88 @@ def create_review_app(
         try:
             g = harness_archive.rollback_genome(model_key)
             return {"status": "rolled_back", "active_genome": g.model_dump(), "active_bindings": harness_archive.get_bindings()}
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+    # --- Memory Center (Plaintext Project + L2 Semantic + L3 Episodic Views) ---
+    @app.get("/api/memories/overview")
+    async def memories_overview() -> Dict[str, Any]:
+        views = await memory_store.export_markdown_views()
+        sem_items = await memory_store.list_semantic_memories(include_pending=True)
+        epi_items = await memory_store.list_episodic_cases(limit=120)
+        projects = await project_memory.list_projects(sync_disk_edits=True)
+        sem_path = Path(views["semantic_md"])
+        epi_path = Path(views["episodic_md"])
+        return {
+            "projects": projects,
+            "semantic_count": len(sem_items),
+            "semantic_md_path": str(sem_path),
+            "semantic_md_content": sem_path.read_text(encoding="utf-8") if sem_path.is_file() else "",
+            "episodic_count": len(epi_items),
+            "episodic_md_path": str(epi_path),
+            "episodic_md_content": epi_path.read_text(encoding="utf-8") if epi_path.is_file() else "",
+        }
+
+    @app.get("/api/memories/projects")
+    async def list_memory_projects() -> Dict[str, Any]:
+        return {"projects": await project_memory.list_projects(sync_disk_edits=True)}
+
+    @app.get("/api/memories/projects/{project_id}")
+    async def get_memory_project(project_id: str) -> Dict[str, Any]:
+        try:
+            return await project_memory.get_project_markdown_info(project_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+    @app.post("/api/memories/projects/write")
+    async def write_memory_projects(req: ProjectMemoryWriteRequest) -> Dict[str, Any]:
+        try:
+            res = await project_memory.upsert_memory(
+                project_ids=req.project_ids,
+                content=req.content,
+                category=req.category,
+                title=req.title,
+                memory_key=req.memory_key,
+                tags=req.tags,
+                importance=req.importance,
+                source="human",
+                author=req.author,
+            )
+            return res.model_dump()
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc))
+
+    @app.post("/api/memories/projects/{project_id}/archive")
+    async def archive_memory_project_entry(
+        project_id: str, req: ProjectMemoryArchiveRequest
+    ) -> Dict[str, Any]:
+        try:
+            affected = await project_memory.archive_memory(
+                project_id,
+                memory_id=req.memory_id,
+                memory_key=req.memory_key,
+                actor=req.actor,
+            )
+            return {"status": "archived", "project_id": project_id, "affected": affected}
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc))
+
+    @app.get("/api/memories/projects-recall")
+    async def recall_memory_projects(
+        project_ids: str, query: str = "", top_k: int = 12
+    ) -> Dict[str, Any]:
+        pids = [p.strip() for p in (project_ids or "").split(",") if p.strip()]
+        if not pids:
+            raise HTTPException(status_code=400, detail="project_ids query parameter is required")
+        try:
+            res = await project_memory.recall_multi_project(
+                pids, query=query, top_k=max(1, min(50, int(top_k)))
+            )
+            return res.model_dump()
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
 

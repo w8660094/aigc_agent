@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Any, Dict, List, Literal, Optional
+from typing import Any, Dict, List, Literal, Optional, Tuple
 from uuid import uuid4
 
 import aiosqlite
@@ -126,12 +126,25 @@ class WorkingMemory(BaseModel):
 class LongTermMemoryStore:
     """SQLite-backed L2 (Semantic), L3 (Episodic), and L4 (Self-Evolve Candidates) store.
 
-    Schema mirrors PostgreSQL production tables 1:1 for zero-friction migration.
+    Schema mirrors PostgreSQL production tables 1:1 for zero-friction migration, and
+    automatically syncs human-readable plaintext Markdown views (`SEMANTIC_MEMORY.md`
+    and `EPISODIC_CASES.md`) under `export_root`.
     """
 
-    def __init__(self, db_path: str | Path) -> None:
+    def __init__(
+        self,
+        db_path: str | Path,
+        export_root: Optional[str | Path] = None,
+        auto_export_markdown: bool = True,
+    ) -> None:
         self.db_path = Path(db_path).expanduser().resolve()
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self.export_root = (
+            Path(export_root).expanduser().resolve()
+            if export_root is not None
+            else (self.db_path.parent / "memory_views")
+        )
+        self.auto_export_markdown = auto_export_markdown
 
     async def init_schema(self) -> None:
         async with aiosqlite.connect(self.db_path) as db:
@@ -193,6 +206,8 @@ class LongTermMemoryStore:
                 ),
             )
             await db.commit()
+            if self.auto_export_markdown:
+                await self._sync_semantic_markdown(db)
 
     async def recall_semantic_hierarchy(
         self,
@@ -258,6 +273,8 @@ class LongTermMemoryStore:
                 ),
             )
             await db.commit()
+            if self.auto_export_markdown:
+                await self._sync_episodic_markdown(db)
 
     async def recall_episodic_cases(
         self, category_leaf: str, limit_each: int = 3
@@ -312,3 +329,126 @@ class LongTermMemoryStore:
             ) as cur:
                 row = await cur.fetchone()
                 return int(row[0]) if row else 0
+
+    async def list_semantic_memories(self, include_pending: bool = True) -> List[SemanticMemoryItem]:
+        await self.init_schema()
+        async with aiosqlite.connect(self.db_path) as db:
+            q = (
+                "SELECT memory_id, scope_level, scope_key, dimension, content, status, updated_at "
+                "FROM semantic_memories"
+            )
+            if not include_pending:
+                q += " WHERE status='confirmed'"
+            q += " ORDER BY scope_level ASC, scope_key ASC, updated_at DESC"
+            async with db.execute(q) as cur:
+                rows = await cur.fetchall()
+        return [
+            SemanticMemoryItem(
+                memory_id=r[0],
+                scope_level=r[1],
+                scope_key=r[2],
+                dimension=r[3],
+                content=r[4],
+                status=r[5],
+                updated_at=r[6],
+            )
+            for r in rows
+        ]
+
+    async def list_episodic_cases(self, limit: int = 100) -> List[EpisodicCase]:
+        await self.init_schema()
+        async with aiosqlite.connect(self.db_path) as db:
+            async with db.execute(
+                """
+                SELECT case_id, sku_key, category_leaf, outcome, task_type, model_id,
+                       prompt_or_rule, lesson_summary, score, created_at
+                FROM episodic_cases
+                ORDER BY created_at DESC LIMIT ?
+                """,
+                (max(1, int(limit)),),
+            ) as cur:
+                rows = await cur.fetchall()
+        return [
+            EpisodicCase(
+                case_id=r[0],
+                sku_key=r[1],
+                category_leaf=r[2],
+                outcome=r[3],
+                task_type=r[4],
+                model_id=r[5],
+                prompt_or_rule=r[6],
+                lesson_summary=r[7],
+                score=r[8],
+                created_at=r[9],
+            )
+            for r in rows
+        ]
+
+    async def _sync_semantic_markdown(self, db: aiosqlite.Connection) -> str:
+        self.export_root.mkdir(parents=True, exist_ok=True)
+        out_path = self.export_root / "SEMANTIC_MEMORY.md"
+        async with db.execute(
+            "SELECT memory_id, scope_level, scope_key, dimension, content, status, updated_at "
+            "FROM semantic_memories ORDER BY scope_level ASC, scope_key ASC, updated_at DESC"
+        ) as cur:
+            rows = await cur.fetchall()
+
+        order = {"global": 0, "platform": 1, "category": 2, "seller": 3}
+        grouped: Dict[str, List[Tuple[Any, ...]]] = {}
+        for r in rows:
+            grouped.setdefault(str(r[1]), []).append(r)
+
+        lines = [
+            "# L2 Semantic Memory View",
+            "",
+            f"- **Total Entries**: {len(rows)}",
+            f"- **Last Synced (UTC)**: {utc_now_iso()}",
+            "",
+        ]
+        for level in sorted(grouped.keys(), key=lambda x: (order.get(x, 99), x)):
+            lines.append(f"## Scope: `{level}`")
+            for r in grouped[level]:
+                lines.append(
+                    f"- [{r[0]} | key=`{r[2]}` | {r[3]} | {r[5]}] {r[4]} _(updated: {r[6]})_"
+                )
+            lines.append("")
+        out_path.write_text("\n".join(lines).strip() + "\n", encoding="utf-8")
+        return str(out_path)
+
+    async def _sync_episodic_markdown(self, db: aiosqlite.Connection, limit: int = 120) -> str:
+        self.export_root.mkdir(parents=True, exist_ok=True)
+        out_path = self.export_root / "EPISODIC_CASES.md"
+        async with db.execute(
+            """
+            SELECT case_id, sku_key, category_leaf, outcome, task_type, model_id,
+                   prompt_or_rule, lesson_summary, score, created_at
+            FROM episodic_cases
+            ORDER BY created_at DESC LIMIT ?
+            """,
+            (limit,),
+        ) as cur:
+            rows = await cur.fetchall()
+
+        lines = [
+            "# L3 Episodic Cases View",
+            "",
+            f"- **Recent Cases Shown**: {len(rows)}",
+            f"- **Last Synced (UTC)**: {utc_now_iso()}",
+            "",
+        ]
+        for r in rows:
+            badge = "PASS" if r[3] == "positive" else "FAIL"
+            lines.append(
+                f"- **[{badge} | score={float(r[8]):.2f}]** `{r[1]}` ({r[2] or 'general'} · {r[4]} · `{r[5]}`): "
+                f"{r[7]} _(rule/prompt: {str(r[6])[:80]} | {r[9]})_"
+            )
+        out_path.write_text("\n".join(lines).strip() + "\n", encoding="utf-8")
+        return str(out_path)
+
+    async def export_markdown_views(self) -> Dict[str, str]:
+        """Explicitly render human-readable SEMANTIC_MEMORY.md and EPISODIC_CASES.md views."""
+        await self.init_schema()
+        async with aiosqlite.connect(self.db_path) as db:
+            sem_p = await self._sync_semantic_markdown(db)
+            epi_p = await self._sync_episodic_markdown(db)
+        return {"semantic_md": sem_p, "episodic_md": epi_p}
