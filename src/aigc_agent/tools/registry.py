@@ -313,7 +313,8 @@ class UnifiedToolRegistry:
         self.kb = kb_registry
         self.project_memory = project_memory
         self.read_project_ids: List[str] = list(read_project_ids or [])
-        self.write_project_ids: Optional[List[str]] = list(write_project_ids) if write_project_ids is not None else None
+        # Tool arguments may narrow the bound scope, never grant a new one.
+        self.write_project_ids: List[str] = list(write_project_ids or [])
         self.item_agent = ItemUnderstandingAgent(
             client=client, llm_model=self.text_model, vlm_model=vlm_model, model_router=self.model_router, kb_registry=kb_registry
         )
@@ -2036,13 +2037,12 @@ class UnifiedToolRegistry:
         else:
             requested = list(self.read_project_ids)
 
-        if self.read_project_ids:
-            allowed_read = set(self.read_project_ids)
-            unauthorized = [p for p in requested if p not in allowed_read]
-            if unauthorized:
-                raise PermissionError(
-                    f"Read denied for project(s) {unauthorized}; authorized readable projects: {self.read_project_ids}"
-                )
+        allowed_read = set(self.read_project_ids)
+        unauthorized = [p for p in requested if p not in allowed_read]
+        if unauthorized:
+            raise PermissionError(
+                f"Read denied for project(s) {unauthorized}; authorized readable projects: {self.read_project_ids}"
+            )
 
         if not requested:
             return {
