@@ -38,14 +38,18 @@ from ..judge.video_critic import strip_audio_track
 REF_TOKEN_RE = re.compile(r"\{\{([a-zA-Z0-9_]+)\.([a-zA-Z0-9_]+)\}\}")
 
 
-def resolve_template_refs(obj: Any, task_outputs: Dict[str, Dict[str, Any]]) -> Any:
-    """Resolve '{{upstream_task_id.field}}' references recursively in task params."""
+def resolve_template_refs(
+    obj: Any, task_outputs: Dict[str, Dict[str, Any]], *, strict: bool = False
+) -> Any:
+    """Resolve references. DAG execution rejects missing fields, previews may retain them."""
     if isinstance(obj, str):
         full = REF_TOKEN_RE.fullmatch(obj.strip())
         if full:
             tid, key = full.group(1), full.group(2)
             if tid in task_outputs and key in task_outputs[tid]:
                 return task_outputs[tid][key]
+            if strict:
+                raise ValueError(f"Unresolved task output: {tid}.{key}")
             return obj
 
         def _repl(match: re.Match[str]) -> str:
@@ -53,13 +57,15 @@ def resolve_template_refs(obj: Any, task_outputs: Dict[str, Dict[str, Any]]) -> 
             if tid in task_outputs and key in task_outputs[tid]:
                 val = task_outputs[tid][key]
                 return val if isinstance(val, str) else json.dumps(val, ensure_ascii=False)
+            if strict:
+                raise ValueError(f"Unresolved task output: {tid}.{key}")
             return match.group(0)
 
         return REF_TOKEN_RE.sub(_repl, obj)
     if isinstance(obj, list):
-        return [resolve_template_refs(x, task_outputs) for x in obj]
+        return [resolve_template_refs(x, task_outputs, strict=strict) for x in obj]
     if isinstance(obj, dict):
-        return {k: resolve_template_refs(v, task_outputs) for k, v in obj.items()}
+        return {k: resolve_template_refs(v, task_outputs, strict=strict) for k, v in obj.items()}
     return obj
 
 

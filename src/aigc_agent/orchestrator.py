@@ -622,7 +622,7 @@ class DAGReActOrchestrator:
         async def _execute_task_with_verification(task: PlanTask) -> None:
             nonlocal needs_human_review, ask_human_pending, anchor_img_path
             max_retries = effective_max_corrections
-            cur_params = resolve_template_refs(task.params, task_outputs)
+            cur_params = resolve_template_refs(task.params, task_outputs, strict=True)
             cur_params["_task_id"] = task.task_id
             cur_params["typography_mode"] = task.typography_mode
             cur_params["is_anchor"] = task.is_anchor
