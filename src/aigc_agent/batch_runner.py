@@ -1,12 +1,16 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import math
+import sqlite3
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
+from .coupang_pack import resolve_pack_image
 from .orchestrator import DAGReActOrchestrator
 from .planner import ExecutionPlan
 from .runtime import DesignAgentRuntime
@@ -32,6 +36,51 @@ def discover_product_packs(packs_root: str | Path) -> List[BatchSKUItem]:
         sku_id = pj.parent.name
         items.append(BatchSKUItem(sku_id=sku_id, product_json_path=pj))
     return items
+
+
+_MANIFEST = "batch_manifest.json"
+_LOCK = ".batch.lock"
+
+
+@contextmanager
+def _batch_lease(root: Path):
+    # One manifest per root. SQLite releases the lock on process exit, unlike
+    # the pending markers, which must survive an interrupted batch.
+    with closing(sqlite3.connect(root / _LOCK, timeout=0)) as db:
+        try:
+            db.execute("BEGIN IMMEDIATE")
+        except sqlite3.OperationalError as exc:
+            raise RuntimeError("Cannot acquire batch output lock; use a separate output root or retry") from exc
+        yield
+
+
+def _checkpoint_version(path: Path):
+    try:
+        stat = path.stat()
+    except FileNotFoundError:
+        return None
+    return stat.st_ino, stat.st_mtime_ns, stat.st_size
+
+
+def _input_digest(item: BatchSKUItem, engine: Any, options: Dict[str, Any]) -> str:
+    product = Path(item.product_json_path).expanduser().resolve()
+    raw = json.loads(product.read_bytes()) if product.is_file() else None
+    image = Path(item.main_image_path).expanduser().resolve() if item.main_image_path else None
+    if isinstance(raw, dict) and (image is None or not image.is_file()):
+        image = resolve_pack_image(product, raw, None)
+    config = {
+        key: getattr(engine, key, None)
+        for key in ("llm_model", "planner_model", "text_model", "text_judge_model", "vlm_model",
+                    "image_model", "video_model", "fallback_image_models", "use_openai_tool_calling")
+    }
+    inputs = {"product": raw, "options": options, "models": config}
+    digest = hashlib.sha256(json.dumps(inputs, sort_keys=True, default=str).encode())
+    if image is not None and image.is_file():
+        digest.update(b"\0")
+        with image.open("rb") as stream:
+            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                digest.update(chunk)
+    return digest.hexdigest()
 
 
 class AsyncBatchRunner:
@@ -68,7 +117,9 @@ class AsyncBatchRunner:
         self.max_concurrency = max(1, max_concurrency)
         self.max_budget_usd = max_budget_usd
 
-    def _is_already_passed(self, sku_out_dir: Path) -> bool:
+    def _is_already_passed(
+        self, sku_out_dir: Path, prompt: Optional[str] = None, legacy_product: Optional[Path] = None
+    ) -> bool:
         # An engine may write its result before its final persistence steps fail.
         if (sku_out_dir / self._pending_name).exists():
             return False
@@ -78,7 +129,18 @@ class AsyncBatchRunner:
             return False
         if not isinstance(data, dict) or data.get("needs_human_review") is not False:
             return False
-        return self.orchestrator is None or data.get("status") == "completed"
+        if legacy_product and data.get("product_key"):
+            try:
+                raw = json.loads(Path(legacy_product).read_bytes())
+            except (OSError, ValueError):
+                return False
+            if isinstance(raw, dict) and raw.get("product_id"):
+                key = f"{raw.get('platform') or 'coupang'}:{raw['product_id']}:{raw.get('item_id') or '0'}"
+                if key != data["product_key"]:
+                    return False
+        if self.orchestrator is None:
+            return True
+        return data.get("status") == "completed" and (prompt is None or data.get("user_prompt", prompt) == prompt)
 
     async def run_batch(
         self,
@@ -107,40 +169,58 @@ class AsyncBatchRunner:
             sku_dir = (self.output_root / item.sku_id).resolve()
             if sku_dir.parent != self.output_root:
                 raise ValueError(f"Unsafe sku_id path traversal detected: '{item.sku_id}'")
+            if sku_dir.name.casefold() in (_MANIFEST, _LOCK):
+                raise ValueError(f"Reserved sku_id for batch output: '{item.sku_id}'")
             if sku_dir in destinations:
                 raise ValueError(f"Duplicate SKU output directory: '{item.sku_id}'")
             destinations[sku_dir] = item
 
         async def _process_one(sku_dir: Path, item: BatchSKUItem) -> Dict[str, Any]:
             nonlocal spent_usd, budget_halted
-            if not force and self._is_already_passed(sku_dir):
-                return {
-                    "sku_id": item.sku_id,
-                    "status": "skipped_passed",
-                    "cost_usd": 0.0,
-                    "output_dir": str(sku_dir),
-                }
+            prompt = item.user_prompt or user_prompt
+            signature = sku_dir / f".{self._checkpoint_name}.inputs.sha256"
+            pending = sku_dir / self._pending_name
+            base = {"sku_id": item.sku_id, "output_dir": str(sku_dir), "cost_usd": 0.0}
             async with sem:
-                # No await between admission and registration on this event loop.
+                legacy = not signature.exists()
+                can_resume = not force and self._is_already_passed(
+                    sku_dir, prompt, item.product_json_path if legacy else None
+                )
+                # Older checkpoints have only their original metadata to compare.
+                if can_resume and legacy:
+                    return {**base, "status": "skipped_passed"}
                 if self.max_budget_usd is not None:
                     recorded = spent_usd + sum(c.total_cost_usd for c in active.values())
                     budget_halted = round(recorded, 6) >= self.max_budget_usd
-                if budget_halted:
-                    return {
-                        "sku_id": item.sku_id,
-                        "status": "skipped_budget_cap",
-                        "cost_usd": 0.0,
-                        "output_dir": str(sku_dir),
-                    }
+                if budget_halted and not can_resume:
+                    return {**base, "status": "skipped_budget_cap"}
                 costs = CostAccumulator()
                 active[sku_dir] = costs
-                pending = sku_dir / self._pending_name
                 try:
-                    sku_dir.mkdir(parents=True, exist_ok=True)
-                    pending.touch()
+                    if not can_resume:
+                        sku_dir.mkdir(parents=True, exist_ok=True)
+                        pending.touch()
                     if self.orchestrator is not None:
                         plan = plan_builder(item) if plan_builder is not None else None
-                        prompt = item.user_prompt or user_prompt
+                        fingerprint = _input_digest(item, self.orchestrator, {
+                            "prompt": prompt, "plan": plan.model_dump(mode="json") if plan is not None else None,
+                            "context": item.user_context, "segment": item.target_segment_id,
+                            "routing": enable_progressive_routing, "understanding": enable_item_understanding,
+                            "profiling": enable_user_profiling,
+                        })
+                    else:
+                        fingerprint = _input_digest(item, self.runtime, {
+                            "typography": typography_mode, "images": generate_images, "video": generate_video,
+                        })
+                    if can_resume:
+                        if signature.read_text(encoding="ascii") == fingerprint:
+                            return {**base, "status": "skipped_passed"}
+                        if budget_halted:
+                            return {**base, "status": "skipped_budget_cap"}
+                        pending.touch()
+                    checkpoint = sku_dir / self._checkpoint_name
+                    previous = _checkpoint_version(checkpoint)
+                    if self.orchestrator is not None:
                         res_dict = await self.orchestrator.execute_complex_prompt(
                             user_prompt=prompt,
                             product_json_path=item.product_json_path,
@@ -201,7 +281,15 @@ class AsyncBatchRunner:
                         }
                     # A completed DLQ item can still be approved in the review console.
                     if completed:
-                        pending.unlink()
+                        current = _checkpoint_version(checkpoint)
+                        if previous is not None and current == previous:
+                            raise RuntimeError("Engine returned without updating the previous checkpoint")
+                        if current is None:
+                            # A custom engine may return results without persisting them.
+                            pending.unlink()
+                        else:
+                            pending.write_text(fingerprint, encoding="ascii")
+                            pending.replace(signature)
                     return record
                 except Exception as exc:
                     return {
@@ -217,23 +305,24 @@ class AsyncBatchRunner:
                     if self.max_budget_usd is not None and spent_usd >= self.max_budget_usd:
                         budget_halted = True
 
-        records = await asyncio.gather(*(_process_one(path, item) for path, item in destinations.items()))
-        summary = {
-            "engine": "DAGReActOrchestrator" if self.orchestrator is not None else "DesignAgentRuntime",
-            "started_at": started_at,
-            "finished_at": utc_now_iso(),
-            "total": len(records),
-            "passed": sum(1 for r in records if r["status"] == "passed"),
-            "skipped_passed": sum(1 for r in records if r["status"] == "skipped_passed"),
-            "dlq_needs_review": sum(1 for r in records if r["status"] == "dlq_needs_review"),
-            "skipped_budget_cap": sum(1 for r in records if r["status"] == "skipped_budget_cap"),
-            "failed": sum(1 for r in records if r["status"] == "failed"),
-            "total_cost_usd": round(spent_usd, 6),
-            "max_budget_usd": self.max_budget_usd,
-            "budget_halted": budget_halted,
-            "records": records,
-        }
-        (self.output_root / "batch_manifest.json").write_text(
-            json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8"
-        )
-        return summary
+        with _batch_lease(self.output_root):
+            records = await asyncio.gather(*(_process_one(path, item) for path, item in destinations.items()))
+            summary = {
+                "engine": "DAGReActOrchestrator" if self.orchestrator is not None else "DesignAgentRuntime",
+                "started_at": started_at,
+                "finished_at": utc_now_iso(),
+                "total": len(records),
+                "passed": sum(1 for r in records if r["status"] == "passed"),
+                "skipped_passed": sum(1 for r in records if r["status"] == "skipped_passed"),
+                "dlq_needs_review": sum(1 for r in records if r["status"] == "dlq_needs_review"),
+                "skipped_budget_cap": sum(1 for r in records if r["status"] == "skipped_budget_cap"),
+                "failed": sum(1 for r in records if r["status"] == "failed"),
+                "total_cost_usd": round(spent_usd, 6),
+                "max_budget_usd": self.max_budget_usd,
+                "budget_halted": budget_halted,
+                "records": records,
+            }
+            (self.output_root / _MANIFEST).write_text(
+                json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8"
+            )
+            return summary
