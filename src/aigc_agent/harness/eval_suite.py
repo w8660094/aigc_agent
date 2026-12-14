@@ -16,7 +16,7 @@ from ..judge.critics import (
     vlm_semantic_ocr,
 )
 from .genome import HarnessGenome, ModelCapabilityFingerprint
-from ..tools.media_gateway import OpenLuxClient
+from ..tools.media_gateway import ImageDeliveryCancelled, ImageDeliveryError, OpenLuxClient
 from ..tools.model_router import CostAccumulator, ModelCatalogRouter
 from ..schemas import EvidenceFactSheet, KoreanAIFieldsOutput, VideoScript15s
 from ..sop.skill_engine import SkillPolicyGuard, SkillRegistry, ToolPolicyViolation, compose_skills
@@ -386,7 +386,11 @@ async def run_l2_visual_capability_probes(
                 }
                 if extra_refs:
                     edit_kwargs["extra_reference_image_paths"] = extra_refs
-                await client.edit_image(**edit_kwargs)
+                try:
+                    await client.edit_image(**edit_kwargs)
+                except (ImageDeliveryError, ImageDeliveryCancelled) as exc:
+                    costs.record_image(probe.probe_id, exc.model, router)
+                    raise
                 costs.record_image(probe.probe_id, model_id, router)
 
                 judge_res = await judge.evaluate_image(

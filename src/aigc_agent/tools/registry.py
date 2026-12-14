@@ -18,6 +18,7 @@ from ..judge.critics import build_semantic_text_edit_prompt, verify_track_b_ocr_
 from .media_gateway import ComfyUIWorkflowExecutor, OpenLuxClient, SmallModelExecutor, encode_image_data_uri
 from ..memory.project_memory import ProjectMemoryStore
 from ..memory.store import EpisodicCase, WorkingMemory
+from .media_gateway import ImageDeliveryCancelled, ImageDeliveryError
 from .model_router import CostAccumulator, ModelCatalogRouter, QualityTier
 from ..schemas import (
     EvidenceFactSheet,
@@ -898,7 +899,12 @@ class UnifiedToolRegistry:
         handler = self._handlers.get(tool_name)
         if not handler:
             raise KeyError(f"Unregistered tool: {tool_name}")
-        return await handler(params)
+        try:
+            return await handler(params)
+        except (ImageDeliveryError, ImageDeliveryCancelled) as exc:
+            # Only completed image requests carry this marker. Keep cancellation intact.
+            self.costs.record_image(str(params.get("_task_id") or tool_name), exc.model, self.model_router)
+            raise
 
     async def _tool_load_skill(self, params: Dict[str, Any]) -> Dict[str, Any]:
         skill_name = str(params.get("skill_name") or "").strip()
