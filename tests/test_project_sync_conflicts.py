@@ -2,7 +2,7 @@ import asyncio
 
 import pytest
 
-from aigc_agent.memory import ProjectMemoryStore
+from public_agent.memory import ProjectMemoryStore
 
 
 @pytest.mark.parametrize("archive", [False, True])
@@ -60,7 +60,7 @@ def test_conflicted_project_does_not_break_console_or_other_sync(tmp_path):
 
     from fastapi.testclient import TestClient
 
-    from aigc_agent.review_console import create_review_app
+    from public_agent.review_console import create_review_app
 
     db = tmp_path / "db"
     store = ProjectMemoryStore(db, export_root=tmp_path / "projects")

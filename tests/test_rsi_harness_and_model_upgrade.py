@@ -9,20 +9,20 @@ import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 
-from aigc_agent.harness.eval_suite import run_l0_deterministic_gate
-from aigc_agent.harness.genome import (
+from public_agent.harness.eval_suite import run_l0_deterministic_gate
+from public_agent.harness.genome import (
     CrutchModule,
     HarnessArchive,
     HarnessGenome,
     ModelCapabilityFingerprint,
     default_baseline_genome,
 )
-from aigc_agent.tools.model_router import ModelCatalogRouter
-from aigc_agent.harness.model_upgrade_adapter import ModelUpgradeAdapter
-from aigc_agent.review_console import create_review_app
-from aigc_agent.harness.rsi_proposer import GEPATraceCurator, MetaHarnessRSIProposer
-from aigc_agent.sop.skill_engine import SkillRegistry
-from aigc_agent.sop.skill_evolver import SkillSelfEvolver
+from public_agent.tools.model_router import ModelCatalogRouter
+from public_agent.harness.model_upgrade_adapter import ModelUpgradeAdapter
+from public_agent.review_console import create_review_app
+from public_agent.harness.rsi_proposer import GEPATraceCurator, MetaHarnessRSIProposer
+from public_agent.sop.skill_engine import SkillRegistry
+from public_agent.sop.skill_evolver import SkillSelfEvolver
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -526,7 +526,7 @@ def test_rsi_proposer_deduplicates_addressed_failure_codes(tmp_path: Path) -> No
 
 def test_golden_probe_infographic_expected_lines_complete() -> None:
     """Regression test for P1-4: infographic probe expected_lines includes the bottom footnote."""
-    from aigc_agent.harness.eval_suite import GOLDEN_VISUAL_PROBES
+    from public_agent.harness.eval_suite import GOLDEN_VISUAL_PROBES
 
     probe = next(p for p in GOLDEN_VISUAL_PROBES if p.probe_id == "grid_2x2_infographic_ar")
     assert "소재: 플라스틱 / 컬러: 매트 블랙" in probe.prompt_template
@@ -536,9 +536,9 @@ def test_golden_probe_infographic_expected_lines_complete() -> None:
 
 def test_orchestrator_wires_genome_control_knobs_and_pruned_blueprint(tmp_path: Path) -> None:
     """Regression test for P1-5: DAGReActOrchestrator honors active HarnessGenome knobs & pruned blueprints."""
-    from aigc_agent.memory.store import LongTermMemoryStore
-    from aigc_agent.orchestrator import DAGReActOrchestrator
-    from aigc_agent.planner import ExecutionPlan, PlanTask
+    from public_agent.memory.store import LongTermMemoryStore
+    from public_agent.orchestrator import DAGReActOrchestrator
+    from public_agent.planner import ExecutionPlan, PlanTask
 
     genome = default_baseline_genome()
     genome.genome_id = "gen_knobs_test"
@@ -597,9 +597,9 @@ def test_orchestrator_wires_genome_control_knobs_and_pruned_blueprint(tmp_path: 
 
 def test_orchestrator_hot_reloads_approved_and_rolled_back_genome_from_archive(tmp_path: Path) -> None:
     """Verifies hot-reload: approving or rolling back a genome in HarnessArchive immediately affects the next run."""
-    from aigc_agent.memory.store import LongTermMemoryStore
-    from aigc_agent.orchestrator import DAGReActOrchestrator
-    from aigc_agent.planner import ExecutionPlan, PlanTask
+    from public_agent.memory.store import LongTermMemoryStore
+    from public_agent.orchestrator import DAGReActOrchestrator
+    from public_agent.planner import ExecutionPlan, PlanTask
 
     archive = HarnessArchive(tmp_path / "archive")
     base = archive.ensure_baseline()

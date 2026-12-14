@@ -7,10 +7,10 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
-from aigc_agent.tools.media_gateway import OpenLuxClient
-from aigc_agent.memory.store import LongTermMemoryStore
-from aigc_agent.orchestrator import DAGReActOrchestrator
-from aigc_agent.sop.skill_engine import SkillRegistry
+from public_agent.tools.media_gateway import OpenLuxClient
+from public_agent.memory.store import LongTermMemoryStore
+from public_agent.orchestrator import DAGReActOrchestrator
+from public_agent.sop.skill_engine import SkillRegistry
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]

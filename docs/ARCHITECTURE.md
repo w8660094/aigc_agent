@@ -1,6 +1,6 @@
-# `aigc_agent` 系统全景架构图（System Architecture）
+# `public_agent` 系统全景架构图（System Architecture）
 
-本文档描述 `aigc_agent` 当前最新版本的完整系统架构，覆盖 **Coupang 电商多模态（文本 + 图像 + 视频）生成与质检**、**业务 SOP 声明式统一契约**、**三模态分层可插拔 Auto-Judge**、**Harness RSI 与低成本模型升级适配** 以及 **带预算熔断的批量编排调度**。
+本文档描述 `public_agent` 当前最新版本的完整系统架构，覆盖 **Coupang 电商多模态（文本 + 图像 + 视频）生成与质检**、**业务 SOP 声明式统一契约**、**三模态分层可插拔 Auto-Judge**、**Harness RSI 与低成本模型升级适配** 以及 **带预算熔断的批量编排调度**。
 
 > **核心设计原则**
 > 1. **Single Source of Truth（SOP 单一事实来源）**：一份 `SKILL.md` 同时定义「生成规范（Markdown Body）」与「评估规范（`extended.evaluation_policy`）」，避免生成与质检标准割裂。
@@ -212,34 +212,34 @@ sequenceDiagram
 
 | 领域子包 | 模块文件 | 核心职责 |
 | :--- | :--- | :--- |
-| **顶层编排与数据契约** | `src/aigc_agent/schemas.py` | 全局数据契约（`EvidenceFactSheet`、`CriticVerdict`、`LineageNode`、`RunTraceEvent`） |
-| | `src/aigc_agent/coupang_pack.py` | Coupang `product.json` 解析为 `EvidenceFactSheet`（含缺失字段防幻觉禁令与 `raw_reviews`） |
-| | `src/aigc_agent/planner.py` | `DynamicTaskPlanner`、拓扑分层（`topological_layers`）、`ReActDecisionAgent` |
-| | `src/aigc_agent/orchestrator.py` | `DAGReActOrchestrator` + `ThreadOrchestrator`（多模态并行 DAG、有界 Micro-ReAct 自愈、Genome 热加载） |
-| | `src/aigc_agent/batch_runner.py` / `scripts/run_batch.py` | 异步多 SKU 批处理调度（支持断点续跑、`max_budget_usd` 预算熔断、DLQ 统计） |
-| **`judge/`（三模态 Auto-Judge）** | `src/aigc_agent/judge/operators.py` | 视觉可插拔算子注册中心（`JudgeOperatorRegistry`：L0→L1→L2 排序、硬否决短路、加权融合） |
-| | `src/aigc_agent/judge/l1_operators.py` | 文本/视觉 L1 算子包（$O(N)$ AC 自动机禁词库、语义去重、评论高频负面覆盖守卫、曝光/NSFW/水印拦截） |
-| | `src/aigc_agent/judge/text_judge.py` | 文本 `TextAutoJudgeEngine`（L0 确定性 SOP 硬否决、L2 5 维 Rubric、AB/BA `pairwise_compare_texts`） |
-| | `src/aigc_agent/judge/image_judge.py` | 视觉 `AutoJudgeEngine`（完整性/画幅、OCR 合规防火墙、5 维 Rubric + Callout CoVe、AB/BA Pairwise） |
-| | `src/aigc_agent/judge/video_judge.py` / `video_critic.py` | 视频 `VideoAutoJudgeEngine`（L0 FFmpeg 探针/静音核验、L1 5 帧静止/漂移检测、L2 5 帧时序 Rubric） |
-| | `src/aigc_agent/judge/critics.py` | 确定性韩文文本核验与 Track B 语义 OCR 差异检测 |
-| | `src/aigc_agent/judge/text_eval_suite.py` / `scripts/calibrate_*.py` | 图像（15 真实图）与文本（12 Coupang 样本）离线 Auto-Judge 黄金校准基准 |
-| **`tools/`（工具与网关）** | `src/aigc_agent/tools/registry.py` | `UnifiedToolRegistry`（`preprocess_reviews`、`generate_text_artifact`、`generate_image`、`generate_video`、`touch_edit` 等） |
-| | `src/aigc_agent/tools/model_router.py` | `ModelCatalogRouter`（文本/图像/I2V 视频多模型 Pareto 路由）与 `CostAccumulator` |
-| | `src/aigc_agent/tools/media_gateway.py` | `OpenLuxClient`（多模态 LLM/VLM 自动路由、I2I/T2I、Seedance/Wan I2V）、`ComfyUIWorkflowExecutor`、`SmallModelExecutor` |
-| | `src/aigc_agent/tools/vector_layout.py` | Track A 避让前景 Mask 的确定性韩文矢量排版渲染引擎 |
-| **`memory/`（记忆与会话）** | `src/aigc_agent/memory/store.py` | `WorkingMemory` 与四层记忆 SQLite 存储（Semantic / Episodic / L4 Evolve Signals） |
-| | `src/aigc_agent/memory/session.py` | 多轮会话持久化（`ThreadSessionStore`）、`ask_human` 挂起恢复、SSE 实时事件总线 |
-| **`sop/`（SOP 与 Skill）** | `src/aigc_agent/sop/spec.py` | 统一多模态评估契约 `SOPEvaluationPolicy`（`TextTaskEvalSpec` / `VisualEvalSpec` / `VideoEvalSpec`）及最严并集合并 |
-| | `src/aigc_agent/sop/compiler.py` / `scripts/import_sop.py` | 离线 SOP 编译器：人工 SOP 文档 → `SKILL.md` 落盘与双向校验 + `unmappable_rules` 报告 |
-| | `src/aigc_agent/sop/skill_engine.py` | 两阶段渐进式 Skill 路由、多 Skill 最小权限组合、`SkillPolicyGuard` 沙箱 |
-| | `src/aigc_agent/sop/skill_evolver.py` | L4 离线 Skill 演进与 Diff 审批发布 |
-| **`harness/`（演进与升级）** | `src/aigc_agent/harness/genome.py` | 不可变安全内核 + 可剪枝 Scoped `CrutchModule` + DGM Pareto `HarnessArchive` |
-| | `src/aigc_agent/harness/eval_suite.py` | 视觉 L0 门禁与 6 项黄金探针能力指纹评测 |
-| | `src/aigc_agent/harness/model_upgrade_adapter.py` | 新底模零代码 Pareto 路由与 Leave-One-Crutch-Out 剪枝 |
-| | `src/aigc_agent/harness/rsi_proposer.py` | GEPA 噪声过滤、Scoped Harness 补丁提案与正向工作流 Skill 蒸馏（严禁修改 Judge） |
-| **`agents/`（商品与用户理解）** | `src/aigc_agent/agents/schemas.py` | `CandidateAudienceSegment`、`ItemUnderstandingResult`、`UserProfileResult`、`PersonalizationBrief` 数据契约 |
-| | `src/aigc_agent/agents/item_agent.py` | `ItemUnderstandingAgent`：基于商品事实/参考图/评论产出卖点提纯与排序候选人群 |
-| | `src/aigc_agent/agents/profile_agent.py` | `UserProfileAgent`：产出用户兴趣画像，并与候选人群对齐为下游生成条件化指令 |
-| **`kb/`（知识库与数据目录）** | `src/aigc_agent/kb/schemas.py` | `DataColumnSpec`、`DataTableSpec`（含字段可信度等级与避坑提示）、`KnowledgeDoc`、`KBSearchHit` |
-| | `src/aigc_agent/kb/store.py` + `knowledge_base/` | `KnowledgeBaseRegistry`：加载 YAML 数据表词典与领域指南，提供渐进式索引、中韩英检索与按角色召回 |
+| **顶层编排与数据契约** | `src/public_agent/kb/schemas.py` | 全局数据契约（`EvidenceFactSheet`、`CriticVerdict`、`LineageNode`、`RunTraceEvent`） |
+| | `src/public_agent/coupang_pack.py` | Coupang `product.json` 解析为 `EvidenceFactSheet`（含缺失字段防幻觉禁令与 `raw_reviews`） |
+| | `src/public_agent/planner.py` | `DynamicTaskPlanner`、拓扑分层（`topological_layers`）、`ReActDecisionAgent` |
+| | `src/public_agent/orchestrator.py` | `DAGReActOrchestrator` + `ThreadOrchestrator`（多模态并行 DAG、有界 Micro-ReAct 自愈、Genome 热加载） |
+| | `src/public_agent/batch_runner.py` / `scripts/run_batch.py` | 异步多 SKU 批处理调度（支持断点续跑、`max_budget_usd` 预算熔断、DLQ 统计） |
+| **`judge/`（三模态 Auto-Judge）** | `src/public_agent/judge/operators.py` | 视觉可插拔算子注册中心（`JudgeOperatorRegistry`：L0→L1→L2 排序、硬否决短路、加权融合） |
+| | `src/public_agent/judge/l1_operators.py` | 文本/视觉 L1 算子包（$O(N)$ AC 自动机禁词库、语义去重、评论高频负面覆盖守卫、曝光/NSFW/水印拦截） |
+| | `src/public_agent/judge/text_judge.py` | 文本 `TextAutoJudgeEngine`（L0 确定性 SOP 硬否决、L2 5 维 Rubric、AB/BA `pairwise_compare_texts`） |
+| | `src/public_agent/judge/image_judge.py` | 视觉 `AutoJudgeEngine`（完整性/画幅、OCR 合规防火墙、5 维 Rubric + Callout CoVe、AB/BA Pairwise） |
+| | `src/public_agent/judge/video_judge.py` / `video_critic.py` | 视频 `VideoAutoJudgeEngine`（L0 FFmpeg 探针/静音核验、L1 5 帧静止/漂移检测、L2 5 帧时序 Rubric） |
+| | `src/public_agent/judge/critics.py` | 确定性韩文文本核验与 Track B 语义 OCR 差异检测 |
+| | `src/public_agent/judge/text_eval_suite.py` / `scripts/calibrate_*.py` | 图像（15 真实图）与文本（12 Coupang 样本）离线 Auto-Judge 黄金校准基准 |
+| **`tools/`（工具与网关）** | `src/public_agent/tools/registry.py` | `UnifiedToolRegistry`（`preprocess_reviews`、`generate_text_artifact`、`generate_image`、`generate_video`、`touch_edit` 等） |
+| | `src/public_agent/tools/model_router.py` | `ModelCatalogRouter`（文本/图像/I2V 视频多模型 Pareto 路由）与 `CostAccumulator` |
+| | `src/public_agent/tools/media_gateway.py` | `OpenLuxClient`（多模态 LLM/VLM 自动路由、I2I/T2I、Seedance/Wan I2V）、`ComfyUIWorkflowExecutor`、`SmallModelExecutor` |
+| | `src/public_agent/tools/vector_layout.py` | Track A 避让前景 Mask 的确定性韩文矢量排版渲染引擎 |
+| **`memory/`（记忆与会话）** | `src/public_agent/memory/store.py` | `WorkingMemory` 与四层记忆 SQLite 存储（Semantic / Episodic / L4 Evolve Signals） |
+| | `src/public_agent/memory/session.py` | 多轮会话持久化（`ThreadSessionStore`）、`ask_human` 挂起恢复、SSE 实时事件总线 |
+| **`sop/`（SOP 与 Skill）** | `src/public_agent/sop/spec.py` | 统一多模态评估契约 `SOPEvaluationPolicy`（`TextTaskEvalSpec` / `VisualEvalSpec` / `VideoEvalSpec`）及最严并集合并 |
+| | `src/public_agent/sop/compiler.py` / `scripts/import_sop.py` | 离线 SOP 编译器：人工 SOP 文档 → `SKILL.md` 落盘与双向校验 + `unmappable_rules` 报告 |
+| | `src/public_agent/sop/skill_engine.py` | 两阶段渐进式 Skill 路由、多 Skill 最小权限组合、`SkillPolicyGuard` 沙箱 |
+| | `src/public_agent/sop/skill_evolver.py` | L4 离线 Skill 演进与 Diff 审批发布 |
+| **`harness/`（演进与升级）** | `src/public_agent/harness/genome.py` | 不可变安全内核 + 可剪枝 Scoped `CrutchModule` + DGM Pareto `HarnessArchive` |
+| | `src/public_agent/harness/eval_suite.py` | 视觉 L0 门禁与 6 项黄金探针能力指纹评测 |
+| | `src/public_agent/harness/model_upgrade_adapter.py` | 新底模零代码 Pareto 路由与 Leave-One-Crutch-Out 剪枝 |
+| | `src/public_agent/harness/rsi_proposer.py` | GEPA 噪声过滤、Scoped Harness 补丁提案与正向工作流 Skill 蒸馏（严禁修改 Judge） |
+| **`agents/`（商品与用户理解）** | `src/public_agent/agents/schemas.py` | `CandidateAudienceSegment`、`ItemUnderstandingResult`、`UserProfileResult`、`PersonalizationBrief` 数据契约 |
+| | `src/public_agent/agents/item_agent.py` | `ItemUnderstandingAgent`：基于商品事实/参考图/评论产出卖点提纯与排序候选人群 |
+| | `src/public_agent/agents/profile_agent.py` | `UserProfileAgent`：产出用户兴趣画像，并与候选人群对齐为下游生成条件化指令 |
+| **`kb/`（知识库与数据目录）** | `src/public_agent/kb/schemas.py` | `DataColumnSpec`、`DataTableSpec`（含字段可信度等级与避坑提示）、`KnowledgeDoc`、`KBSearchHit` |
+| | `src/public_agent/kb/store.py` + `knowledge_base/` | `KnowledgeBaseRegistry`：加载 YAML 数据表词典与领域指南，提供渐进式索引、中韩英检索与按角色召回 |

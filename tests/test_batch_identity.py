@@ -5,9 +5,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from aigc_agent.batch_runner import AsyncBatchRunner, BatchSKUItem
-from aigc_agent.planner import ExecutionPlan, PlanTask
-from aigc_agent.schemas import TypographyMode
+from public_agent.batch_runner import AsyncBatchRunner, BatchSKUItem
+from public_agent.planner import ExecutionPlan, PlanTask
+from public_agent.schemas import TypographyMode
 
 
 class Engine:
@@ -175,11 +175,11 @@ def test_return_without_replacing_old_checkpoint_cannot_relabel_it(tmp_path):
 
 @pytest.mark.parametrize("change", ["text_l1", "image_l1", "tier", "harness", "skills"])
 def test_resume_invalidates_changed_policy(tmp_path, change):
-    from aigc_agent.harness.genome import HarnessGenome
-    from aigc_agent.judge.image_judge import AutoJudgeEngine
-    from aigc_agent.judge.l1_operators import register_default_l1_text_operators, register_default_l1_visual_operators
-    from aigc_agent.judge.text_judge import TextAutoJudgeEngine
-    from aigc_agent.sop.skill_engine import SkillRegistry
+    from public_agent.harness.genome import HarnessGenome
+    from public_agent.judge.image_judge import AutoJudgeEngine
+    from public_agent.judge.l1_operators import register_default_l1_text_operators, register_default_l1_visual_operators
+    from public_agent.judge.text_judge import TextAutoJudgeEngine
+    from public_agent.sop.skill_engine import SkillRegistry
 
     item = pack(tmp_path)
     engine = Engine()

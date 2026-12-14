@@ -7,18 +7,18 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Tuple
 
-from aigc_agent.memory import LongTermMemoryStore, WorkingMemory
-from aigc_agent.orchestrator import DAGReActOrchestrator
-from aigc_agent.schemas import EvidenceFactSheet, ForbiddenClaims
-from aigc_agent.sop.skill_engine import ProgressiveSkillRouter, SkillPolicyGuard, SkillRegistry
-from aigc_agent.tools.media_gateway import (
+from public_agent.memory import LongTermMemoryStore, WorkingMemory
+from public_agent.orchestrator import DAGReActOrchestrator
+from public_agent.schemas import EvidenceFactSheet, ForbiddenClaims
+from public_agent.sop.skill_engine import ProgressiveSkillRouter, SkillPolicyGuard, SkillRegistry
+from public_agent.tools.media_gateway import (
     OpenLuxClient,
     extract_json_object,
     parse_qwen_tool_calls,
     strip_thinking_tags,
 )
-from aigc_agent.tools.model_router import ModelCatalogRouter
-from aigc_agent.tools.registry import UnifiedToolRegistry, normalize_openai_parameters_schema
+from public_agent.tools.model_router import ModelCatalogRouter
+from public_agent.tools.registry import UnifiedToolRegistry, normalize_openai_parameters_schema
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -525,7 +525,7 @@ def test_orchestrator_end_to_end_with_cfm_planner_text_and_openai_tool_calling(t
 
     with _LocalOpenAIServer(_handle) as srv:
         # Instantiate OpenLuxClient with ONLY CFM registered (no OPENLUX_API_KEY required!)
-        from aigc_agent.tools.media_gateway import OpenAIProviderEndpoint
+        from public_agent.tools.media_gateway import OpenAIProviderEndpoint
 
         client = OpenLuxClient(
             api_key="",
@@ -572,8 +572,8 @@ def test_orchestrator_end_to_end_with_cfm_planner_text_and_openai_tool_calling(t
 def test_openai_schema_inlining_and_progressive_tool_choice_downgrade() -> None:
     """Pydantic `$defs`/`$ref` & `anyOf: [T, null]` inline cleanly for OpenAI/vLLM/Qwen 3.5,
     and `chat_completion` gracefully downgrades named `tool_choice` -> 'auto' -> no-tools on HTTP 400."""
-    from aigc_agent.planner import ExecutionPlan
-    from aigc_agent.tools.registry import inline_openai_json_schema
+    from public_agent.planner import ExecutionPlan
+    from public_agent.tools.registry import inline_openai_json_schema
 
     inlined = inline_openai_json_schema(ExecutionPlan.model_json_schema())
     dumped = json.dumps(inlined)
@@ -603,7 +603,7 @@ def test_openai_schema_inlining_and_progressive_tool_choice_downgrade() -> None:
         }
 
     with _LocalOpenAIServer(_handle) as srv:
-        from aigc_agent.tools.media_gateway import OpenAIProviderEndpoint
+        from public_agent.tools.media_gateway import OpenAIProviderEndpoint
 
         client = OpenLuxClient(
             api_key="",
@@ -648,11 +648,11 @@ def test_item_agent_text_fallback_and_standalone_cfm_env_defaults(tmp_path: Path
     """1) ItemUnderstandingAgent falls back cleanly from unavailable VLM to text-only `cfm` instead of deterministic stub.
     2) Standalone SOPCompiler, TextAutoJudgeEngine, MetaHarnessRSIProposer, ModelCatalogRouter(CFM_SUPPORTS_VISION),
        and DAGReActOrchestrator(USE_OPENAI_TOOL_CALLING) all honor CFM env vars automatically."""
-    from aigc_agent.agents.item_agent import ItemUnderstandingAgent
-    from aigc_agent.harness.genome import HarnessArchive
-    from aigc_agent.harness.rsi_proposer import MetaHarnessRSIProposer
-    from aigc_agent.judge.text_judge import TextAutoJudgeEngine
-    from aigc_agent.sop.compiler import DEFAULT_SOP_TOOLS, SOPCompiler
+    from public_agent.agents.item_agent import ItemUnderstandingAgent
+    from public_agent.harness.genome import HarnessArchive
+    from public_agent.harness.rsi_proposer import MetaHarnessRSIProposer
+    from public_agent.judge.text_judge import TextAutoJudgeEngine
+    from public_agent.sop.compiler import DEFAULT_SOP_TOOLS, SOPCompiler
 
     def _handle(path: str, body: Dict[str, Any], headers: Dict[str, str]) -> Tuple[int, Dict[str, Any]]:
         # Reject image_url messages to simulate text-only CFM server

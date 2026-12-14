@@ -9,7 +9,7 @@
 在安装本项目的 Python 环境中，使用实际原始视频路径核对。可在本机用 SQLite 查询 `SELECT name, model, task_id, completed FROM pending`。不要公开任务 ID 或删除整个数据库。
 
 ```python
-from aigc_agent.tools.video_jobs import VideoJob
+from public_agent.tools.video_jobs import VideoJob
 
 job = VideoJob("outputs/example/ai_videos/clip_raw.mp4")
 print(job.pending_model())

@@ -7,7 +7,7 @@ import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 
-from aigc_agent.review_console import create_review_app
+from public_agent.review_console import create_review_app
 
 
 def _write(run, key, dag=False):

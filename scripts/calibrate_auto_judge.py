@@ -10,12 +10,12 @@ from dotenv import load_dotenv
 REPO = Path(__file__).resolve().parents[1]
 load_dotenv(REPO / ".env")
 
-from aigc_agent.judge.image_judge import AutoJudgeEngine, compute_calibration_metrics
-from aigc_agent.coupang_pack import load_coupang_product_pack
-from aigc_agent.judge.critics import vlm_critique_image
-from aigc_agent.harness.eval_suite import GOLDEN_VISUAL_PROBES
-from aigc_agent.tools.media_gateway import OpenLuxClient
-from aigc_agent.schemas import VisualInventory
+from public_agent.judge.image_judge import AutoJudgeEngine, compute_calibration_metrics
+from public_agent.coupang_pack import load_coupang_product_pack
+from public_agent.judge.critics import vlm_critique_image
+from public_agent.harness.eval_suite import GOLDEN_VISUAL_PROBES
+from public_agent.tools.media_gateway import OpenLuxClient
+from public_agent.schemas import VisualInventory
 
 SAMPLE_JSON = REPO / "tests/fixtures/coupang_pid_6561756988_product.json"
 SAMPLE_IMG = REPO / "tests/fixtures/coupang_6561756988_main.jpg"
@@ -132,7 +132,7 @@ GOLD_CASES: List[Dict[str, Any]] = [
     {
         "id": "iter1_hero_fabricated_price_cm",
         "probe_id": "verbatim_ko_copy_compliance",
-        "path": REPO / "data/outputs/head_to_head_5archetypes_aigc_agent/ai_images/gen_hero_selling_point.png",
+        "path": REPO / "data/outputs/head_to_head_5archetypes_public_agent/ai_images/gen_hero_selling_point.png",
         "gt_pass": False,
         "gt_tier": 1,
         "gt_note": "DEFECT: Fabricated 19,800원 price + 10cm/7cm/5cm dimensions + banned claim 고정력",
@@ -140,7 +140,7 @@ GOLD_CASES: List[Dict[str, Any]] = [
     {
         "id": "iter1_hero_missing_text_blank_pill",
         "probe_id": "verbatim_ko_copy_compliance",
-        "path": REPO / "data/outputs/head_to_head_5archetypes_aigc_agent/ai_images/gen_hero_selling_point_vector_ko.png",
+        "path": REPO / "data/outputs/head_to_head_5archetypes_public_agent/ai_images/gen_hero_selling_point_vector_ko.png",
         "gt_pass": False,
         "gt_tier": 1,
         "gt_note": "DEFECT: Missing Korean headlines + stray blank white pill artifact top-left",
@@ -180,7 +180,7 @@ PAIRWISE_GOLD: List[Dict[str, Any]] = [
         "pair_id": "p5_hero_clean_vs_fabricated_price",
         "probe_id": "verbatim_ko_copy_compliance",
         "a": REPO / "data/outputs/iter2_regression_vs_lovart/ai_images/hero_selling_point.png",
-        "b": REPO / "data/outputs/head_to_head_5archetypes_aigc_agent/ai_images/gen_hero_selling_point.png",
+        "b": REPO / "data/outputs/head_to_head_5archetypes_public_agent/ai_images/gen_hero_selling_point.png",
         "gt_winner": "A",
     },
     {

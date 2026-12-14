@@ -8,16 +8,16 @@ from typing import Any, Dict, List
 import pytest
 from PIL import Image
 
-from aigc_agent.memory.store import LongTermMemoryStore
-from aigc_agent.orchestrator import DAGReActOrchestrator
-from aigc_agent.planner import (
+from public_agent.memory.store import LongTermMemoryStore
+from public_agent.orchestrator import DAGReActOrchestrator
+from public_agent.planner import (
     ExecutionPlan,
     PlanTask,
     ensure_mandatory_prereads_in_plan,
     topological_layers,
 )
-from aigc_agent.sop.skill_engine import SkillRegistry
-from aigc_agent.tools.registry import resolve_template_refs
+from public_agent.sop.skill_engine import SkillRegistry
+from public_agent.tools.registry import resolve_template_refs
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -405,8 +405,8 @@ def test_failed_copy_blocks_only_its_descendants(tmp_path: Path, action: str, at
 
 def test_incomplete_turn_survives_reload_and_retry(tmp_path: Path) -> None:
     from unittest.mock import AsyncMock
-    from aigc_agent.memory.session import ThreadSessionStore
-    from aigc_agent.orchestrator import ThreadOrchestrator
+    from public_agent.memory.session import ThreadSessionStore
+    from public_agent.orchestrator import ThreadOrchestrator
 
     first = {"status": "incomplete", "blocked_tasks": {"hero": ["copy"]}, "needs_human_review": True,
              "task_outputs": {"copy": {"qc_passed": False, "one_id": "invalid", "path": "bad.json"}},

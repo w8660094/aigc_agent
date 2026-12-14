@@ -7,15 +7,15 @@ from typing import Any, Dict, List
 
 import pytest
 
-from aigc_agent.memory import (
+from public_agent.memory import (
     LongTermMemoryStore,
     ProjectMemoryStore,
     ThreadSessionStore,
     validate_project_id,
 )
-from aigc_agent.orchestrator import DAGReActOrchestrator, ThreadOrchestrator
-from aigc_agent.planner import ExecutionPlan, PlanTask
-from aigc_agent.sop.skill_engine import SkillRegistry
+from public_agent.orchestrator import DAGReActOrchestrator, ThreadOrchestrator
+from public_agent.planner import ExecutionPlan, PlanTask
+from public_agent.sop.skill_engine import SkillRegistry
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -329,7 +329,7 @@ def test_orchestrator_and_thread_multi_project_memory_end_to_end(tmp_path: Path)
 
 def test_long_term_memory_plaintext_markdown_auto_sync(tmp_path: Path) -> None:
     """L2 Semantic Memory and L3 Episodic Cases automatically sync to human-readable Markdown files."""
-    from aigc_agent.memory import EpisodicCase, SemanticMemoryItem
+    from public_agent.memory import EpisodicCase, SemanticMemoryItem
 
     async def _run() -> None:
         ltm = LongTermMemoryStore(tmp_path / "memory.db", export_root=tmp_path / "memory_views")
@@ -473,7 +473,7 @@ def test_project_memory_bidirectional_disk_sync_and_archive(tmp_path: Path) -> N
 def test_review_console_memory_center_apis_and_ui(tmp_path: Path) -> None:
     """Review Console exposes plaintext Memory Center REST APIs and UI tab."""
     from fastapi.testclient import TestClient
-    from aigc_agent.review_console import create_review_app
+    from public_agent.review_console import create_review_app
 
     app = create_review_app(
         outputs_roots=[tmp_path / "outputs"],

@@ -7,13 +7,13 @@ from typing import Any, Dict, List
 
 from PIL import Image
 
-from aigc_agent.agents import ItemUnderstandingAgent, UserProfileAgent
-from aigc_agent.kb import KnowledgeBaseRegistry
-from aigc_agent.memory.store import LongTermMemoryStore
-from aigc_agent.orchestrator import DAGReActOrchestrator
-from aigc_agent.planner import ExecutionPlan, PlanTask
-from aigc_agent.schemas import EvidenceFactSheet, ForbiddenClaims
-from aigc_agent.sop.skill_engine import SkillRegistry
+from public_agent.agents import ItemUnderstandingAgent, UserProfileAgent
+from public_agent.kb import KnowledgeBaseRegistry
+from public_agent.memory.store import LongTermMemoryStore
+from public_agent.orchestrator import DAGReActOrchestrator
+from public_agent.planner import ExecutionPlan, PlanTask
+from public_agent.schemas import EvidenceFactSheet, ForbiddenClaims
+from public_agent.sop.skill_engine import SkillRegistry
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]

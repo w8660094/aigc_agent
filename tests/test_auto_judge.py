@@ -6,16 +6,16 @@ from typing import Any, Dict, List
 
 from PIL import Image, ImageDraw
 
-from aigc_agent.judge.image_judge import (
+from public_agent.judge.image_judge import (
     AutoJudgeEngine,
     RubricScores,
     check_ocr_visual_compliance,
     compute_calibration_metrics,
     compute_weighted_rubric_score,
 )
-from aigc_agent.coupang_pack import load_coupang_product_pack
-from aigc_agent.harness.genome import HarnessArchive
-from aigc_agent.harness.model_upgrade_adapter import ModelUpgradeAdapter
+from public_agent.coupang_pack import load_coupang_product_pack
+from public_agent.harness.genome import HarnessArchive
+from public_agent.harness.model_upgrade_adapter import ModelUpgradeAdapter
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SAMPLE_JSON = REPO_ROOT / "tests" / "fixtures" / "coupang_pid_6561756988_product.json"

@@ -1,8 +1,8 @@
-# `aigc_agent`
+# `public_agent`
 
 面向跨境电商（Coupang）场景的无头多模态内容生产与自动化质检 Agent 引擎。支持以声明式业务 SOP 统一驱动 **文本（`title` / `usp` / `product_summary` / `review_summary`）、图像、视频** 的并行 DAG 编排、受控 ReAct 自愈、成本分层自动评估（Auto-Judge）以及低成本底模升级适配。
 
-**个性化内容生成调研** · [在线阅读](https://w8660094.github.io/aigc_agent/) · [单文件版](https://w8660094.github.io/aigc_agent/standalone.html) · [网页文件](docs/personalized-commerce-generation/)
+**个性化内容生成调研** · [在线阅读](https://w8660094.github.io/public_agent/) · [单文件版](https://w8660094.github.io/public_agent/standalone.html) · [网页文件](docs/personalized-commerce-generation/)
 
 ---
 
@@ -204,7 +204,7 @@ flowchart LR
 ## 目录结构
 
 ```text
-aigc_agent/
+public_agent/
 ├── docs/                            # 系统架构图与技术设计文档
 │   ├── ARCHITECTURE.md              # 系统全景架构图（Mermaid）与代码模块索引
 │   └── LOVART_REVERSE_ENGINEERING.md # Lovart 2.0 逆向调研拆解与架构借鉴对照
@@ -212,7 +212,7 @@ aigc_agent/
 ├── knowledge_base/                  # 企业知识库资产（YAML 数据表目录 + Markdown 领域指南）
 │   ├── data_catalog/                # 核心数据表词典（字段类型、可信度等级、主键与避坑规范）
 │   └── domain_guides/               # Coupang 合规规范与人群/视觉条件化手册
-├── src/aigc_agent/
+├── src/public_agent/
 │   ├── schemas.py                   # 全局数据契约（EvidenceFactSheet / CriticVerdict / Lineage）
 │   ├── coupang_pack.py              # Coupang 商品包与评论解析
 │   ├── planner.py                   # 动态 DAG 规划、拓扑分层与 ReAct 决策器
@@ -268,8 +268,13 @@ aigc_agent/
 ```bash
 cp .env.example .env
 python3 -m venv .venv
-.venv/bin/pip install --no-build-isolation --no-deps -e ".[dev]"
+.venv/bin/python -m pip install -e ".[dev]"
+.venv/bin/python -c "import public_agent; print(public_agent.__file__)"
 ```
+
+安装包名和 Python 导入名统一为 `public_agent`。升级时请在新虚拟环境中安装，并将下游导入改为 `from public_agent...`。例如 `from public_agent.batch_runner import AsyncBatchRunner`。
+
+如需复用旧版五种版式的对比图，请先备份原目录，再将对应输出目录改名为 `data/outputs/head_to_head_5archetypes_public_agent/`。如果目标目录已存在，请先核对样本，避免覆盖。
 
 ### 接入内部 Qwen 3.5（`cfm`）与分角色模型配置
 
@@ -355,5 +360,5 @@ LLM_FALLBACK_MODELS=               # 留空禁止跨网回退外部模型
 - [系统全景架构图（docs/ARCHITECTURE.md）](docs/ARCHITECTURE.md)
 - [Lovart 2.0 逆向调研与架构借鉴报告（docs/LOVART_REVERSE_ENGINEERING.md）](docs/LOVART_REVERSE_ENGINEERING.md)
 - [Harness 演进与底模升级适配设计（docs/Harness_RSI_and_Model_Upgrade_Architecture.md）](docs/Harness_RSI_and_Model_Upgrade_Architecture.md)
-- [无头多模态框架设计蓝图（docs/AIGC_Agent_Framework_Blueprint.md）](docs/AIGC_Agent_Framework_Blueprint.md)
+- [无头多模态框架设计蓝图（docs/public_agent_framework_blueprint.md）](docs/public_agent_framework_blueprint.md)
 - [多模态设计 Agent 架构调研报告（docs/AIGC_Design_Agent_Architecture_Report.md）](docs/AIGC_Design_Agent_Architecture_Report.md)

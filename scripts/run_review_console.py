@@ -9,15 +9,15 @@ from pathlib import Path
 import uvicorn
 from dotenv import load_dotenv
 
-from aigc_agent.harness.genome import HarnessArchive
-from aigc_agent.judge.l1_operators import register_default_l1_text_operators, register_default_l1_visual_operators
-from aigc_agent.kb.store import KnowledgeBaseRegistry
-from aigc_agent.memory.session import ThreadSessionStore
-from aigc_agent.memory.store import LongTermMemoryStore
-from aigc_agent.orchestrator import DAGReActOrchestrator, ThreadOrchestrator
-from aigc_agent.review_console import create_review_app
-from aigc_agent.sop.skill_engine import SkillRegistry
-from aigc_agent.tools.media_gateway import OpenLuxClient
+from public_agent.harness.genome import HarnessArchive
+from public_agent.judge.l1_operators import register_default_l1_text_operators, register_default_l1_visual_operators
+from public_agent.kb.store import KnowledgeBaseRegistry
+from public_agent.memory.session import ThreadSessionStore
+from public_agent.memory.store import LongTermMemoryStore
+from public_agent.orchestrator import DAGReActOrchestrator, ThreadOrchestrator
+from public_agent.review_console import create_review_app
+from public_agent.sop.skill_engine import SkillRegistry
+from public_agent.tools.media_gateway import OpenLuxClient
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -25,7 +25,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 
 def main() -> None:
     load_dotenv(REPO_ROOT / ".env")
-    parser = argparse.ArgumentParser(description="Run aigc_agent Review Console")
+    parser = argparse.ArgumentParser(description="Run public_agent Review Console")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8787)
     parser.add_argument("--planner-model", default=None, help="Optional Planner/Router model override (e.g. 'cfm')")

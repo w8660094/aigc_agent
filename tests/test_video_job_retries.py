@@ -5,12 +5,12 @@ from unittest.mock import AsyncMock
 import httpx
 import pytest
 
-from aigc_agent.memory.store import LongTermMemoryStore
-from aigc_agent.orchestrator import DAGReActOrchestrator
-from aigc_agent.planner import ExecutionPlan, PlanTask
-from aigc_agent.sop.skill_engine import SkillRegistry
-from aigc_agent.tools.media_gateway import OpenLuxClient
-from aigc_agent.tools.model_router import ModelCatalogRouter
+from public_agent.memory.store import LongTermMemoryStore
+from public_agent.orchestrator import DAGReActOrchestrator
+from public_agent.planner import ExecutionPlan, PlanTask
+from public_agent.sop.skill_engine import SkillRegistry
+from public_agent.tools.media_gateway import OpenLuxClient
+from public_agent.tools.model_router import ModelCatalogRouter
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -287,7 +287,7 @@ def test_local_postprocessing_retry_never_reposts(gateway, tmp_path, monkeypatch
                     httpx.Response(200, content=b"valid")])
     def interrupt(raw, final):
         raise OSError("strip interrupted")
-    monkeypatch.setattr("aigc_agent.tools.registry.strip_audio_track", interrupt)
+    monkeypatch.setattr("public_agent.tools.registry.strip_audio_track", interrupt)
     with pytest.raises(OSError, match="strip interrupted"):
         _run_clip(client, tmp_path, registries)
     if corrupt:
@@ -296,7 +296,7 @@ def test_local_postprocessing_retry_never_reposts(gateway, tmp_path, monkeypatch
     def verify_input(raw, final):
         assert raw.read_bytes() == b"valid"
         raise OSError("verified retry")
-    monkeypatch.setattr("aigc_agent.tools.registry.strip_audio_track", verify_input)
+    monkeypatch.setattr("public_agent.tools.registry.strip_audio_track", verify_input)
     with pytest.raises(OSError, match="verified retry"):
         _run_clip(client, tmp_path, registries)
     assert len(posts) == 1 and not replies

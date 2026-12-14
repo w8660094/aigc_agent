@@ -5,12 +5,12 @@ from unittest.mock import AsyncMock
 import pytest
 from PIL import Image
 
-from aigc_agent.judge.image_judge import AutoJudgeResult, DeterministicImageChecks, RubricScores
-from aigc_agent.judge.video_judge import VideoAutoJudgeResult
-from aigc_agent.memory.store import LongTermMemoryStore
-from aigc_agent.orchestrator import DAGReActOrchestrator
-from aigc_agent.planner import ExecutionPlan, PlanTask
-from aigc_agent.sop.skill_engine import SkillRegistry
+from public_agent.judge.image_judge import AutoJudgeResult, DeterministicImageChecks, RubricScores
+from public_agent.judge.video_judge import VideoAutoJudgeResult
+from public_agent.memory.store import LongTermMemoryStore
+from public_agent.orchestrator import DAGReActOrchestrator
+from public_agent.planner import ExecutionPlan, PlanTask
+from public_agent.sop.skill_engine import SkillRegistry
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -112,7 +112,7 @@ def test_video_cost_survives_audio_strip_failure(media, tmp_path, monkeypatch):
     def fail_strip(*args):
         raise OSError("audio strip failed")
 
-    monkeypatch.setattr("aigc_agent.tools.registry.strip_audio_track", fail_strip)
+    monkeypatch.setattr("public_agent.tools.registry.strip_audio_track", fail_strip)
     with pytest.raises(OSError, match="audio strip failed"):
         run_task(orch, tmp_path, "generate_video")
     registry, = client.registries
