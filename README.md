@@ -194,7 +194,9 @@ flowchart LR
   - `review_console.py` 内置「**记忆中心 (Memory)**」页面及 `/api/memories/*` 接口，支持在线查看明文、多项目写入、归档与合并召回测试。
 
 ### 8. 高并发批处理与预算熔断
-- `AsyncBatchRunner`（`scripts/run_batch.py`）基于 `DAGReActOrchestrator` 运行多 SKU Coupang 批次，内置并发信号量、已通过 SKU 断点续跑（`skipped_passed`）以及硬美元预算熔断器（`--max-budget-usd`，触发后剩余任务标记 `skipped_budget_cap`）。
+- `AsyncBatchRunner`（`scripts/run_batch.py`）按 SKU 并发执行。同一批次的 SKU 输出目录必须唯一。续跑时只跳过当前引擎已完成且通过的商品（`skipped_passed`）。强制重跑失败或中断后，下一轮会重试该商品。
+- 升级后，缺少签名或仍使用旧签名的 DAG 结果可能重新生成并产生费用。续跑会核对商品、质检配置、检查点和交付文件。交付文件完整且输入与策略不变时，已验收的人工文案可直接复用。文件缺失或为空时会重跑该 SKU。文案文件与检查点不一致时，普通续跑会停止该 SKU，留待审校台核对。强制重跑可能覆盖原有文案。
+- `--max-budget-usd` 控制本次批处理是否启动新 SKU。已完成、失败和运行中的 SKU 已记录的估算费用合计达到阈值时，后续 SKU 标记为 `skipped_budget_cap`。已启动的任务会继续执行，最终费用可能超过阈值。预算必须是非负有限数值，旧版 `DesignAgentRuntime` 不支持正数预算。
 
 ---
 
@@ -253,7 +255,7 @@ aigc_agent/
 │       ├── schemas.py               # DataColumnSpec / DataTableSpec / KnowledgeDoc / KBSearchHit
 │       └── store.py                 # KnowledgeBaseRegistry（渐进式索引 / 中韩英双语检索 / 按角色召回）
 ├── scripts/                         # 命令行入口（批处理、SOP 编译、审校台、校准、模型适配等）
-└── tests/                           # 96 项离线单元测试与端到端回归测试（零外部 API / 零 unittest.mock）
+└── tests/                           # 离线单元测试与端到端回归测试，覆盖批处理记账和断点续跑
 ```
 
 ---
@@ -317,7 +319,7 @@ LLM_FALLBACK_MODELS=               # 留空禁止跨网回退外部模型
 # 单条复杂需求动态 DAG 执行（可选 --planner-model / --text-model / --use-openai-tool-calling）
 .venv/bin/python scripts/run_complex_prompt.py --planner-model cfm --text-model cfm
 
-# 多 SKU Coupang 批处理（启用 L1 算子 + 断点续跑 + 硬预算熔断）
+# 多 SKU Coupang 批处理（启用 L1 算子 + 断点续跑 + 预算熔断）
 .venv/bin/python scripts/run_batch.py \
   --packs-root /path/to/coupang_packs \
   --output-root data/batch_outputs \

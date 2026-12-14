@@ -25,6 +25,24 @@ DEFAULT_BANNED_KO_TERMS_WHEN_PARTIAL = [
 ]
 
 
+def resolve_pack_image(
+    json_path: Path, raw: Dict[str, Any], main_image_path: Optional[str | Path]
+) -> Optional[Path]:
+    """Use the same explicit or first available local image for ingestion and resume."""
+    resolved_img: Optional[Path] = None
+    if main_image_path is not None and str(main_image_path).strip():
+        resolved_img = Path(main_image_path).expanduser().resolve()
+    else:
+        for im_entry in raw.get("images") or []:
+            rel_img = im_entry.get("local_path") if isinstance(im_entry, dict) else (im_entry if isinstance(im_entry, str) else "")
+            if rel_img and str(rel_img).strip():
+                candidate = (json_path.parent / str(rel_img).strip()).resolve()
+                if candidate.is_file():
+                    resolved_img = candidate
+                    break
+    return resolved_img
+
+
 def load_coupang_product_pack(
     product_json_path: str | Path,
     main_image_path: Optional[str | Path] = None,
@@ -73,19 +91,7 @@ def load_coupang_product_pack(
     if season and season != "사계절":
         banned_inferences.append(f"属性季节仅为 '{season}'，禁止写成 '사계절(四季通用)'")
 
-    # Resolve main image path
-    resolved_img: Optional[Path] = None
-    if main_image_path is not None and str(main_image_path).strip():
-        resolved_img = Path(main_image_path).expanduser().resolve()
-    else:
-        for im_entry in raw.get("images") or []:
-            rel_img = im_entry.get("local_path") if isinstance(im_entry, dict) else (im_entry if isinstance(im_entry, str) else "")
-            if rel_img and str(rel_img).strip():
-                candidate = (json_path.parent / str(rel_img).strip()).resolve()
-                if candidate.is_file():
-                    resolved_img = candidate
-                    break
-
+    resolved_img = resolve_pack_image(json_path, raw, main_image_path)
     if resolved_img is None or not resolved_img.is_file():
         raise FileNotFoundError(
             f"Main product image not found for {product_key}. Pass explicit main_image_path."

@@ -10,6 +10,7 @@ from typing import Any, Callable, Coroutine, Dict, List, Optional
 
 from pydantic import BaseModel, Field
 
+from .._async import gather_settled
 from ..agents.item_agent import ItemUnderstandingAgent
 from ..agents.profile_agent import UserProfileAgent
 from ..agents.schemas import ItemUnderstandingResult, UserProfileResult
@@ -1030,10 +1031,8 @@ class UnifiedToolRegistry:
                 "note": "No source reference images supplied; Stage-1 pure T2I shared_anchor mode enabled.",
             }
 
-        results = list(
-            await asyncio.gather(
-                *[self._curate_single_ref(p, r, idx) for idx, (p, r) in enumerate(refs_to_curate)]
-            )
+        results = await gather_settled(
+            *(self._curate_single_ref(p, r, idx) for idx, (p, r) in enumerate(refs_to_curate))
         )
         self.wm.add_message(
             "tool",

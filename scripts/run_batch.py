@@ -29,7 +29,7 @@ async def main() -> None:
     parser.add_argument("--output-root", type=Path, default=REPO_ROOT / "data/batch_outputs")
     parser.add_argument("--prompt", default="Generate Coupang-compliant Korean title, USP, product summary, review summary, and hero visual.")
     parser.add_argument("--concurrency", type=int, default=3)
-    parser.add_argument("--max-budget-usd", type=float, default=None, help="Hard USD budget circuit breaker for the batch")
+    parser.add_argument("--max-budget-usd", type=float, default=None, help="Stop starting new SKUs once recorded costs reach this USD threshold. In-flight work may exceed it.")
     parser.add_argument(
         "--with-l1-judges",
         action=argparse.BooleanOptionalAction,
