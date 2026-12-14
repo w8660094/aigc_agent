@@ -171,3 +171,186 @@ def test_return_without_replacing_old_checkpoint_cannot_relabel_it(tmp_path):
     assert run(other, item) == "failed"
     assert run(runner, item) == "passed"
     assert run(runner, item) == "skipped_passed"
+
+
+@pytest.mark.parametrize("change", ["text_l1", "image_l1", "tier", "harness", "skills"])
+def test_resume_invalidates_changed_policy(tmp_path, change):
+    from aigc_agent.harness.genome import HarnessGenome
+    from aigc_agent.judge.image_judge import AutoJudgeEngine
+    from aigc_agent.judge.l1_operators import register_default_l1_text_operators, register_default_l1_visual_operators
+    from aigc_agent.judge.text_judge import TextAutoJudgeEngine
+    from aigc_agent.sop.skill_engine import SkillRegistry
+
+    item = pack(tmp_path)
+    engine = Engine()
+    engine.quality_tier = "fast"
+    engine.auto_judge = AutoJudgeEngine(client=None)
+    engine.text_auto_judge = TextAutoJudgeEngine(client=None)
+    engine.skills = SkillRegistry(tmp_path / "skills")
+    active = HarnessGenome()
+    engine.harness_archive = SimpleNamespace(get_active_genome=lambda key: active)
+    runner = AsyncBatchRunner(orchestrator=engine, output_root=tmp_path / "out")
+    assert run(runner, item) == "passed"
+    assert run(runner, item) == "skipped_passed"
+    if change == "text_l1":
+        register_default_l1_text_operators(engine.text_auto_judge)
+    elif change == "image_l1":
+        register_default_l1_visual_operators(engine.auto_judge)
+    elif change == "tier":
+        engine.quality_tier = "quality"
+    elif change == "harness":
+        active.control_knobs.max_auto_corrections = 0
+    else:
+        skill = tmp_path / "skills" / "example"
+        skill.mkdir(parents=True)
+        (skill / "SKILL.md").write_text("---\nname: example\n---\nExample")
+        engine.skills.reload()
+    assert run(runner, item) == "passed"
+    assert run(runner, item) == "skipped_passed"
+
+
+@pytest.mark.parametrize("change", ["product", "run", "approval", "blocked", "copy_conflict", "missing_copy"])
+def test_resume_binds_result_but_allows_human_copy_edit(tmp_path, change):
+    item = pack(tmp_path)
+    item.product_json_path.write_text('{"product_id":"A","item_id":"1"}')
+
+    class Copy(Engine):
+        async def execute_complex_prompt(self, output_dir, user_prompt, **kwargs):
+            artifact = output_dir / "copy_fields.json"
+            artifact.write_text(json.dumps({"ai_title_ko": "original"}))
+            output = {"ai_title_ko": "original", "artifact_path": str(artifact)}
+            result = dict(status="completed", needs_human_review=False, product_key="coupang:A:1",
+                          user_prompt=user_prompt, completed_at="first", task_outputs={"copy_fields": output})
+            (output_dir / "orchestrator_result.json").write_text(json.dumps(result))
+            return result
+
+    runner = AsyncBatchRunner(orchestrator=Copy(), output_root=tmp_path / "out")
+    assert run(runner, item) == "passed"
+    checkpoint = runner.output_root / "sku/orchestrator_result.json"
+    data = json.loads(checkpoint.read_text())
+    artifact = checkpoint.with_name("copy_fields.json")
+    if change == "product":
+        data["product_key"] = "coupang:B:1"
+    elif change == "run":
+        data["completed_at"] = "second"
+    elif change == "blocked":
+        data["blocked_tasks"] = ["missing"]
+    elif change == "copy_conflict":
+        artifact.write_text(json.dumps({"ai_title_ko": "other"}))
+    elif change == "missing_copy":
+        artifact.unlink()
+    else:
+        artifact.write_text(json.dumps({"ai_title_ko": "reviewed"}))
+        data.update(human_reviewed=True, review_note="edited")
+        data["task_outputs"]["copy_fields"]["ai_title_ko"] = "reviewed"
+    checkpoint.write_text(json.dumps(data))
+    if change == "copy_conflict":
+        assert run(runner, item) == "failed"
+        assert json.loads(artifact.read_text())["ai_title_ko"] == "other"
+        assert not (checkpoint.parent / runner._pending_name).exists()
+        return
+    assert run(runner, item) == ("skipped_passed" if change == "approval" else "passed")
+
+
+@pytest.mark.parametrize("status", ["completed", "incomplete"])
+def test_blocked_result_not_passed_even_if_approved(tmp_path, status):
+    class Blocked(Engine):
+        async def execute_complex_prompt(self, output_dir, **kwargs):
+            result = dict(status=status, blocked_tasks={"missing": ["upstream"]}, needs_human_review=False)
+            (output_dir / "orchestrator_result.json").write_text(json.dumps(result))
+            return result
+
+    runner = AsyncBatchRunner(orchestrator=Blocked(), output_root=tmp_path / "out")
+    item = pack(tmp_path)
+    assert run(runner, item) == "dlq_needs_review"
+    sku = runner.output_root / item.sku_id
+    assert not (sku / runner._pending_name).exists()
+    assert not runner._is_already_passed(sku)
+    assert run(runner, item) == "dlq_needs_review"
+
+
+@pytest.mark.parametrize("alias", ["abc", "cafe\u0301"])
+def test_output_aliases_rejected_before_execution_on_insensitive_volumes(tmp_path, alias):
+    original = "ABC" if alias == "abc" else "café"
+    (tmp_path / original).mkdir()
+    if not (tmp_path / alias).exists():
+        pytest.skip("Volume treats these names as distinct")
+    runner = AsyncBatchRunner(orchestrator=Engine(), output_root=tmp_path / "out")
+    items = [BatchSKUItem(name, tmp_path / "product.json") for name in (original, alias)]
+    with pytest.raises(ValueError, match="Duplicate"):
+        asyncio.run(runner.run_batch(items))
+    assert runner.orchestrator.calls == 0
+
+
+def test_individual_cancellation_does_not_release_batch_lease_early(tmp_path):
+    async def scenario():
+        entered, cleaning, done = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+        class Cancels(Engine):
+            async def execute_complex_prompt(self, output_dir, **kwargs):
+                if output_dir.name == "a":
+                    await entered.wait()
+                    raise asyncio.CancelledError
+                entered.set()
+                try:
+                    await asyncio.Event().wait()
+                finally:
+                    cleaning.set()
+                    await asyncio.sleep(0)
+                    done.set()
+
+        items = [BatchSKUItem(name, tmp_path / "product.json") for name in ("a", "b")]
+        runner = AsyncBatchRunner(orchestrator=Cancels(), output_root=tmp_path / "out")
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(runner.run_batch(items), timeout=2)
+        assert cleaning.is_set() and done.is_set()
+        assert (await runner.run_batch([]))["total"] == 0
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("tool,field", [
+    ("generate_image", "path"),
+    ("generate_video", "path"),
+    ("generate_text_artifact", "artifact_path"),
+])
+@pytest.mark.parametrize("damage", ["delete", "truncate"])
+def test_resume_requires_nonempty_final_files(tmp_path, tool, field, damage):
+    class Generates(Engine):
+        async def execute_complex_prompt(self, output_dir, **kwargs):
+            self.calls += 1
+            target = output_dir / "deliverable"
+            target.write_bytes(b"offline")
+            result = {
+                "status": "completed", "needs_human_review": False,
+                "plan": {"tasks": [{"task_id": "out", "tool_name": tool},
+                                   {"task_id": "ref", "tool_name": "curate_references"}]},
+                "task_outputs": {"out": {field: str(target), "raw_path": "optional"},
+                                 "ref": {"path": "", "curated_count": 0}},
+            }
+            (output_dir / "orchestrator_result.json").write_text(json.dumps(result))
+            return result
+
+    item = pack(tmp_path)
+    runner = AsyncBatchRunner(orchestrator=Generates(), output_root=tmp_path / "out")
+    assert run(runner, item) == "passed"
+    assert run(runner, item) == "skipped_passed"
+    target = runner.output_root / item.sku_id / "deliverable"
+    if damage == "delete":
+        target.unlink()
+    else:
+        target.write_bytes(b"")
+    assert run(runner, item) == "passed"
+    assert runner.orchestrator.calls == 2
+    assert run(runner, item) == "skipped_passed"
+
+
+def test_declared_image_task_requires_output_entry(tmp_path):
+    checkpoint = tmp_path / "orchestrator_result.json"
+    checkpoint.write_text(json.dumps({
+        "status": "completed", "needs_human_review": False,
+        "plan": {"tasks": [{"task_id": "hero", "tool_name": "generate_image"}]},
+        "task_outputs": {},
+    }))
+    runner = AsyncBatchRunner(orchestrator=Engine(), output_root=tmp_path)
+    assert not runner._is_already_passed(tmp_path)

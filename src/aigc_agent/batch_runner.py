@@ -62,6 +62,123 @@ def _checkpoint_version(path: Path):
     return stat.st_ino, stat.st_mtime_ns, stat.st_size
 
 
+_MEDIA_TOOLS = {
+    "generate_image", "edit_image", "touch_edit", "render_vector_overlay",
+    "semantic_ocr_text_edit", "generate_video", "comfy_layer_separation",
+}
+
+
+def _nonempty_file(value: Any, directory: Path) -> bool:
+    if not isinstance(value, str) or not value.strip():
+        return False
+    try:
+        path = directory / value
+        return path.is_file() and path.stat().st_size > 0
+    except (OSError, ValueError):
+        return False
+
+
+def _deliverables_available(directory: Path, data: Dict[str, Any]) -> bool:
+    outputs = data.get("task_outputs") or {}
+    plan = data.get("plan") or {}
+    if not isinstance(outputs, dict) or not isinstance(plan, dict):
+        return False
+    # Verify final outputs, not source references, intermediate attempts or QA files.
+    tasks = plan.get("tasks") or []
+    if not isinstance(tasks, list):
+        return False
+    references = set()
+    for task in tasks:
+        if not isinstance(task, dict):
+            return False
+        tool, task_id = task.get("tool_name"), task.get("task_id")
+        if not isinstance(tool, str) or not isinstance(task_id, str):
+            return False
+        if tool == "curate_references":
+            references.add(task_id)
+            continue
+        if tool in _MEDIA_TOOLS:
+            field = "path"
+        elif tool in ("generate_text_artifact", "generate_korean_copy"):
+            field = "artifact_path"
+        else:
+            continue
+        output = outputs.get(task_id)
+        if not isinstance(output, dict) or not output.get(field):
+            return False
+    for task_id, output in outputs.items():
+        if not isinstance(output, dict):
+            return False
+        if task_id in references:
+            continue
+        if output.get("path") and not _nonempty_file(output["path"], directory):
+            return False
+        paths = output.get("output_paths") or []
+        if not isinstance(paths, list) or any(not _nonempty_file(p, directory) for p in paths):
+            return False
+        if not output.get("artifact_path"):
+            continue
+        if not _nonempty_file(output["artifact_path"], directory):
+            return False
+    return _copy_in_sync(directory, data)
+
+
+def _copy_in_sync(directory: Path, data: Dict[str, Any]) -> bool:
+    outputs = data.get("task_outputs") or {}
+    if not isinstance(outputs, dict):
+        return False
+    for output in outputs.values():
+        if not isinstance(output, dict) or not output.get("artifact_path"):
+            continue
+        text = {k: v for k, v in output.items() if k.startswith("ai_") or k in ("platform", "product_id")}
+        if not any(k.startswith("ai_") for k in text):
+            continue
+        artifact = directory / "copy_fields.json"
+        try:
+            if artifact.is_symlink() or (directory / output["artifact_path"]).resolve() != artifact.resolve():
+                return False
+            saved = json.loads(artifact.read_bytes())
+        except (OSError, RuntimeError, TypeError, ValueError):
+            return False
+        if not isinstance(saved, dict) or any(saved.get(k) != v for k, v in text.items()):
+            return False
+    return True
+
+
+def _bound_signature(fingerprint: str, checkpoint: Path) -> str:
+    # Bind the sidecar to the generated result. Only exclude fields that the
+    # review console edits in place, so a human approval can still be resumed.
+    data = json.loads(checkpoint.read_bytes())
+    for key in ("needs_human_review", "human_reviewed", "review_note", "ai_text_fields"):
+        data.pop(key, None)
+    for output in (data.get("task_outputs") or {}).values():
+        if isinstance(output, dict):
+            for key in list(output):
+                if key.startswith("ai_"):
+                    del output[key]
+    return hashlib.sha256(json.dumps([fingerprint, data], sort_keys=True).encode()).hexdigest()
+
+
+def _policy_config(engine: Any) -> Dict[str, Any]:
+    policy = {"quality_tier": getattr(engine, "quality_tier", None)}
+    for key in ("auto_judge", "text_auto_judge", "video_auto_judge"):
+        registry = getattr(getattr(engine, key, None), "registry", None)
+        if registry is not None:
+            policy[key] = [op.model_dump(mode="json") for op in registry.list_operators()]
+    skills = getattr(engine, "skills", None)
+    if skills is not None:
+        policy["skills"] = skills.list_index()
+    # Match the orchestrator's hot reload instead of hashing a cached genome.
+    genome = getattr(engine, "_pinned_harness_genome", None)
+    if genome is None:
+        archive = getattr(engine, "harness_archive", None)
+        genome = (archive.get_active_genome(getattr(engine, "image_model", None) or "default")
+                  if archive is not None else getattr(engine, "harness_genome", None))
+    if genome is not None:
+        policy["harness"] = genome.fingerprint_hash()
+    return policy
+
+
 def _input_digest(item: BatchSKUItem, engine: Any, options: Dict[str, Any]) -> str:
     product = Path(item.product_json_path).expanduser().resolve()
     raw = json.loads(product.read_bytes()) if product.is_file() else None
@@ -73,7 +190,7 @@ def _input_digest(item: BatchSKUItem, engine: Any, options: Dict[str, Any]) -> s
         for key in ("llm_model", "planner_model", "text_model", "text_judge_model", "vlm_model",
                     "image_model", "video_model", "fallback_image_models", "use_openai_tool_calling")
     }
-    inputs = {"product": raw, "options": options, "models": config}
+    inputs = {"product": raw, "options": options, "models": config, "policy": _policy_config(engine)}
     digest = hashlib.sha256(json.dumps(inputs, sort_keys=True, default=str).encode())
     if image is not None and image.is_file():
         digest.update(b"\0")
@@ -118,7 +235,7 @@ class AsyncBatchRunner:
         self.max_budget_usd = max_budget_usd
 
     def _is_already_passed(
-        self, sku_out_dir: Path, prompt: Optional[str] = None, legacy_product: Optional[Path] = None
+        self, sku_out_dir: Path, prompt: Optional[str] = None, product_path: Optional[Path] = None
     ) -> bool:
         # An engine may write its result before its final persistence steps fail.
         if (sku_out_dir / self._pending_name).exists():
@@ -127,11 +244,11 @@ class AsyncBatchRunner:
             data = json.loads((sku_out_dir / self._checkpoint_name).read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return False
-        if not isinstance(data, dict) or data.get("needs_human_review") is not False:
+        if not isinstance(data, dict) or data.get("needs_human_review") is not False or data.get("blocked_tasks"):
             return False
-        if legacy_product and data.get("product_key"):
+        if product_path and data.get("product_key"):
             try:
-                raw = json.loads(Path(legacy_product).read_bytes())
+                raw = json.loads(Path(product_path).read_bytes())
             except (OSError, ValueError):
                 return False
             if isinstance(raw, dict) and raw.get("product_id"):
@@ -140,7 +257,11 @@ class AsyncBatchRunner:
                     return False
         if self.orchestrator is None:
             return True
-        return data.get("status") == "completed" and (prompt is None or data.get("user_prompt", prompt) == prompt)
+        return (
+            data.get("status") == "completed"
+            and (prompt is None or data.get("user_prompt", prompt) == prompt)
+            and _deliverables_available(sku_out_dir, data)
+        )
 
     async def run_batch(
         self,
@@ -179,15 +300,17 @@ class AsyncBatchRunner:
             nonlocal spent_usd, budget_halted
             prompt = item.user_prompt or user_prompt
             signature = sku_dir / f".{self._checkpoint_name}.inputs.sha256"
+            checkpoint = sku_dir / self._checkpoint_name
             pending = sku_dir / self._pending_name
             base = {"sku_id": item.sku_id, "output_dir": str(sku_dir), "cost_usd": 0.0}
             async with sem:
                 legacy = not signature.exists()
                 can_resume = not force and self._is_already_passed(
-                    sku_dir, prompt, item.product_json_path if legacy else None
+                    sku_dir, prompt, item.product_json_path
                 )
-                # Older checkpoints have only their original metadata to compare.
-                if can_resume and legacy:
+                # Legacy runtime files have only their original metadata to compare.
+                # An unsigned DAG result cannot attest to the active judge policy.
+                if can_resume and legacy and self.orchestrator is None:
                     return {**base, "status": "skipped_passed"}
                 if self.max_budget_usd is not None:
                     recorded = spent_usd + sum(c.total_cost_usd for c in active.values())
@@ -198,7 +321,16 @@ class AsyncBatchRunner:
                 active[sku_dir] = costs
                 try:
                     if not can_resume:
-                        sku_dir.mkdir(parents=True, exist_ok=True)
+                        # A divergent file can hold a newer manual edit. Leave the console
+                        # usable for reconciliation instead of creating a pending run.
+                        if (self.orchestrator is not None and not force and not pending.exists()
+                                and checkpoint.is_file() and (sku_dir / "copy_fields.json").is_file()):
+                            try:
+                                prior = json.loads(checkpoint.read_bytes())
+                            except ValueError:
+                                prior = None
+                            if isinstance(prior, dict) and not _copy_in_sync(sku_dir, prior):
+                                raise ValueError("Review conflicting copy before resuming this SKU")
                         pending.touch()
                     if self.orchestrator is not None:
                         plan = plan_builder(item) if plan_builder is not None else None
@@ -213,12 +345,11 @@ class AsyncBatchRunner:
                             "typography": typography_mode, "images": generate_images, "video": generate_video,
                         })
                     if can_resume:
-                        if signature.read_text(encoding="ascii") == fingerprint:
+                        if not legacy and signature.read_text(encoding="ascii") == _bound_signature(fingerprint, checkpoint):
                             return {**base, "status": "skipped_passed"}
                         if budget_halted:
                             return {**base, "status": "skipped_budget_cap"}
                         pending.touch()
-                    checkpoint = sku_dir / self._checkpoint_name
                     previous = _checkpoint_version(checkpoint)
                     if self.orchestrator is not None:
                         res_dict = await self.orchestrator.execute_complex_prompt(
@@ -240,8 +371,13 @@ class AsyncBatchRunner:
                         if not math.isfinite(reported) or reported < 0:
                             raise ValueError("Invalid total_cost_usd in orchestrator result")
                         costs.total_cost_usd = max(costs.total_cost_usd, reported)
-                        completed = res_dict.get("status") == "completed"
-                        dlq = not completed or res_dict.get("needs_human_review") is not False
+                        status = res_dict.get("status")
+                        finished = status in ("completed", "incomplete")
+                        dlq = (
+                            status != "completed"
+                            or bool(res_dict.get("blocked_tasks"))
+                            or res_dict.get("needs_human_review") is not False
+                        )
                         final_verdicts = [
                             vs[-1] for vs in (res_dict.get("task_verdicts") or {}).values() if vs
                         ]
@@ -267,7 +403,7 @@ class AsyncBatchRunner:
                             generate_video=generate_video,
                         )
                         ai_data = json.loads((sku_dir / "ai_fields.json").read_text(encoding="utf-8"))
-                        completed = True
+                        finished = True
                         dlq = ai_data.get("needs_human_review") is not False
                         record = {
                             "sku_id": item.sku_id,
@@ -279,8 +415,9 @@ class AsyncBatchRunner:
                             "videos": len(res.generated_videos),
                             "min_qc_score": min((v.score for v in res.critic_verdicts), default=0.0),
                         }
-                    # A completed DLQ item can still be approved in the review console.
-                    if completed:
+                    # Release the writing marker for finalized drafts too. The status
+                    # and blocked_tasks checks above still prevent a false pass.
+                    if finished:
                         current = _checkpoint_version(checkpoint)
                         if previous is not None and current == previous:
                             raise RuntimeError("Engine returned without updating the previous checkpoint")
@@ -288,7 +425,7 @@ class AsyncBatchRunner:
                             # A custom engine may return results without persisting them.
                             pending.unlink()
                         else:
-                            pending.write_text(fingerprint, encoding="ascii")
+                            pending.write_text(_bound_signature(fingerprint, checkpoint), encoding="ascii")
                             pending.replace(signature)
                     return record
                 except Exception as exc:
@@ -306,7 +443,26 @@ class AsyncBatchRunner:
                         budget_halted = True
 
         with _batch_lease(self.output_root):
-            records = await asyncio.gather(*(_process_one(path, item) for path, item in destinations.items()))
+            # Resolve aliases using this volume's actual case and Unicode rules.
+            seen = set()
+            for path in destinations:
+                path.mkdir(exist_ok=True)
+                stat = path.stat()
+                identity = (stat.st_dev, stat.st_ino)
+                if identity in seen:
+                    raise ValueError(f"Duplicate SKU output directory: '{path.name}'")
+                seen.add(identity)
+
+            workers = [asyncio.create_task(_process_one(path, item)) for path, item in destinations.items()]
+            try:
+                records = await asyncio.gather(*workers)
+            except BaseException:
+                # Cancelling one child does not automatically cancel its siblings.
+                # The lease must outlive their final writes and cancellation cleanup.
+                for worker in workers:
+                    worker.cancel()
+                await asyncio.gather(*workers, return_exceptions=True)
+                raise
             summary = {
                 "engine": "DAGReActOrchestrator" if self.orchestrator is not None else "DesignAgentRuntime",
                 "started_at": started_at,
