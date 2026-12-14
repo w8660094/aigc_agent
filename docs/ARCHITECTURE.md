@@ -57,8 +57,8 @@ flowchart TB
 
     subgraph L5["5. 离线自进化、模型升级与 Judge 校准层 (harness/ + judge/)"]
         RSI["Harness RSI 闭环 (不含 Judge)<br/>harness/rsi_proposer.py / run_rsi_cycle.py<br/>GEPA 去噪 -> Scoped Crutch 提案 -> 回归验证"]
-        Upgrade["新底模低成本升级适配器<br/>harness/model_upgrade_adapter.py / adapt_new_model.py<br/>L0+L2 6探针 -> Pareto路由 -> Leave-One-Crutch-Out 剪枝"]
-        Calib["离线 Judge 黄金校准基准<br/>calibrate_auto_judge.py (15图)<br/>calibrate_text_auto_judge.py (12文)<br/>Accuracy / FPR / FNR / Spearman ρ"]
+        Upgrade["新底模低成本升级适配器<br/>harness/model_upgrade_adapter.py / adapt_new_model.py<br/>L0+L2 开发集探针 -> Pareto路由 -> Leave-One-Crutch-Out 剪枝"]
+        Calib["离线 Judge 黄金校准基准<br/>calibrate_auto_judge.py (多商品标注)<br/>calibrate_text_auto_judge.py (12文)<br/>Accuracy / FPR / FNR / Spearman ρ"]
         Console["治理与审核台 (可选)<br/>review_console.py (FastAPI)"]
     end
 
@@ -223,7 +223,7 @@ sequenceDiagram
 | | `src/aigc_agent/judge/image_judge.py` | 视觉 `AutoJudgeEngine`（完整性/画幅、OCR 合规防火墙、5 维 Rubric + Callout CoVe、AB/BA Pairwise） |
 | | `src/aigc_agent/judge/video_judge.py` / `video_critic.py` | 视频 `VideoAutoJudgeEngine`（L0 FFmpeg 探针/静音核验、L1 5 帧静止/漂移检测、L2 5 帧时序 Rubric） |
 | | `src/aigc_agent/judge/critics.py` | 确定性韩文文本核验与 Track B 语义 OCR 差异检测 |
-| | `src/aigc_agent/judge/text_eval_suite.py` / `scripts/calibrate_*.py` | 图像（15 真实图）与文本（12 Coupang 样本）离线 Auto-Judge 黄金校准基准 |
+| | `src/aigc_agent/judge/text_eval_suite.py` / `scripts/calibrate_*.py` | 图像（按商品与探针关联人工标注）与文本（12 Coupang 样本）Auto-Judge 校准基准 |
 | **`tools/`（工具与网关）** | `src/aigc_agent/tools/registry.py` | `UnifiedToolRegistry`（`preprocess_reviews`、`generate_text_artifact`、`generate_image`、`generate_video`、`touch_edit` 等） |
 | | `src/aigc_agent/tools/model_router.py` | `ModelCatalogRouter`（文本/图像/I2V 视频多模型 Pareto 路由）与 `CostAccumulator` |
 | | `src/aigc_agent/tools/media_gateway.py` | `OpenLuxClient`（多模态 LLM/VLM 自动路由、I2I/T2I、Seedance/Wan I2V）、`ComfyUIWorkflowExecutor`、`SmallModelExecutor` |
@@ -235,7 +235,8 @@ sequenceDiagram
 | | `src/aigc_agent/sop/skill_engine.py` | 两阶段渐进式 Skill 路由、多 Skill 最小权限组合、`SkillPolicyGuard` 沙箱 |
 | | `src/aigc_agent/sop/skill_evolver.py` | L4 离线 Skill 演进与 Diff 审批发布 |
 | **`harness/`（演进与升级）** | `src/aigc_agent/harness/genome.py` | 不可变安全内核 + 可剪枝 Scoped `CrutchModule` + DGM Pareto `HarnessArchive` |
-| | `src/aigc_agent/harness/eval_suite.py` | 视觉 L0 门禁与 6 项黄金探针能力指纹评测 |
+| | `src/aigc_agent/harness/eval_suite.py` | 视觉 L0 门禁与可配置商品探针能力指纹评测 |
+| | `src/aigc_agent/harness/dataset.py` / `benchmark.py` | [三组商品划分、跨集查重和 Baseline / Candidate 配对评测](benchmark.md) |
 | | `src/aigc_agent/harness/model_upgrade_adapter.py` | 新底模零代码 Pareto 路由与 Leave-One-Crutch-Out 剪枝 |
 | | `src/aigc_agent/harness/rsi_proposer.py` | GEPA 噪声过滤、Scoped Harness 补丁提案与正向工作流 Skill 蒸馏（严禁修改 Judge） |
 | **`agents/`（商品与用户理解）** | `src/aigc_agent/agents/schemas.py` | `CandidateAudienceSegment`、`ItemUnderstandingResult`、`UserProfileResult`、`PersonalizationBrief` 数据契约 |

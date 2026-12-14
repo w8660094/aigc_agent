@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 import copy
+import math
+import re
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 from uuid import uuid4
@@ -8,8 +11,11 @@ from uuid import uuid4
 from pydantic import BaseModel, Field
 
 from ..judge.image_judge import AutoJudgeEngine
+from .dataset import BenchmarkProduct, load_dataset
 from .eval_suite import (
     GOLDEN_VISUAL_PROBES,
+    VisualProbeSpec,
+    legacy_sample_paths,
     probe_prompt,
     run_l0_deterministic_gate,
     run_l2_visual_capability_probes,
@@ -21,6 +27,57 @@ from .genome import (
 )
 from ..tools.media_gateway import OpenLuxClient
 from ..tools.model_router import CostAccumulator, ModelCatalogRouter
+
+
+@dataclass(frozen=True)
+class DevelopmentSample:
+    """One development SKU; never share its fingerprints with another catalog or SKU."""
+
+    product_json: Path
+    image: Path
+    product: Optional[BenchmarkProduct] = None
+    dataset_digest: str = ""
+
+    def __post_init__(self) -> None:
+        if self.product is None:
+            return
+        if self.product.split != "dev" or not re.fullmatch("[0-9a-f]{64}", self.dataset_digest):
+            raise ValueError("Model adaptation requires a dev SKU and dataset digest")
+        if (self.product_json, self.image) != (self.product.product_json, self.product.image):
+            raise ValueError("Development sample paths do not match the selected SKU")
+
+    @property
+    def namespace(self) -> Path:
+        return Path("benchmarks") / self.dataset_digest / self.product.sku_id if self.product else Path()
+
+    @classmethod
+    def load(cls, repo_root: Path, dataset_path: Optional[Path], sku_id: Optional[str]) -> DevelopmentSample:
+        if dataset_path is None and sku_id is None:
+            return cls(*legacy_sample_paths(repo_root))
+        if dataset_path is None or not sku_id:
+            raise ValueError("--dataset and --sku-id must be supplied together")
+        dataset = load_dataset(dataset_path)
+        for product in dataset.select("dev"):
+            if product.sku_id == sku_id:
+                return cls(product.product_json, product.image, product, dataset.digest)
+        raise ValueError("--sku-id must identify a product in the dev split")
+
+    def validate_request(
+        self, model_id: str, budget: float, repeats: int, probe_ids: Optional[List[str]],
+    ) -> Dict[str, VisualProbeSpec]:
+        if not model_id or ".." in model_id or "\\" in model_id or any(c.isspace() for c in model_id):
+            raise ValueError("Invalid candidate model ID")
+        if not math.isfinite(budget) or budget < 0:
+            raise ValueError("Expected a nonnegative finite budget")
+        if type(repeats) is not int or repeats < 1:
+            raise ValueError("repeats must be a positive integer")
+        available = self.product.probes if self.product else GOLDEN_VISUAL_PROBES
+        specs = {p.probe_id: p for p in available if p.split == "dev"}
+        if probe_ids is None:
+            probe_ids = list(specs)
+        if not probe_ids or len(set(probe_ids)) != len(probe_ids) or set(probe_ids) - specs.keys():
+            raise ValueError("Expected nonempty, unique probe IDs belonging to the selected development SKU")
+        return {pid: specs[pid] for pid in probe_ids}
 
 
 class CrutchAblationResult(BaseModel):
@@ -67,16 +124,25 @@ class ModelUpgradeAdapter:
         client: OpenLuxClient,
         archive: HarnessArchive,
         skills_root: str | Path,
-        sample_product_json: str | Path,
-        sample_image: str | Path,
+        sample_product_json: Optional[str | Path] = None,
+        sample_image: Optional[str | Path] = None,
         router: Optional[ModelCatalogRouter] = None,
         vlm_model: Optional[str] = None,
+        *,
+        sample: Optional[DevelopmentSample] = None,
     ) -> None:
+        if sample is None:
+            if sample_product_json is None or sample_image is None:
+                raise ValueError("Expected a development sample or both legacy sample paths")
+            sample = DevelopmentSample(Path(sample_product_json), Path(sample_image))
+        elif sample_product_json is not None or sample_image is not None:
+            raise ValueError("Do not mix a development sample with legacy sample paths")
+        self.sample = sample
         self.client = client
-        self.archive = archive
+        self.archive = HarnessArchive(archive.root / sample.namespace) if sample.product else archive
         self.skills_root = Path(skills_root).expanduser().resolve()
-        self.sample_product_json = Path(sample_product_json).expanduser().resolve()
-        self.sample_image = Path(sample_image).expanduser().resolve()
+        self.sample_product_json = sample.product_json.expanduser().resolve()
+        self.sample_image = sample.image.expanduser().resolve()
         self.router = router or ModelCatalogRouter()
         self.vlm_model = vlm_model
 
@@ -93,7 +159,13 @@ class ModelUpgradeAdapter:
         min_promote_score: float = 0.80,
         enable_pairwise_tiebreak: bool = True,
     ) -> ModelUpgradeAdaptationReport:
-        out_root = Path(output_dir).expanduser().resolve()
+        specs = self.sample.validate_request(candidate_model_id, max_budget_usd, repeats, probe_ids)
+        product = self.sample.product
+        if product:
+            if extra_person_anchor is not None:
+                raise ValueError("Configure extra_person_anchor in the dataset")
+            extra_person_anchor = product.extra_person_anchor
+        out_root = Path(output_dir).expanduser().resolve() / self.sample.namespace
         out_root.mkdir(parents=True, exist_ok=True)
         baseline = self.archive.ensure_baseline()
         spent_usd = 0.0
@@ -117,22 +189,35 @@ class ModelUpgradeAdapter:
             sample_image=self.sample_image,
             output_dir=out_root / "fingerprint_probes",
             router=self.router,
-            split="all",
-            probe_ids=probe_ids,
+            split="dev",
+            probes=list(specs.values()) if product else None,
+            visual_inventory=product.visual_inventory if product else None,
+            probe_ids=list(specs),
             max_budget_usd=max_budget_usd,
             vlm_model=self.vlm_model,
             extra_person_anchor=extra_person_anchor,
             repeats=repeats,
         )
         spent_usd = round(spent_usd + fp_report.total_cost_usd, 6)
-        if not fp.sample_count or fp_report.budget_exhausted or fp_report.execution_errors:
+        if (
+            fp.sample_count != len(specs) or fp.probe_scores.keys() != specs.keys()
+            or fp_report.budget_exhausted or fp_report.execution_errors
+        ):
             raise ValueError(f"Incomplete probe run (estimated spend ${spent_usd:.6f}); fingerprint not saved.")
         self.archive.save_fingerprint(fp)
 
         # Step 2: Recompute Pareto Routing Matrix across ALL archived fingerprints (zero Python edits!)
         all_fps = self.archive.list_fingerprints()
+        probe_map = None
+        if product:
+            # Dataset probe IDs are local to the SKU. Never infer their archetype
+            # from a coincidentally identical ID in the legacy fixture.
+            probe_map = {}
+            for spec in specs.values():
+                probe_map.setdefault(spec.archetype, []).append(spec.probe_id)
+            all_fps = [other for other in all_fps if other.probe_scores.keys() == specs.keys()]
         new_routing = ModelCatalogRouter.recompute_pareto_routing_matrix(
-            all_fps, min_acceptable_score=min_promote_score
+            all_fps, min_acceptable_score=min_promote_score, archetype_to_probes=probe_map
         )
         merged_routing = {k: list(v) for k, v in baseline.routing_overrides.items()}
         for arch, ranked in new_routing.items():
@@ -171,7 +256,7 @@ class ModelUpgradeAdapter:
                     continue
                 # Change only this module relative to the measured baseline. A
                 # control rule not exercised by this probe has no ablation evidence.
-                probe_spec = next(p for p in GOLDEN_VISUAL_PROBES if p.probe_id == probe_id)
+                probe_spec = specs[probe_id]
                 ablated = copy.deepcopy(baseline)
                 for cm in ablated.crutch_modules:
                     if cm.module_id == mod.module_id:
@@ -203,7 +288,9 @@ class ModelUpgradeAdapter:
                     sample_image=self.sample_image,
                     output_dir=out_root / f"ablation_{mod.module_id}",
                     router=self.router,
-                    split="all",
+                    split="dev",
+                    probes=[probe_spec] if product else None,
+                    visual_inventory=product.visual_inventory if product else None,
                     probe_ids=[probe_id],
                     max_budget_usd=remaining_budget,
                     vlm_model=self.vlm_model,

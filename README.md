@@ -172,7 +172,7 @@ flowchart LR
 
 ### 4. Harness 演进与底模低成本升级适配
 - **不可变内核 + 可剪枝外骨骼（`HarnessGenome`）**：区分不可变安全不变量与可卸载 `CrutchModule`（按图型 `applies_to_archetypes` 隔离防跨图污染），按 `(model_key ↔ genome_id)` 成对归档，支持热加载与一键回滚。
-- **新模型一键适配（`adapt_new_model.py`）**：基于 L0 零成本门禁与 6 项视觉黄金探针自动生成 `ModelCapabilityFingerprint`，零代码重算 Pareto 路由矩阵，并通过 Leave-One-Crutch-Out 消融 + AB/BA 盲评自动卸载新模型不再需要的过时提示词补丁。
+- **新模型一键适配（`adapt_new_model.py`）**：基于 L0 零成本门禁与开发集商品的视觉探针（兼容原有 6 项示例）生成 `ModelCapabilityFingerprint`，零代码重算 Pareto 路由矩阵，并通过 Leave-One-Crutch-Out 消融 + AB/BA 盲评自动卸载新模型不再需要的过时提示词补丁。
 - **离线轨迹聚类与技能沉淀**：`rsi_proposer.py` 过滤基础设施噪声并提出作用域隔离的 Harness 改进候选，同时支持将高频复现规律沉淀至 `SKILL.md`。
 
 ### 5. 商品理解与用户画像个性化联动（`agents/`）
@@ -328,16 +328,26 @@ LLM_FALLBACK_MODELS=               # 留空禁止跨网回退外部模型
   --max-budget-usd 5.0
 ```
 
-### 5. Auto-Judge 离线黄金集校准
-```bash
-# 图像 Auto-Judge 校准（15 张人工核验样本）
-.venv/bin/python scripts/calibrate_auto_judge.py
+### 5. 多商品视觉评测与 Auto-Judge 校准
 
-# 文本 Auto-Judge + L1 算子校准（12 组 Coupang 文本样本）
-.venv/bin/python scripts/calibrate_text_auto_judge.py --with-l1
+[多品类评测指南](docs/benchmark.md)介绍如何配置商品、划分开发集 / 回归集 / 独立保留集，以及用同一裁判比较模型或 Harness 版本。下面的命令只使用合成图片，在本地检查尺寸、画幅和像素方差。
+
+```bash
+D=data/outputs/benchmark-demo
+.venv/bin/python scripts/make_benchmark_demo.py --output-dir "$D"
+.venv/bin/python scripts/run_benchmark.py --dataset "$D/dataset.yaml" \
+  --baseline-dir "$D/baseline" --candidate-dir "$D/candidate" \
+  --output-dir "$D/regression"
 ```
 
+默认评测回归集。打开 `$D/regression/report.md` 查看整体和分品类的改善、退步及配对覆盖数。每次运行请使用新的报告目录。
+
+图像裁判校准可先用 `scripts/calibrate_auto_judge.py --dataset ... --labels ... --check-only` 离线核验标注。无参模式依赖历史 15 张本地图片。实际图像校准和文本校准（`scripts/calibrate_text_auto_judge.py --with-l1`）会调用模型。
+
 ### 6. 底模升级适配与 Harness 离线演进
+
+下面两条命令会调用模型。使用新评测集时，给对应脚本同时传入 `--dataset dataset.yaml --sku-id 开发集商品ID`。省略这两个参数可沿用历史样本。
+
 ```bash
 # 新底模能力画像、Pareto 路由更新与过时拐杖剪枝
 .venv/bin/python scripts/adapt_new_model.py \

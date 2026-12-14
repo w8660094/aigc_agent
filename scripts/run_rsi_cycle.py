@@ -7,14 +7,14 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
+from aigc_agent.coupang_pack import load_coupang_product_pack
 from aigc_agent.harness.genome import HarnessArchive
+from aigc_agent.harness.model_upgrade_adapter import DevelopmentSample
 from aigc_agent.tools.media_gateway import OpenLuxClient
 from aigc_agent.harness.rsi_proposer import GEPATraceCurator, MetaHarnessRSIProposer
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-SAMPLE_JSON = REPO_ROOT / "tests" / "fixtures" / "coupang_pid_6561756988_product.json"
-SAMPLE_IMG = REPO_ROOT / "tests" / "fixtures" / "coupang_6561756988_main.jpg"
 
 
 async def main() -> None:
@@ -28,9 +28,18 @@ async def main() -> None:
     parser.add_argument("--only-genome-id", default=None, help="Optionally scan only runs produced by this genome ID")
     parser.add_argument("--no-dedup", action="store_true", help="Disable archive failure-code deduplication")
     parser.add_argument("--llm-model", default=None, help="Optional LLM model override (e.g. 'cfm')")
+    parser.add_argument("--dataset", type=Path, help="Versioned product manifest (use with --sku-id)")
+    parser.add_argument("--sku-id", help="Select one dev SKU. Regression and holdout are excluded.")
     args = parser.parse_args()
-
-    curator = GEPATraceCurator()
+    try:
+        sample = DevelopmentSample.load(REPO_ROOT, args.dataset, args.sku_id)
+    except (OSError, ValueError) as exc:
+        parser.error(str(exc))
+    product_key = None
+    if sample.product:
+        facts, _ = load_coupang_product_pack(sample.product_json, sample.image)
+        product_key = facts.product_key
+    curator = GEPATraceCurator(only_product_key=product_key)
     curation = curator.curate_outputs_root(
         args.outputs_root,
         min_failure_count=args.min_failures,
@@ -40,7 +49,7 @@ async def main() -> None:
     print("=== GEPA TRACE CURATION REPORT ===")
     print(curation.model_dump_json(indent=2))
 
-    archive = HarnessArchive(args.archive_root)
+    archive = HarnessArchive(args.archive_root / sample.namespace)
     archive.ensure_baseline()
 
     if args.propose_additive:
@@ -48,10 +57,11 @@ async def main() -> None:
             client=OpenLuxClient(),
             archive=archive,
             skills_root=REPO_ROOT / "skills",
-            sample_product_json=SAMPLE_JSON,
-            sample_image=SAMPLE_IMG,
+            sample_product_json=sample.product_json,
+            sample_image=sample.image,
             llm_model=args.llm_model,
         )
+        proposer.curator = curator
         proposed = await proposer.propose_additive_evolution(
             args.outputs_root,
             min_failure_count=args.min_failures,

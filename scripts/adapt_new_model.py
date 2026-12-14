@@ -9,12 +9,10 @@ from dotenv import load_dotenv
 
 from aigc_agent.harness.genome import HarnessArchive
 from aigc_agent.tools.media_gateway import OpenLuxClient
-from aigc_agent.harness.model_upgrade_adapter import ModelUpgradeAdapter
+from aigc_agent.harness.model_upgrade_adapter import DevelopmentSample, ModelUpgradeAdapter
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-SAMPLE_JSON = REPO_ROOT / "tests" / "fixtures" / "coupang_pid_6561756988_product.json"
-SAMPLE_IMG = REPO_ROOT / "tests" / "fixtures" / "coupang_6561756988_main.jpg"
 
 
 async def main() -> None:
@@ -23,7 +21,7 @@ async def main() -> None:
         description="Fast low-cost (<$1.50) Base Model Upgrade Adapter: Capability Fingerprint -> Pareto Routing -> Leave-One-Crutch-Out Pruning"
     )
     parser.add_argument("--candidate-model", required=True, help="New OpenLux image model ID (e.g. gpt-image-2.6-sunburst)")
-    parser.add_argument("--max-budget-usd", type=float, default=1.50, help="Hard USD budget cap (default $1.50)")
+    parser.add_argument("--max-budget-usd", type=float, default=1.50, help="Estimated image admission budget in USD (default $1.50)")
     parser.add_argument("--probes", nargs="*", default=None, help="Optional subset of Golden Probe IDs")
     parser.add_argument("--no-pruning", action="store_true", help="Skip Leave-One-Crutch-Out pruning")
     parser.add_argument("--repeats", type=int, default=1, help="Repeats per probe to reduce variance (default 1)")
@@ -34,16 +32,20 @@ async def main() -> None:
         default=REPO_ROOT / "data" / "harness_archive",
         help="DGM HarnessArchive directory",
     )
+    parser.add_argument("--dataset", type=Path, help="Versioned product manifest (use with --sku-id)")
+    parser.add_argument("--sku-id", help="Select one dev SKU. Regression and holdout are excluded.")
     args = parser.parse_args()
-
+    try:
+        sample = DevelopmentSample.load(REPO_ROOT, args.dataset, args.sku_id)
+        sample.validate_request(args.candidate_model, args.max_budget_usd, args.repeats, args.probes)
+    except (OSError, ValueError) as exc:
+        parser.error(str(exc))
     archive = HarnessArchive(args.archive_root)
-    archive.ensure_baseline()
     adapter = ModelUpgradeAdapter(
         client=OpenLuxClient(),
         archive=archive,
         skills_root=REPO_ROOT / "skills",
-        sample_product_json=SAMPLE_JSON,
-        sample_image=SAMPLE_IMG,
+        sample=sample,
         vlm_model=args.vlm_model,
     )
     out_dir = REPO_ROOT / "data" / "outputs" / f"model_upgrade_{args.candidate_model.replace('/', '_')}"

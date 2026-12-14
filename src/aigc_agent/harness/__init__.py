@@ -6,6 +6,10 @@ import importlib
 from typing import Any
 
 _EXPORTS = {
+    "BenchmarkDataset": (".dataset", "BenchmarkDataset"),
+    "load_dataset": (".dataset", "load_dataset"),
+    "Variant": (".benchmark", "Variant"),
+    "compare_variants": (".benchmark", "compare_variants"),
     "GOLDEN_VISUAL_PROBES": (".eval_suite", "GOLDEN_VISUAL_PROBES"),
     "VisualProbeSpec": (".eval_suite", "VisualProbeSpec"),
     "run_l0_deterministic_gate": (".eval_suite", "run_l0_deterministic_gate"),

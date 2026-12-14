@@ -303,6 +303,7 @@ class ModelCatalogRouter:
         fingerprints: List[Any],
         min_acceptable_score: float = 0.70,
         quality_tie_margin: float = 0.03,
+        archetype_to_probes: Optional[Dict[str, List[str]]] = None,
     ) -> Dict[str, List[str]]:
         """Data-driven Pareto Routing Matrix recomputation from measured ModelCapabilityFingerprints.
 
@@ -310,7 +311,7 @@ class ModelCatalogRouter:
         `min_acceptable_score`, and ranks by quality (breaking near-ties within `quality_tie_margin`
         by lower `est_unit_cost_usd` and lower `avg_latency_sec`). Zero hardcoded model names!
         """
-        archetype_to_probes: Dict[str, List[str]] = {
+        legacy_probes = {
             "callout_tag": ["callout_anchor_precision", "multi_item_count_lock"],
             "hero_multi_item": ["verbatim_ko_copy_compliance", "multi_item_count_lock"],
             "infographic": ["grid_2x2_infographic_ar"],
@@ -320,7 +321,8 @@ class ModelCatalogRouter:
             "studio_hero": ["multi_item_count_lock"],
         }
         matrix: Dict[str, List[str]] = {}
-        for arch, probes in archetype_to_probes.items():
+        probe_map = legacy_probes if archetype_to_probes is None else archetype_to_probes
+        for arch, probes in probe_map.items():
             scored: List[tuple[float, float, float, str]] = []
             for fp in fingerprints:
                 vals = [fp.probe_scores[p] for p in probes if p in fp.probe_scores]

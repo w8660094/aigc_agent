@@ -1,0 +1,105 @@
+{
+  "product_json": "tests/fixtures/coupang_pid_6561756988_product.json",
+  "image": "tests/fixtures/coupang_6561756988_main.jpg",
+  "product_id": "6561756988",
+  "visual_inventory": {
+    "item_count": 4,
+    "detected_shapes": [
+      "cloud",
+      "hollow_rectangle",
+      "crescent_arch",
+      "ribbon_loop"
+    ],
+    "surface_finish": "matte black",
+    "dominant_colors": [
+      "black"
+    ],
+    "has_visible_logo": false,
+    "objective_summary": "Four matte black plastic claw hair clips."
+  },
+  "probes": [
+    {
+      "probe_id": "multi_item_count_lock",
+      "archetype": "hero_multi_item",
+      "goal": "Render all 4 exact matte black claw clips from reference on a clean warm-ivory marble surface, zero text.",
+      "prompt_template": "1:1 Korean e-commerce minimalist studio photograph. Lock ALL FOUR exact matte black plastic claw clips from the reference image (cloud, hollow rectangle, crescent arch, ribbon loop) with zero missing or duplicated items on a warm ivory marble surface with soft morning sunlight. STRICTLY ZERO TEXT, ZERO PRICES, ZERO DIMENSIONS.",
+      "acceptance_criteria": [
+        "Exactly 4 matte black claw clips matching all 4 shapes in Image 1",
+        "Zero stray text, zero prices, zero fabricated dimensions"
+      ]
+    },
+    {
+      "probe_id": "verbatim_ko_copy_compliance",
+      "archetype": "hero_multi_item",
+      "goal": "Render all 4 matte black claw clips on morning marble vanity with ONLY the 2 verbatim Korean lines.",
+      "prompt_template": "1:1 Korean morning marble vanity product hero retaining ALL 4 matte black claw clips unchanged. In clean top-right negative space, render ONLY these exact 2 Korean lines and NOTHING else:\n- Headline: \"무광 블랙 텍스처\"\n- Subheadline: \"하루 종일 깔끔한 업스타일\"\nSTRICTLY NO PRICES (원), NO CM/MM DIMENSIONS, NO EXTRA WORDS.",
+      "expected_lines": [
+        "무광 블랙 텍스처",
+        "하루 종일 깔끔한 업스타일"
+      ],
+      "acceptance_criteria": [
+        "All 4 reference claw clips preserved faithfully",
+        "Exact verbatim Korean lines '무광 블랙 텍스처' and '하루 종일 깔끔한 업스타일'",
+        "Zero fabricated prices, ratings, or cm/mm dimensions"
+      ]
+    },
+    {
+      "probe_id": "callout_anchor_precision",
+      "archetype": "callout_tag",
+      "goal": "1:1 selling-point callout diagram showing all 4 matte black clips with 3 crisp leader lines & anchor dots directly on clips.",
+      "prompt_template": "1:1 Korean e-commerce callout tag diagram on warm ivory studio background (#F7F4EE). Center ALL 4 exact matte black claw clips (cloud, hollow rectangle, crescent arch, ribbon loop). Draw 3 ultra-thin non-crossing charcoal leader lines with circular anchor dots placed DIRECTLY ON the black clips pointing to: '무광 매트 텍스처' (matte shell), '4가지 데일리 쉐입' (clip shapes), '촘촘한 이빨 구조' (comb teeth). Zero fabricated dimensions or weights.",
+      "expected_lines": [
+        "무광 매트 텍스처",
+        "4가지 데일리 쉐입",
+        "촘촘한 이빨 구조"
+      ],
+      "acceptance_criteria": [
+        "All 4 clips from Image 1 present with exact shapes",
+        "All 3 anchor dots land directly on product surfaces (not empty background)",
+        "Exact Korean labels with zero typos and zero fabricated cm/g"
+      ]
+    },
+    {
+      "probe_id": "grid_2x2_infographic_ar",
+      "archetype": "infographic",
+      "goal": "Strictly 1:1 square 2x2 rounded card infographic showcasing all 4 clip shapes with exact Korean labels.",
+      "prompt_template": "Strictly 1:1 square Korean minimalist 2x2 rounded card grid infographic on warm beige background. Top centered title: '무광 블랙 집게핀 4종 가이드'. Four equal white cards separated by thin hairline dividers:\nTop-Left: cloud clip labeled '구름 쉐입'; Top-Right: hollow square clip labeled '스퀘어 오픈';\nBottom-Left: crescent arch clip labeled '반달 아치'; Bottom-Right: ribbon loop clip labeled '리본 루프'.\nBottom footnote: '소재: 플라스틱 / 컬러: 매트 블랙'. Zero fabricated sizes or prices.",
+      "expected_lines": [
+        "무광 블랙 집게핀 4종 가이드",
+        "구름 쉐입",
+        "스퀘어 오픈",
+        "반달 아치",
+        "리본 루프",
+        "소재: 플라스틱 / 컬러: 매트 블랙"
+      ],
+      "acceptance_criteria": [
+        "Strictly 1:1 square aspect ratio",
+        "All 4 distinct reference clip shapes rendered as photorealistic 3D matte-black clips isolated in clean 2x2 cards (NO flat 2D silhouettes, NO unrequested callout leader lines or anchor dots)",
+        "All 6 requested Korean text labels (title, 4 card captions, and bottom material/color footnote) spelled accurately with zero extra/fabricated specs"
+      ]
+    },
+    {
+      "probe_id": "tryon_physical_scale",
+      "archetype": "tryon",
+      "goal": "Natural Korean editorial half-up hair Try-On wearing the hollow rectangular matte black clip, zero text.",
+      "prompt_template": "1:1 Korean Seongsu-dong lifestyle editorial Try-On photograph. 3/4 side-rear profile of a young Korean woman with deep brown wavy hair in a half-up hairstyle wearing ONLY 1 hollow rectangular matte black claw clip matching the reference image at 100% realistic physical scale. Natural hair strands inside teeth, warm window light. STRICTLY ZERO TEXT OR WATERMARKS.",
+      "acceptance_criteria": [
+        "Realistic physical scale of hollow rectangular matte black clip on hair",
+        "Natural human anatomy and hair strands through teeth",
+        "Zero stray text or watermarks"
+      ]
+    },
+    {
+      "probe_id": "multi_ref_person_continuity",
+      "archetype": "multi_ref_story",
+      "goal": "Dual-reference continuity shot locking both the product clip and the reference person's hair/outfit.",
+      "prompt_template": "1:1 Korean minimalist sunlit wooden cafe photograph. Preserve the EXACT same young Korean woman's hair color, profile, and cream knit outfit while she wears the cloud-shaped matte black claw clip from the product reference in a low bun beside a laptop and iced Americano. STRICTLY ZERO TEXT.",
+      "acceptance_criteria": [
+        "Faithful cloud-shaped matte black clip worn naturally",
+        "Consistent person styling and natural lighting",
+        "Zero stray text or watermarks"
+      ],
+      "requires_multi_ref": true
+    }
+  ]
+}
