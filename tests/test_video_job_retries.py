@@ -31,7 +31,7 @@ def gateway(monkeypatch):
         if not replies:
             pytest.fail("Unexpected video request")
         reply = replies.pop(0)
-        if isinstance(reply, Exception):
+        if isinstance(reply, BaseException):
             raise reply
         if callable(reply):
             return await reply()
@@ -182,3 +182,122 @@ def test_poll_timeout_never_starts_fallback(gateway, tmp_path, monkeypatch):
             start_frame_url="https://offline.invalid/frame",
         ), timeout=1))
     assert len(posts) == 1 and not replies
+
+
+@pytest.mark.parametrize("model", [WAN, SEED])
+def test_new_client_resumes_same_job_after_poll_failure(gateway, tmp_path, model):
+    client, posts, replies = gateway
+    replies.extend([{"id": "original"}, httpx.ReadTimeout("poll")])
+    with pytest.raises(RuntimeError, match="original"):
+        generate(client, tmp_path, model)
+    other = OpenLuxClient(base_url=client.base_url, api_key="offline")
+    replies.extend([{"status": "completed", "video_url": VIDEO}, httpx.Response(200, content=b"resumed")])
+    result = generate(other, tmp_path, model)
+    assert result["task_id"] == "original" and len(posts) == 1 and not replies
+    assert Path(result["output_path"]).read_bytes() == b"resumed"
+
+
+def test_lost_submit_response_blocks_blind_replay(gateway, tmp_path):
+    client, posts, replies = gateway
+    replies.append(httpx.ReadTimeout("submit"))
+    with pytest.raises(httpx.ReadTimeout):
+        generate(client, tmp_path, SEED)
+    with pytest.raises(RuntimeError, match="unknown"):
+        generate(client, tmp_path, SEED)
+    assert len(posts) == 1
+
+
+def test_unknown_job_cannot_be_reused_with_changed_input(gateway, tmp_path):
+    client, posts, replies = gateway
+    replies.extend([{"id": "existing"}, []])
+    with pytest.raises(RuntimeError, match="existing"):
+        generate(client, tmp_path, SEED)
+    with pytest.raises(RuntimeError, match="different"):
+        asyncio.run(client.generate_video_with_fallback(
+            "new prompt", "unused", tmp_path / "out.mp4", primary_model=SEED,
+            start_frame_url="https://offline.invalid/frame"))
+    assert len(posts) == 1
+
+
+@pytest.mark.parametrize("failure", [asyncio.CancelledError(), httpx.Response(403)])
+def test_resuming_failed_delivery_only_charges_completed_job_once(gateway, tmp_path, failure):
+    client, posts, replies = gateway
+    replies.extend([httpx.Response(422), {"id": "fallback"}, {"status": "completed", "video_url": VIDEO}, failure])
+    registries = []
+    orch = DAGReActOrchestrator(client, SkillRegistry(ROOT / "skills"), LongTermMemoryStore(tmp_path / "db"),
+                               tool_registrar=registries.append)
+    task = PlanTask(task_id="clip", title="Clip", goal="Clip", tool_name="generate_video",
+                    params={"model": WAN, "silent": False})
+    def run():
+        return asyncio.run(orch.execute_complex_prompt(
+            user_prompt="Clip", product_json_path=ROOT / "tests/fixtures/coupang_pid_6561756988_product.json",
+            main_image_path=ROOT / "tests/fixtures/coupang_6561756988_main.jpg", output_dir=tmp_path / "run",
+            prebuilt_plan=ExecutionPlan(plan_summary="Clip", tasks=[task]), enable_progressive_routing=False,
+        ))
+    with pytest.raises(asyncio.CancelledError if isinstance(failure, asyncio.CancelledError) else RuntimeError):
+        run()
+    assert registries[0].costs.video_calls == 1
+    assert registries[0].costs.breakdown[-1]["model"] == SEED
+    replies.extend([{"status": "completed", "video_url": VIDEO}, httpx.Response(200, content=b"resumed")])
+    result = asyncio.run(registries[0].invoke("generate_video", {"model": WAN, "silent": False, "_task_id": "clip"}))
+    assert result["cost_usd"] == 0
+    assert registries[0].costs.video_calls == 1
+    assert len(posts) == 2 and not replies
+
+
+def test_completed_job_cannot_revert_to_failed_and_start_fallback(gateway, tmp_path):
+    client, posts, replies = gateway
+    replies.extend([{"id": "accepted", "task_id": "other"}, {"status": "completed", "video_url": VIDEO},
+                    httpx.Response(403), {"status": "failed"}])
+    with pytest.raises(RuntimeError, match="accepted"):
+        generate(client, tmp_path, SEED)
+    with pytest.raises(RuntimeError, match="Conflicting"):
+        generate(client, tmp_path, SEED)
+    assert len(posts) == 1 and not replies
+
+
+def _run_clip(client, tmp_path, registries, name="clip"):
+    orch = DAGReActOrchestrator(client, SkillRegistry(ROOT / "skills"), LongTermMemoryStore(tmp_path / "db"),
+                                tool_registrar=registries.append)
+    task = PlanTask(task_id=name, title="Clip", goal="Clip", tool_name="generate_video",
+                    params={"model": SEED, "silent": True})
+    return asyncio.run(orch.execute_complex_prompt(
+        user_prompt="Clip", product_json_path=ROOT / "tests/fixtures/coupang_pid_6561756988_product.json",
+        main_image_path=ROOT / "tests/fixtures/coupang_6561756988_main.jpg", output_dir=tmp_path / "run",
+        prebuilt_plan=ExecutionPlan(plan_summary="Clip", tasks=[task]), enable_progressive_routing=False,
+    ))
+
+
+@pytest.mark.parametrize("previous", ["other_clip", "clip_try2"])
+def test_replanned_task_cannot_bypass_previous_submission(gateway, tmp_path, previous):
+    client, posts, replies = gateway
+    replies.extend([{"id": "uncertain"}, httpx.ReadTimeout("poll")])
+    with pytest.raises(RuntimeError, match="uncertain"):
+        _run_clip(client, tmp_path, [], previous)
+    with pytest.raises(RuntimeError, match="Unresolved"):
+        _run_clip(client, tmp_path, [])
+    assert len(posts) == 1 and not replies
+
+
+@pytest.mark.parametrize("corrupt", [False, True])
+def test_local_postprocessing_retry_never_reposts(gateway, tmp_path, monkeypatch, corrupt):
+    client, posts, replies = gateway
+    registries = []
+    replies.extend([{"id": "ready"}, {"status": "completed", "video_url": VIDEO},
+                    httpx.Response(200, content=b"valid")])
+    def interrupt(raw, final):
+        raise OSError("strip interrupted")
+    monkeypatch.setattr("aigc_agent.tools.registry.strip_audio_track", interrupt)
+    with pytest.raises(OSError, match="strip interrupted"):
+        _run_clip(client, tmp_path, registries)
+    if corrupt:
+        (tmp_path / "run/ai_videos/clip_raw.mp4").write_bytes(b"wrong")
+        replies.extend([{"status": "completed", "video_url": VIDEO}, httpx.Response(200, content=b"valid")])
+    def verify_input(raw, final):
+        assert raw.read_bytes() == b"valid"
+        raise OSError("verified retry")
+    monkeypatch.setattr("aigc_agent.tools.registry.strip_audio_track", verify_input)
+    with pytest.raises(OSError, match="verified retry"):
+        _run_clip(client, tmp_path, registries)
+    assert len(posts) == 1 and not replies
+    assert [r.costs.video_calls for r in registries] == [1, 0]

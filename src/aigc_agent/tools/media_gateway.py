@@ -14,6 +14,8 @@ from uuid import uuid4
 import httpx
 from pydantic import BaseModel, Field
 
+from .video_jobs import VideoJob, video_meter
+
 from ..schemas import ToolExecutorType
 
 
@@ -904,18 +906,35 @@ class OpenLuxClient:
         else:
             submit_path = poll_path = "/api/v3/contents/generations/tasks"
 
+        job = VideoJob(output_path)
         async with httpx.AsyncClient(timeout=self.timeout) as client:
-            resp = await client.post(
-                f"{self.base_url}{submit_path}", headers=self._headers(json_content=True), json=payload,
-            )
-            resp.raise_for_status()
-            created = resp.json()
-            if wan:
-                task_id = (created.get("output") or {}).get("task_id") or created.get("task_id") or created.get("id")
-            else:
-                task_id = created.get("id") or created.get("task_id")
-            if not task_id:
-                raise ValueError(f"No task_id in {model} response; submission status unknown")
+            url = f"{self.base_url}{submit_path}"
+            task_id = job.reserve(url, payload)
+            if task_id is None:
+                try:
+                    resp = await client.post(url, headers=self._headers(json_content=True), json=payload)
+                except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout):
+                    job.clear(None)  # No request reached the provider.
+                    raise
+                if resp.status_code in (400, 401, 403, 404, 422, 429):
+                    job.clear(None)
+                resp.raise_for_status()
+                created = resp.json()
+                if not isinstance(created, dict):
+                    raise ValueError(f"Invalid {model} response; submission status unknown")
+                nested = created.get("output") if wan else None
+                nested_id = nested.get("task_id") if isinstance(nested, dict) else None
+                task_id = (nested_id or created.get("task_id") or created.get("id")) if wan else (
+                    created.get("id") or created.get("task_id")
+                )
+                if not task_id or not isinstance(task_id, (str, int)) or isinstance(task_id, bool):
+                    raise ValueError(f"No task_id in {model} response; submission status unknown")
+                task_id = str(task_id)
+                job.accepted(task_id)
+            elif video_meter.get() is not None and job.can_postprocess(task_id):
+                # A prior attempt downloaded this exact job but failed in local postprocessing.
+                return {"model": model, "task_id": task_id, "output_path": str(job.output),
+                        "recorded_video_cost": 0.0}
 
             async def poll_until_done() -> Dict[str, Any]:
                 # A short deadline should still allow one status check.
@@ -927,11 +946,14 @@ class OpenLuxClient:
                     )
                     poll.raise_for_status()
                     data = poll.json()
+                    if not isinstance(data, dict) or (wan and data.get("output") and not isinstance(data["output"], dict)):
+                        raise ValueError("Invalid video status response")
                     result = (data.get("output") or data) if wan else data
                     status = str((result.get("task_status") if wan else None) or result.get("status") or "").lower()
                     if status in ("succeeded", "completed", "success"):
                         return result
                     if status in ("failed", "cancelled", "canceled", "error"):
+                        job.failed(task_id)
                         raise _VideoJobFailed(f"Video task {task_id} ({model}) ended with status {status}")
                     await asyncio.sleep(poll_interval_sec)
 
@@ -943,7 +965,10 @@ class OpenLuxClient:
             except (httpx.HTTPError, ValueError) as exc:
                 raise RuntimeError(f"Video task {task_id} ({model}) status unknown") from exc
 
-            # Account for a successful generation even if the URL or local write fails.
+            # Meter before the first delivery await, including caller cancellation.
+            first_completion = job.completed(task_id)
+            meter = video_meter.get()
+            cost = meter(model) if first_completion and meter is not None else 0.0
             try:
                 if wan:
                     video_url = result.get("video_url") or (result.get("results") or [{}])[0].get("url")
@@ -959,12 +984,16 @@ class OpenLuxClient:
                 video.raise_for_status()
                 if not video.content:
                     raise ValueError("Empty video download")
-                out = Path(output_path).expanduser().resolve()
-                out.parent.mkdir(parents=True, exist_ok=True)
+                out = job.output
                 out.write_bytes(video.content)
+                if meter is None:
+                    job.clear(task_id)
+                else:
+                    job.downloaded(task_id, video.content)
             except Exception as exc:
                 raise VideoDeliveryError(model, task_id) from exc
-            return {"model": model, "task_id": task_id, "output_path": str(out), "video_url": video_url}
+            return {"model": model, "task_id": task_id, "output_path": str(out), "video_url": video_url,
+                    "recorded_video_cost": cost}
 
     async def generate_video_seedance(
         self,
@@ -1044,6 +1073,13 @@ class OpenLuxClient:
             ("seedance", "doubao-seedance-2-5-260628"),
             ("wan_i2v", "wan2.6-i2v"),
         ]
+        pending = VideoJob(output_path).pending_model()
+        if pending:
+            # Resume the accepted fallback, not the previously rejected primary.
+            index = next((i for i, (_, model) in enumerate(attempts) if model == pending), None)
+            if index is None:
+                raise RuntimeError("Unresolved video job uses a different model; reconcile the original task first")
+            attempts = attempts[index:]
         last_err: Optional[Exception] = None
         seen = set()
         for kind, mid in attempts:
