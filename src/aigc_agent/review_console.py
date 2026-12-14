@@ -11,7 +11,7 @@ from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from .harness.genome import HarnessArchive
-from .memory.project_memory import ProjectMemoryCategory, ProjectMemoryStore
+from .memory.project_memory import ProjectMemoryCategory, ProjectMemoryConflict, ProjectMemoryStore
 from .memory.store import LongTermMemoryStore
 from .orchestrator import ThreadOrchestrator
 from .memory.session import ThreadSessionStore
@@ -236,13 +236,16 @@ async function loadData() {
       selectedMemoryProject = projects[0].project_id;
     }
     const pills = projects.map(p =>
-      `<button class="btn ${p.project_id===selectedMemoryProject?'':'secondary'}" onclick="selectMemoryProject('${escapeAttr(p.project_id)}')">${escapeHtml(p.project_id)} (${Number(p.active_memories)||0})</button>`
+      `<button class="btn ${p.project_id===selectedMemoryProject?'':'secondary'}" onclick="selectMemoryProject('${escapeAttr(p.project_id)}')">${escapeHtml(p.project_id)} (${Number(p.active_memories)||0})${p.sync_conflict?' · 同步冲突':''}</button>`
     ).join(' ') || '<span class="muted">暂无项目记忆，请在下方写入或在 data/project_memories/&lt;project_id&gt;/entries/ 放入 .md 文件</span>';
 
     let projDetailHtml = '<div class="muted">选择一个项目查看明文 MEMORY.md 与条目</div>';
     if (selectedMemoryProject) {
       const pRes = await fetch('/api/memories/projects/' + encodeURIComponent(selectedMemoryProject));
-      if (pRes.ok) {
+      if (pRes.status === 409) {
+        const conflict = await pRes.json();
+        projDetailHtml = '<div class="muted">请先核对项目文件与数据库版本。' + escapeHtml(conflict.detail) + '</div>';
+      } else if (pRes.ok) {
         const pd = await pRes.json();
         const entriesHtml = (pd.entries || []).map(e => {
           const fpath = (pd.entry_files || {})[e.memory_id] || '';
@@ -821,6 +824,8 @@ def create_review_app(
     async def get_memory_project(project_id: str) -> Dict[str, Any]:
         try:
             return await project_memory.get_project_markdown_info(project_id)
+        except ProjectMemoryConflict as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
 
@@ -839,6 +844,8 @@ def create_review_app(
                 author=req.author,
             )
             return res.model_dump()
+        except ProjectMemoryConflict as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
         except PermissionError as exc:
@@ -856,6 +863,8 @@ def create_review_app(
                 actor=req.actor,
             )
             return {"status": "archived", "project_id": project_id, "affected": affected}
+        except ProjectMemoryConflict as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
         except PermissionError as exc:
@@ -873,6 +882,8 @@ def create_review_app(
                 pids, query=query, top_k=max(1, min(50, int(top_k)))
             )
             return res.model_dump()
+        except ProjectMemoryConflict as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
 
