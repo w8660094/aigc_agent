@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import math
 import mimetypes
 import os
 import re
@@ -228,6 +229,19 @@ class OpenAIProviderEndpoint(BaseModel):
         if any(mid_l.startswith(p.strip().lower()) for p in self.model_prefixes if p.strip()):
             return True
         return False
+
+
+class _VideoJobFailed(RuntimeError):
+    """Provider explicitly reported a terminal failure, so fallback is safe."""
+
+
+class VideoDeliveryError(RuntimeError):
+    """The provider completed the job, but no usable file was delivered."""
+
+    def __init__(self, model: str, task_id: str) -> None:
+        super().__init__(f"Video task {task_id} ({model}) completed but delivery failed")
+        self.model = model
+        self.task_id = task_id
 
 
 class MediaToolSpec(BaseModel):
@@ -877,6 +891,81 @@ class OpenLuxClient:
                     continue
         raise RuntimeError(f"All OpenLux image edit models failed: {last_err}")
 
+    async def _run_video_job(
+        self, payload: Dict[str, Any], output_path: str | Path,
+        poll_interval_sec: float, max_wait_sec: float, *, wan: bool,
+    ) -> Dict[str, Any]:
+        if not all(math.isfinite(t) and t > 0 for t in (poll_interval_sec, max_wait_sec)):
+            raise ValueError("Video poll interval and timeout must be finite and positive")
+        model = payload["model"]
+        if wan:
+            submit_path = "/alibailian/api/v1/services/aigc/video-generation/video-synthesis"
+            poll_path = "/alibailian/tasks"
+        else:
+            submit_path = poll_path = "/api/v3/contents/generations/tasks"
+
+        async with httpx.AsyncClient(timeout=self.timeout) as client:
+            resp = await client.post(
+                f"{self.base_url}{submit_path}", headers=self._headers(json_content=True), json=payload,
+            )
+            resp.raise_for_status()
+            created = resp.json()
+            if wan:
+                task_id = (created.get("output") or {}).get("task_id") or created.get("task_id") or created.get("id")
+            else:
+                task_id = created.get("id") or created.get("task_id")
+            if not task_id:
+                raise ValueError(f"No task_id in {model} response; submission status unknown")
+
+            async def poll_until_done() -> Dict[str, Any]:
+                # A short deadline should still allow one status check.
+                if poll_interval_sec < max_wait_sec:
+                    await asyncio.sleep(poll_interval_sec)
+                while True:
+                    poll = await client.get(
+                        f"{self.base_url}{poll_path}/{task_id}", headers=self._headers(json_content=False),
+                    )
+                    poll.raise_for_status()
+                    data = poll.json()
+                    result = (data.get("output") or data) if wan else data
+                    status = str((result.get("task_status") if wan else None) or result.get("status") or "").lower()
+                    if status in ("succeeded", "completed", "success"):
+                        return result
+                    if status in ("failed", "cancelled", "canceled", "error"):
+                        raise _VideoJobFailed(f"Video task {task_id} ({model}) ended with status {status}")
+                    await asyncio.sleep(poll_interval_sec)
+
+            # Bound both sleep and in-flight GET time. Timeout does not cancel the remote job.
+            try:
+                result = await asyncio.wait_for(poll_until_done(), timeout=max_wait_sec)
+            except asyncio.TimeoutError as exc:
+                raise TimeoutError(f"Video task {task_id} ({model}) timed out after {max_wait_sec}s") from exc
+            except (httpx.HTTPError, ValueError) as exc:
+                raise RuntimeError(f"Video task {task_id} ({model}) status unknown") from exc
+
+            # Account for a successful generation even if the URL or local write fails.
+            try:
+                if wan:
+                    video_url = result.get("video_url") or (result.get("results") or [{}])[0].get("url")
+                else:
+                    video_url = (
+                        (result.get("content") or {}).get("video_url")
+                        or result.get("video_url")
+                        or (result.get("output") or {}).get("video_url")
+                    )
+                if not video_url:
+                    raise ValueError("Completed video has no URL")
+                video = await client.get(video_url)
+                video.raise_for_status()
+                if not video.content:
+                    raise ValueError("Empty video download")
+                out = Path(output_path).expanduser().resolve()
+                out.parent.mkdir(parents=True, exist_ok=True)
+                out.write_bytes(video.content)
+            except Exception as exc:
+                raise VideoDeliveryError(model, task_id) from exc
+            return {"model": model, "task_id": task_id, "output_path": str(out), "video_url": video_url}
+
     async def generate_video_seedance(
         self,
         prompt: str,
@@ -905,51 +994,7 @@ class OpenLuxClient:
             "size": size,
             "duration": duration_sec,
         }
-        async with httpx.AsyncClient(timeout=self.timeout) as client:
-            resp = await client.post(
-                f"{self.base_url}/api/v3/contents/generations/tasks",
-                headers=self._headers(json_content=True),
-                json=payload,
-            )
-            resp.raise_for_status()
-            created = resp.json()
-            task_id = created.get("id") or created.get("task_id")
-            if not task_id:
-                raise ValueError(f"No task_id in Seedance response: {created}")
-
-            elapsed = 0.0
-            while elapsed < max_wait_sec:
-                await asyncio.sleep(poll_interval_sec)
-                elapsed += poll_interval_sec
-                poll = await client.get(
-                    f"{self.base_url}/api/v3/contents/generations/tasks/{task_id}",
-                    headers=self._headers(json_content=False),
-                )
-                poll.raise_for_status()
-                pdata = poll.json()
-                status = str(pdata.get("status") or "").lower()
-                if status in ("succeeded", "completed", "success"):
-                    video_url = (
-                        (pdata.get("content") or {}).get("video_url")
-                        or pdata.get("video_url")
-                        or (pdata.get("output") or {}).get("video_url")
-                    )
-                    if not video_url:
-                        raise ValueError(f"Missing video_url in completed Seedance task: {pdata}")
-                    vresp = await client.get(video_url)
-                    vresp.raise_for_status()
-                    out = Path(output_path).expanduser().resolve()
-                    out.parent.mkdir(parents=True, exist_ok=True)
-                    out.write_bytes(vresp.content)
-                    return {
-                        "model": model_id,
-                        "task_id": task_id,
-                        "output_path": str(out),
-                        "video_url": video_url,
-                    }
-                if status in ("failed", "cancelled", "error"):
-                    raise RuntimeError(f"Seedance task {task_id} failed: {pdata}")
-        raise TimeoutError(f"Seedance task {task_id} timed out after {max_wait_sec}s")
+        return await self._run_video_job(payload, output_path, poll_interval_sec, max_wait_sec, wan=False)
 
     async def generate_video_wan_i2v(
         self,
@@ -974,48 +1019,7 @@ class OpenLuxClient:
                 "watermark": False,
             },
         }
-        async with httpx.AsyncClient(timeout=self.timeout) as client:
-            resp = await client.post(
-                f"{self.base_url}/alibailian/api/v1/services/aigc/video-generation/video-synthesis",
-                headers=self._headers(json_content=True),
-                json=payload,
-            )
-            resp.raise_for_status()
-            created = resp.json()
-            task_id = (created.get("output") or {}).get("task_id") or created.get("task_id") or created.get("id")
-            if not task_id:
-                raise ValueError(f"No task_id in Wan3 response: {created}")
-
-            elapsed = 0.0
-            while elapsed < max_wait_sec:
-                await asyncio.sleep(poll_interval_sec)
-                elapsed += poll_interval_sec
-                poll = await client.get(
-                    f"{self.base_url}/alibailian/tasks/{task_id}",
-                    headers=self._headers(json_content=False),
-                )
-                poll.raise_for_status()
-                pdata = poll.json()
-                out_obj = pdata.get("output") or pdata
-                status = str(out_obj.get("task_status") or out_obj.get("status") or "").lower()
-                if status in ("succeeded", "completed", "success"):
-                    video_url = out_obj.get("video_url") or (out_obj.get("results") or [{}])[0].get("url")
-                    if not video_url:
-                        raise ValueError(f"Missing video_url in Wan3 response: {pdata}")
-                    vresp = await client.get(video_url)
-                    vresp.raise_for_status()
-                    out = Path(output_path).expanduser().resolve()
-                    out.parent.mkdir(parents=True, exist_ok=True)
-                    out.write_bytes(vresp.content)
-                    return {
-                        "model": model,
-                        "task_id": task_id,
-                        "output_path": str(out),
-                        "video_url": video_url,
-                    }
-                if status in ("failed", "cancelled", "error"):
-                    raise RuntimeError(f"Wan3 task {task_id} failed: {pdata}")
-        raise TimeoutError(f"Wan3 task {task_id} timed out after {max_wait_sec}s")
+        return await self._run_video_job(payload, output_path, poll_interval_sec, max_wait_sec, wan=True)
 
     async def generate_video_with_fallback(
         self,
@@ -1066,10 +1070,15 @@ class OpenLuxClient:
                     duration_sec=duration_sec,
                     resolution=size.upper(),
                 )
-            except Exception as exc:
+            except _VideoJobFailed as exc:
                 last_err = exc
-                continue
-        raise RuntimeError(f"All OpenLux I2V video models failed: {last_err}")
+            except httpx.HTTPStatusError as exc:
+                # Only a rejected submission is safe to replace. Never replay an
+                # ambiguous POST, a failed status check or a completed generation.
+                if exc.request.method != "POST" or exc.response.status_code not in (400, 404, 422):
+                    raise
+                last_err = exc
+        raise RuntimeError(f"All OpenLux I2V video models failed: {last_err}") from last_err
 
 
 class SmallModelExecutor:
