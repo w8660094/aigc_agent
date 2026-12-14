@@ -1,6 +1,6 @@
 import pytest
 
-from aigc_agent.harness.genome import HarnessArchive, HarnessGenome, default_baseline_genome
+from public_agent.harness.genome import HarnessArchive, HarnessGenome, default_baseline_genome
 
 
 @pytest.mark.parametrize("previous", [False, True])

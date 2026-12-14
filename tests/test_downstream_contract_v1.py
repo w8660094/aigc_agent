@@ -13,13 +13,13 @@ import pytest
 import yaml
 from PIL import Image
 
-from aigc_agent.batch_runner import AsyncBatchRunner, BatchSKUItem
-from aigc_agent.kb import KnowledgeBaseRegistry
-from aigc_agent.memory.store import LongTermMemoryStore
-from aigc_agent.orchestrator import DAGReActOrchestrator
-from aigc_agent.planner import ExecutionPlan, PlanTask
-from aigc_agent.schemas import ToolExecutorType
-from aigc_agent.sop.skill_engine import SkillRegistry
+from public_agent.batch_runner import AsyncBatchRunner, BatchSKUItem
+from public_agent.kb import KnowledgeBaseRegistry
+from public_agent.memory.store import LongTermMemoryStore
+from public_agent.orchestrator import DAGReActOrchestrator
+from public_agent.planner import ExecutionPlan, PlanTask
+from public_agent.schemas import ToolExecutorType
+from public_agent.sop.skill_engine import SkillRegistry
 
 
 @pytest.fixture

@@ -7,11 +7,11 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
-from aigc_agent.planner import DynamicTaskPlanner, PlanTask, ReActDecisionAgent
-from aigc_agent.schemas import CriticVerdict
-from aigc_agent.sop.skill_engine import ProgressiveSkillRouter, SkillRegistry
-from aigc_agent.tools.media_gateway import OpenLuxClient
-from aigc_agent.tools.model_router import CostAccumulator, ModelCatalogRouter
+from public_agent.planner import DynamicTaskPlanner, PlanTask, ReActDecisionAgent
+from public_agent.schemas import CriticVerdict
+from public_agent.sop.skill_engine import ProgressiveSkillRouter, SkillRegistry
+from public_agent.tools.media_gateway import OpenLuxClient
+from public_agent.tools.model_router import CostAccumulator, ModelCatalogRouter
 
 
 def gateway(monkeypatch, handler):

@@ -1,7 +1,7 @@
 import pytest
 
-from aigc_agent.planner import ExecutionPlan, PlanTask, topological_layers
-from aigc_agent.tools.registry import resolve_template_refs
+from public_agent.planner import ExecutionPlan, PlanTask, topological_layers
+from public_agent.tools.registry import resolve_template_refs
 
 
 def task(name, **kwargs):
@@ -41,9 +41,9 @@ def test_unresolved_field_stops_before_media_call(ref, tmp_path):
     import asyncio
     from pathlib import Path
     from unittest.mock import AsyncMock
-    from aigc_agent.memory.store import LongTermMemoryStore
-    from aigc_agent.orchestrator import DAGReActOrchestrator
-    from aigc_agent.sop.skill_engine import SkillRegistry
+    from public_agent.memory.store import LongTermMemoryStore
+    from public_agent.orchestrator import DAGReActOrchestrator
+    from public_agent.sop.skill_engine import SkillRegistry
 
     guides = SkillRegistry(Path(__file__).resolve().parents[1] / "skills")
     client = AsyncMock()

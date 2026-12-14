@@ -8,14 +8,14 @@ from pathlib import Path
 from fastapi.testclient import TestClient
 from PIL import Image
 
-from aigc_agent.batch_runner import AsyncBatchRunner, discover_product_packs
-from aigc_agent.coupang_pack import load_coupang_product_pack
-from aigc_agent.judge.critics import verify_korean_text_fields
-from aigc_agent.memory.store import LongTermMemoryStore
-from aigc_agent.review_console import create_review_app
-from aigc_agent.schemas import KoreanAIFieldsOutput, VideoScene, VideoScript15s
-from aigc_agent.sop.skill_engine import SkillRegistry
-from aigc_agent.sop.skill_evolver import SkillSelfEvolver
+from public_agent.batch_runner import AsyncBatchRunner, discover_product_packs
+from public_agent.coupang_pack import load_coupang_product_pack
+from public_agent.judge.critics import verify_korean_text_fields
+from public_agent.memory.store import LongTermMemoryStore
+from public_agent.review_console import create_review_app
+from public_agent.schemas import KoreanAIFieldsOutput, VideoScene, VideoScript15s
+from public_agent.sop.skill_engine import SkillRegistry
+from public_agent.sop.skill_evolver import SkillSelfEvolver
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]

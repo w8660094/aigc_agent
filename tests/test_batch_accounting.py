@@ -7,11 +7,11 @@ from pathlib import Path
 
 import pytest
 
-from aigc_agent.batch_runner import AsyncBatchRunner, BatchSKUItem
-from aigc_agent.memory.store import LongTermMemoryStore
-from aigc_agent.orchestrator import DAGReActOrchestrator
-from aigc_agent.planner import ExecutionPlan, PlanTask
-from aigc_agent.sop.skill_engine import SkillRegistry
+from public_agent.batch_runner import AsyncBatchRunner, BatchSKUItem
+from public_agent.memory.store import LongTermMemoryStore
+from public_agent.orchestrator import DAGReActOrchestrator
+from public_agent.planner import ExecutionPlan, PlanTask
+from public_agent.sop.skill_engine import SkillRegistry
 
 
 ROOT = Path(__file__).resolve().parents[1]

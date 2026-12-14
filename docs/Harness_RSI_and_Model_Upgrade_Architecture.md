@@ -1,18 +1,18 @@
-# 递归自我提升（RSI）Harness 架构调研与 `aigc_agent` 融合设计方案
+# 递归自我提升（RSI）Harness 架构调研与 `public_agent` 融合设计方案
 
-> **核心命题**：如何把 **Recursive Self-Improvement (RSI) Harness** 融入当前的 `aigc_agent`，使系统不仅能从失败与成功轨迹中持续自我进化，更能在**底层基模（LLM / VLM / 生图模型）能力升级时，以极低成本（<\$2 / <10 分钟）快速完成重标定与脚手架瘦身**，避免旧护栏变成新模型的性能牢笼。
+> **核心命题**：如何把 **Recursive Self-Improvement (RSI) Harness** 融入当前的 `public_agent`，使系统不仅能从失败与成功轨迹中持续自我进化，更能在**底层基模（LLM / VLM / 生图模型）能力升级时，以极低成本（<\$2 / <10 分钟）快速完成重标定与脚手架瘦身**，避免旧护栏变成新模型的性能牢笼。
 
 ---
 
 ## 1. 2025–2026 前沿研究共识：Harness Engineering 与 RSI 的四大支柱
 
-当前 AI Agent 工程界已形成清晰共识：**$\text{Agent} = \text{Model} + \text{Harness}$**。同一基模在不同 Harness（提示词编译、上下文管理、工具路由、质检与重试控制流）下的表现差异可达 2–3 倍。过去一年落地最成熟的 4 条研究路线，直接决定了我们该如何设计 `aigc_agent` 的 RSI 内核：
+当前 AI Agent 工程界已形成清晰共识：**$\text{Agent} = \text{Model} + \text{Harness}$**。同一基模在不同 Harness（提示词编译、上下文管理、工具路由、质检与重试控制流）下的表现差异可达 2–3 倍。过去一年落地最成熟的 4 条研究路线，直接决定了我们该如何设计 `public_agent` 的 RSI 内核：
 
-| 前沿路线 | 核心机制 | 对 `aigc_agent` 的直接启发 |
+| 前沿路线 | 核心机制 | 对 `public_agent` 的直接启发 |
 | --- | --- | --- |
-| **1. Meta-Harness**（2026） | 外环 Meta-Agent 直接拥有文件系统权限，读取完整 Harness 源码、历史执行轨迹（`trace.json`）与评测得分，进行**代码级 + 配置级**进化，而不局限于改几句 Prompt | `aigc_agent` 已经天然落盘 `trace.json` / `lineage.json` / `orchestrator_result.json`，只需把路由表、Prompt 模块、重试策略抽离成可编辑的声明式 **`HarnessGenome`** |
+| **1. Meta-Harness**（2026） | 外环 Meta-Agent 直接拥有文件系统权限，读取完整 Harness 源码、历史执行轨迹（`trace.json`）与评测得分，进行**代码级 + 配置级**进化，而不局限于改几句 Prompt | `public_agent` 已经天然落盘 `trace.json` / `lineage.json` / `orchestrator_result.json`，只需把路由表、Prompt 模块、重试策略抽离成可编辑的声明式 **`HarnessGenome`** |
 | **2. Darwin Gödel Machine (DGM) & Hyperagents**（Sakana / Meta, 2025–2026） | 放弃形式化数学证明，改为**经验沙箱验证 + 达尔文帕累托档案（Archive）**——保留多条历史优秀变体而非单一贪心覆盖；Hyperagents 进一步让**元进化策略本身也可被进化** | 不做危险的“原地覆盖式自改”，而是建立版本化 `HarnessArchive`，按 **`(质量分, 成本 USD, 延迟, 合规=100%)`** 维护帕累托前沿，零回归风险 |
-| **3. GEPA / GEPA-Curator**（2025–2026） | 对历史轨迹做**因果去噪筛选**后再喂给外环进化器，防止把偶发网络抖动或单次样本噪声固化成永久规则 | 补齐我们现有 [skill_evolver.py](file:///Users/zhangxiaowei/.gemini/antigravity/scratch/aigc_agent/src/aigc_agent/skill_evolver.py) 的“仅按计数聚合负样本”局限，加入正向高分蒸馏与噪声过滤 |
+| **3. GEPA / GEPA-Curator**（2025–2026） | 对历史轨迹做**因果去噪筛选**后再喂给外环进化器，防止把偶发网络抖动或单次样本噪声固化成永久规则 | 补齐我们现有 [skill_evolver.py](../src/public_agent/sop/skill_evolver.py) 的“仅按计数聚合负样本”局限，加入正向高分蒸馏与噪声过滤 |
 | **4. Freehand: The Bitter Lesson Comes to Agent Harnesses**（MSR 等, 2026.12） | **最关键的基模升级法则——“从拐杖到牢笼（From Crutch to Cage）”**：为弱模型硬编码的繁琐规则、拆步串联与上下文强压缩，在基模变强后会沦为限制模型上限、浪费 49% Token 的牢笼 | **RSI 绝不能只做“加法进化”（不断堆规则）！必须内置“减法消融（Scaffolding Pruning）”**：每当新基模上线，自动逐项拆掉旧拐杖做消融测试，能删则删 |
 
 > [!IMPORTANT]
@@ -24,24 +24,24 @@
 
 ## 2. 架构核心：把 Harness 拆成「永久不变量」与「可淘汰脚手架」
 
-要让基模升级时低成本快速适配，第一步不是写复杂的进化算法，而是先给 `aigc_agent` 的 Harness 做一次**清晰边界切分**：
+要让基模升级时低成本快速适配，第一步不是写复杂的进化算法，而是先给 `public_agent` 的 Harness 做一次**清晰边界切分**：
 
 ### 2.1 永久硬不变量（Immutable Invariants — 永不随模型升级删除）
 无论底层模型进化到多强，商业合规与系统工程底线永远由确定性代码守住，**禁止 RSI 自动修改或裁剪**：
-1. **业务合规与事实防幻觉门禁**（[critics.py](file:///Users/zhangxiaowei/.gemini/antigravity/scratch/aigc_agent/src/aigc_agent/critics.py)）：韩国 MFDS 美妆黑名单、纯韩语防中文回漏、零编造尺寸/克重/价格、品牌防胡乱音译。
-2. **最小权限沙箱**（[skill_engine.py](file:///Users/zhangxiaowei/.gemini/antigravity/scratch/aigc_agent/src/aigc_agent/skill_engine.py)）：多 Skill 组合的 `restrict` 交集防越权、必读安全检查。
-3. **资产血缘与审计契约**（[schemas.py](file:///Users/zhangxiaowei/.gemini/antigravity/scratch/aigc_agent/src/aigc_agent/schemas.py) / [session.py](file:///Users/zhangxiaowei/.gemini/antigravity/scratch/aigc_agent/src/aigc_agent/session.py)）：`one_id` 全链路血缘、成本计量与人工 DLQ 兜底。
+1. **业务合规与事实防幻觉门禁**（[critics.py](../src/public_agent/judge/critics.py)）：韩国 MFDS 美妆黑名单、纯韩语防中文回漏、零编造尺寸/克重/价格、品牌防胡乱音译。
+2. **最小权限沙箱**（[skill_engine.py](../src/public_agent/sop/skill_engine.py)）：多 Skill 组合的 `restrict` 交集防越权、必读安全检查。
+3. **资产血缘与审计契约**（[schemas.py](../src/public_agent/kb/schemas.py) / [session.py](../src/public_agent/memory/session.py)）：`one_id` 全链路血缘、成本计量与人工 DLQ 兜底。
 4. **评测集与 Critic 评分标准本身**：严禁 Meta-Agent 篡改评测题与评分器（杜绝 Goodhart / Reward Hacking）。
 
 ### 2.2 可淘汰脚手架（Disposable Crutches — 全部声明式外置，供 RSI 增删改）
 把当前散落在 Python 代码和 Markdown 中、本质上是在“弥补当前一代基模短板”的策略，全部抽离为一份版本化的 **`HarnessGenome`（`harness/genome.yaml`）**，并且每一条都带上 **`introduced_for_model`** 与 **`prunable: true`** 标签：
 
-| 当前 `aigc_agent` 中的脚手架 | 所属文件 | 为什么它是“可淘汰拐杖”？ | 基模升级后如何自动适配？ |
+| 当前 `public_agent` 中的脚手架 | 所属文件 | 为什么它是“可淘汰拐杖”？ | 基模升级后如何自动适配？ |
 | --- | --- | --- | --- |
-| **多件套强制路由 `gpt-image-2.5-sunburst`** | [model_router.py](file:///Users/zhangxiaowei/.gemini/antigravity/scratch/aigc_agent/src/aigc_agent/model_router.py) | 源于实测 `gemini-3.1-flash-image` 4 件套易漏件 | 新模型跑能力指纹通过 `multi_item_count >= 0.95` 后，路由表自动切换至更快更便宜的新模型 |
-| **200–350 字 Visual Director 强制扩写蓝图** | [prompt-rewrite.md](file:///Users/zhangxiaowei/.gemini/antigravity/scratch/aigc_agent/skills/_core/references/image/prompt-rewrite.md) | 弥补当前模型对简短指令版式理解不足 | 新基模原生理解力增强后，消融测试“精简版 80 字蓝图 vs 350 字蓝图”，若得分持平则自动瘦身省 Token |
-| **故事线强制串行 Scene 1 → Scene 2** | [planner.py](file:///Users/zhangxiaowei/.gemini/antigravity/scratch/aigc_agent/src/aigc_agent/planner.py) | 防止并行出图人物换衣/换脸 | 若未来模型支持原生单次多帧一致性套图生成，自动切换并行/批量原语，延迟减半 |
-| **Track B 失败强制降级 Track A 矢量排版** | [orchestrator.py](file:///Users/zhangxiaowei/.gemini/antigravity/scratch/aigc_agent/src/aigc_agent/orchestrator.py) | 弥补扩散模型韩文小字偶尔拼错 | 当新基模韩文 OCR 一次通过率达到 99%+，自动把默认重试阈值下调、减少额外 OCR 耗时 |
+| **多件套强制路由 `gpt-image-2.5-sunburst`** | [model_router.py](../src/public_agent/tools/model_router.py) | 源于实测 `gemini-3.1-flash-image` 4 件套易漏件 | 新模型跑能力指纹通过 `multi_item_count >= 0.95` 后，路由表自动切换至更快更便宜的新模型 |
+| **200–350 字 Visual Director 强制扩写蓝图** | [prompt-rewrite.md](../skills/_core/references/image/prompt-rewrite.md) | 弥补当前模型对简短指令版式理解不足 | 新基模原生理解力增强后，消融测试“精简版 80 字蓝图 vs 350 字蓝图”，若得分持平则自动瘦身省 Token |
+| **故事线强制串行 Scene 1 → Scene 2** | [planner.py](../src/public_agent/planner.py) | 防止并行出图人物换衣/换脸 | 若未来模型支持原生单次多帧一致性套图生成，自动切换并行/批量原语，延迟减半 |
+| **Track B 失败强制降级 Track A 矢量排版** | [orchestrator.py](../src/public_agent/orchestrator.py) | 弥补扩散模型韩文小字偶尔拼错 | 当新基模韩文 OCR 一次通过率达到 99%+，自动把默认重试阈值下调、减少额外 OCR 耗时 |
 | **L4 历史避坑补丁条款** | `skills/*/SKILL.md` | 针对旧模型频繁幻觉词加的额外 Prompt 警告 | 每条 L4 规则标注 `added_under_model`，基模升级时逐条消融：若删掉后依然 0 违规，**自动归档删除**！ |
 
 ---
@@ -63,7 +63,7 @@ flowchart TD
         G4["Skill Policy & L4 Rules (带 introduced_for_model 标签)"]
     end
 
-    subgraph Loop1["Inner Loop: 在线生产执行 (现有 aigc_agent)"]
+    subgraph Loop1["Inner Loop: 在线生产执行 (现有 public_agent)"]
         EXEC["DAGReActOrchestrator / ThreadOrchestrator"]
         LOG["落盘 trace.json + lineage.json + cost_summary + 人工审校修改"]
     end
@@ -128,33 +128,33 @@ flowchart TD
 
 ---
 
-## 5. 最小改动落地到 `aigc_agent`（精确到代码模块）
+## 5. 最小改动落地到 `public_agent`（精确到代码模块）
 
-好消息是：`aigc_agent` 目前的架构天然为 RSI 做好了 70% 的地基（已有 `trace.json`、`lineage.json`、`CostAccumulator`、动态 `vlm_critique_image`、`SkillSelfEvolver`、FastAPI `review_console.py` 审批台）。只需新增 **4 个轻量模块** + **3 处小改造**：
+好消息是：`public_agent` 目前的架构天然为 RSI 做好了 70% 的地基（已有 `trace.json`、`lineage.json`、`CostAccumulator`、动态 `vlm_critique_image`、`SkillSelfEvolver`、FastAPI `review_console.py` 审批台）。只需新增 **4 个轻量模块** + **3 处小改造**：
 
 ### 5.1 新增 4 个核心模块
-1. **`src/aigc_agent/harness_genome.py`**（约 180 行）
+1. **`src/public_agent/harness/genome.py`**（约 180 行）
    - 定义 Pydantic 模型 `HarnessGenome`（`genome_id`, `parent_genome_id`, `target_models`, `routing_overrides`, `blueprint_modules: Dict[str, PrunableModule]`, `control_knobs`, `active_skill_patches`）。
    - 定义 `HarnessArchive`（SQLite/JSON 文件化档案库，支持按帕累托前沿查询与一键加载特定 `model_id` 的最优快照）。
-2. **`src/aigc_agent/eval_suite.py`**（约 220 行）
+2. **`src/public_agent/harness/eval_suite.py`**（约 220 行）
    - 内置 **3 级低成本评测漏斗**（严防 RSI 烧钱）：
      - **L0（\$0，1s）**：跑全部 `pytest` 单元测试 + 合规正则回归集（筛选掉 80% 坏改动）。
      - **L1（~\$0.01，15s）**：跑 10 条代表性韩语/多类目文案合规 + Planner DAG 合理性测试。
      - **L2（~\$0.40，90s，零视频）**：跑 6–8 条黄金视觉探针（Try-On / 4件套画线 / 2×2信息图 / 4件套卖点主图 / 跨场景人物连贯 / 色卡对比），用独立固定版本的 VLM Critic + OCR 产出 `ModelCapabilityFingerprint`。
-3. **`src/aigc_agent/rsi_proposer.py`**（约 250 行）
+3. **`src/public_agent/harness/rsi_proposer.py`**（约 250 行）
    - **GEPA 轨迹去噪器**：扫描 `data/outputs/` 和 `memory.db`，过滤网络超时等非能力噪声，同时提取 **高频失败归因（加法）** 与 **连续高分爆款模式（正向蒸馏）**。
    - **双向 Meta-Proposer**：
      - **加法提议**：针对复现失败，提议更新 `blueprint_modules`、新增 `SKILL.md` 条款、或调整 `control_knobs`；
      - **减法修剪**：定期对 `prunable=True` 模块发起 Leave-One-Crutch-Out 消融，产出瘦身 Diff；
    - **实证验收门禁**：所有提议必须在独立沙箱通过 `L0 → L1 → L2` 且 **Holdout 留出集零退化、合规=100%**，才会推送到 `review_console.py` 的审批列表。
-4. **`src/aigc_agent/model_upgrade_adapter.py`** + **`scripts/adapt_new_model.py`**（约 180 行）
+4. **`src/public_agent/harness/model_upgrade_adapter.py`** + **`scripts/adapt_new_model.py`**（约 180 行）
    - 一键命令行：`python scripts/adapt_new_model.py --candidate-image-model <new_id> --max-budget-usd 1.5`
    - 自动跑完「能力指纹测试 → 更新路由矩阵 → 对现有可淘汰脚手架执行减法消融 → 生成 Markdown 对比报告与 `HarnessArchive` 候选快照」。
 
 ### 5.2 现有 3 个模块的轻量配合改造
-- **[model_router.py](file:///Users/zhangxiaowei/.gemini/antigravity/scratch/aigc_agent/src/aigc_agent/model_router.py)**：支持从 `HarnessGenome` + `model_fingerprints.json` 动态加载各图型路由优先级，不再把模型名写死在 `if/elif` 里。
-- **[skill_evolver.py](file:///Users/zhangxiaowei/.gemini/antigravity/scratch/aigc_agent/src/aigc_agent/skill_evolver.py)**：升级为双向进化——每条自动写入 `SKILL.md` 的规则都带注释标签 `<!-- crutch:id=... model=... added=... -->`，支持后续自动减法移除；同时补充“正向成功项目 `sample_count >= 3` 自动蒸馏新 Skill”（完整对齐 Lovart Arti 2.0）。
-- **[review_console.py](file:///Users/zhangxiaowei/.gemini/antigravity/scratch/aigc_agent/src/aigc_agent/review_console.py)**：新增 `Harness Archive & Model Upgrade` 审批页签，可视化查看新旧模型的能力指纹雷达、每次 RSI 加法/减法 Diff 以及成本/得分变化，一键 Approve / Rollback。
+- **[model_router.py](../src/public_agent/tools/model_router.py)**：支持从 `HarnessGenome` + `model_fingerprints.json` 动态加载各图型路由优先级，不再把模型名写死在 `if/elif` 里。
+- **[skill_evolver.py](../src/public_agent/sop/skill_evolver.py)**：升级为双向进化——每条自动写入 `SKILL.md` 的规则都带注释标签 `<!-- crutch:id=... model=... added=... -->`，支持后续自动减法移除；同时补充“正向成功项目 `sample_count >= 3` 自动蒸馏新 Skill”（完整对齐 Lovart Arti 2.0）。
+- **[review_console.py](../src/public_agent/review_console.py)**：新增 `Harness Archive & Model Upgrade` 审批页签，可视化查看新旧模型的能力指纹雷达、每次 RSI 加法/减法 Diff 以及成本/得分变化，一键 Approve / Rollback。
 
 ---
 
@@ -178,4 +178,4 @@ flowchart TD
 
 ---
 
-> **核心结论**：将 **Meta-Harness + DGM 帕累托档案 + Freehand 减法修剪** 融入 `aigc_agent` 后，我们的系统会从“需要工程师手工调 Prompt 和路由表的静态 Agent”，进化为**“每次基模升级只需花 \$1 跑一遍 8 题指纹与减法消融，就能自动卸载旧拐杖、释放新基模全部上限的自进化引擎”**。
+> **核心结论**：将 **Meta-Harness + DGM 帕累托档案 + Freehand 减法修剪** 融入 `public_agent` 后，我们的系统会从“需要工程师手工调 Prompt 和路由表的静态 Agent”，进化为**“每次基模升级只需花 \$1 跑一遍 8 题指纹与减法消融，就能自动卸载旧拐杖、释放新基模全部上限的自进化引擎”**。

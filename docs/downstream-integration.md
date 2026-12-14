@@ -27,9 +27,9 @@
 
 | 需要替换的部分 | 下游接入方法 |
 | --- | --- |
-| 商品输入 | [BatchSKUItem](../src/aigc_agent/batch_runner.py) 接收 SKU、商品 JSON 和主图路径。当前按 [Coupang 商品包](../src/aigc_agent/coupang_pack.py) 读取。其他来源先做适配，语义无法等价映射时停止该任务。 |
-| SOP | [SkillRegistry](../src/aigc_agent/sop/skill_engine.py) 指定独立根目录，目录下按 `<name>/SKILL.md` 组织。通过 `extended.tool_policy` 和 `extended.evaluation_policy` 设置规则。对未匹配品类、重名技能和缺失必需规则做启动前校验。 |
-| 工具和裁判 | [DAGReActOrchestrator](../src/aigc_agent/orchestrator.py) 接收 `tool_registrar`、`judge_registrar`、`text_judge_registrar`、`video_judge_registrar`。注册工具后还需在技能策略授权。对新增工具单独验证输出与副作用。 |
+| 商品输入 | [BatchSKUItem](../src/public_agent/batch_runner.py) 接收 SKU、商品 JSON 和主图路径。当前按 [Coupang 商品包](../src/public_agent/coupang_pack.py) 读取。其他来源先做适配，语义无法等价映射时停止该任务。 |
+| SOP | [SkillRegistry](../src/public_agent/sop/skill_engine.py) 指定独立根目录，目录下按 `<name>/SKILL.md` 组织。通过 `extended.tool_policy` 和 `extended.evaluation_policy` 设置规则。对未匹配品类、重名技能和缺失必需规则做启动前校验。 |
+| 工具和裁判 | [DAGReActOrchestrator](../src/public_agent/orchestrator.py) 接收 `tool_registrar`、`judge_registrar`、`text_judge_registrar`、`video_judge_registrar`。注册工具后还需在技能策略授权。对新增工具单独验证输出与副作用。 |
 | 客户端与状态 | 从应用入口传入 `client`、`memory_store`、`kb_registry`。按需传入 `project_memory`、`harness_archive`、`model_router` 和执行器。 |
 | 运行与交付 | `AsyncBatchRunner(orchestrator=..., output_root=...)` 接受预构建计划。按 `batch_manifest.json` 检查本次每个 SKU 状态，再读取相应的 `orchestrator_result.json`。 |
 
@@ -55,7 +55,7 @@ set -eu
 cd "$CORE"
 export PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 PYTHONDONTWRITEBYTECODE=1
 export PYTHONPATH="$CORE/src"
-python -c 'from pathlib import Path; import aigc_agent as a; p = Path(a.__file__).resolve(); p.relative_to(Path("src").resolve()); print(p)'
+python -c 'from pathlib import Path; import public_agent as a; p = Path(a.__file__).resolve(); p.relative_to(Path("src").resolve()); print(p)'
 python -m pytest -q -p no:cacheprovider "$APP/contracts/v1/test_downstream_contract_v1.py"
 python -m pytest -q -p no:cacheprovider tests
 ```
