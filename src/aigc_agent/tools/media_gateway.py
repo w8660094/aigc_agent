@@ -14,6 +14,7 @@ import httpx
 from pydantic import BaseModel, Field
 
 from ..schemas import ToolExecutorType
+from .model_router import CostAccumulator, ModelCatalogRouter
 
 
 from PIL import Image
@@ -284,6 +285,37 @@ class MediaToolSpec(BaseModel):
     fallback_models: List[str] = Field(default_factory=list)
     endpoint: str = ""
     description: str = ""
+
+
+class ChatJSONDecodeError(json.JSONDecodeError):
+    """The provider completed a request but its assistant output was not JSON."""
+
+    def __init__(self, error: json.JSONDecodeError, result: Dict[str, Any]) -> None:
+        super().__init__(error.msg, error.doc, error.pos)
+        self.model = result.get("model")
+        self.usage = result.get("usage")
+
+
+async def metered_chat_json(
+    client: OpenLuxClient,
+    phase: str,
+    costs: Optional[CostAccumulator],
+    router: Optional[ModelCatalogRouter],
+    **kwargs: Any,
+) -> Tuple[Dict[str, Any], float]:
+    """Account once per returned completion, including failed JSON extraction."""
+    try:
+        result = await client.chat_json(**kwargs)
+    except ChatJSONDecodeError as exc:
+        if costs is not None and isinstance(exc.usage, dict) and exc.usage:
+            costs.record_llm(phase, exc.model or kwargs.get("model") or "", exc.usage, router or ModelCatalogRouter())
+        raise
+    cost = 0.0
+    if costs is not None:
+        cost = costs.record_llm(
+            phase, result.get("model") or kwargs.get("model") or "", result.get("usage") or {}, router or ModelCatalogRouter()
+        )
+    return result, cost
 
 
 class OpenLuxClient:
@@ -608,11 +640,14 @@ class OpenLuxClient:
             extra_body=extra_body,
         )
         tcs = res.get("tool_calls") or []
-        if tcs:
-            raw_args = (tcs[0].get("function") or {}).get("arguments") or "{}"
-            parsed = extract_json_object(raw_args) if isinstance(raw_args, str) else dict(raw_args)
-        else:
-            parsed = extract_json_object(res["content"])
+        try:
+            if tcs:
+                raw_args = (tcs[0].get("function") or {}).get("arguments") or "{}"
+                parsed = extract_json_object(raw_args) if isinstance(raw_args, str) else dict(raw_args)
+            else:
+                parsed = extract_json_object(res["content"])
+        except json.JSONDecodeError as exc:
+            raise ChatJSONDecodeError(exc, res) from exc
         return {
             "model": res["model"],
             "data": parsed,

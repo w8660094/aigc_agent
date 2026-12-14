@@ -4,7 +4,7 @@ import json
 from typing import Any, Dict, List, Optional, Union
 
 from ..kb.store import KnowledgeBaseRegistry
-from ..tools.media_gateway import OpenLuxClient
+from ..tools.media_gateway import OpenLuxClient, metered_chat_json
 from ..tools.model_router import CostAccumulator, ModelCatalogRouter
 from .schemas import (
     CandidateAudienceSegment,
@@ -102,7 +102,8 @@ class UserProfileAgent:
         user_msg = f"{kb_section}USER BEHAVIOR CONTEXT:\n{ctx.model_dump_json(indent=2)}\nSet `user_id` to '{ctx.user_id}'."
 
         try:
-            res = await self.client.chat_json(
+            res, cost = await metered_chat_json(
+                self.client, "user_profile", cost_accumulator, self.model_router,
                 model=self.llm_model,
                 messages=[
                     {"role": "system", "content": sys_prompt},
@@ -110,11 +111,6 @@ class UserProfileAgent:
                 ],
                 temperature=0.1,
             )
-            cost = 0.0
-            if cost_accumulator is not None:
-                cost = cost_accumulator.record_llm(
-                    "user_profile", res["model"], res.get("usage") or {}, self.model_router
-                )
             data = dict(res["data"] or {})
             data["user_id"] = ctx.user_id
             data["model_id"] = str(res.get("model") or "")
@@ -201,7 +197,8 @@ class UserProfileAgent:
         )
 
         try:
-            res = await self.client.chat_json(
+            res, _ = await metered_chat_json(
+                self.client, "personalization_align", cost_accumulator, self.model_router,
                 model=self.llm_model,
                 messages=[
                     {"role": "system", "content": sys_prompt},
@@ -209,10 +206,6 @@ class UserProfileAgent:
                 ],
                 temperature=0.1,
             )
-            if cost_accumulator is not None:
-                cost_accumulator.record_llm(
-                    "personalization_align", res["model"], res.get("usage") or {}, self.model_router
-                )
             data = dict(res["data"] or {})
             data["mode"] = "user_personalized"
             data["user_id"] = user_profile.user_id

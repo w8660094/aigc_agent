@@ -30,6 +30,24 @@ class ModelRouteDecision(BaseModel):
     est_unit_cost_usd: float = 0.0
 
 
+def _token_count(usage: Dict[str, Any], field: str, alias: str) -> int:
+    """Ignore invalid counters independently, without discarding valid siblings."""
+    if isinstance(usage, dict):
+        for key in (field, alias):
+            value = usage.get(key)
+            if isinstance(value, bool):
+                continue
+            if isinstance(value, float) and not value.is_integer():
+                continue
+            try:
+                count = int(value)
+            except (TypeError, ValueError, OverflowError):
+                continue
+            if count > 0:
+                return count
+    return 0
+
+
 class CostAccumulator(BaseModel):
     """Tracks real-time per-step token usage and estimated USD cost across a run or thread."""
 
@@ -48,13 +66,13 @@ class CostAccumulator(BaseModel):
         usage: Dict[str, Any],
         router: "ModelCatalogRouter",
     ) -> float:
-        p_tok = int(usage.get("prompt_tokens") or usage.get("input_tokens") or 0)
-        c_tok = int(usage.get("completion_tokens") or usage.get("output_tokens") or 0)
+        p_tok = _token_count(usage, "prompt_tokens", "input_tokens")
+        c_tok = _token_count(usage, "completion_tokens", "output_tokens")
         cost = router.estimate_llm_cost(model_id, p_tok, c_tok)
         self.llm_calls += 1
         self.total_prompt_tokens += p_tok
         self.total_completion_tokens += c_tok
-        self.total_cost_usd = round(self.total_cost_usd + cost, 6)
+        self.total_cost_usd = round(self.total_cost_usd + cost, 12)
         self.breakdown.append(
             {
                 "kind": "llm",
@@ -62,7 +80,7 @@ class CostAccumulator(BaseModel):
                 "model": model_id,
                 "prompt_tokens": p_tok,
                 "completion_tokens": c_tok,
-                "cost_usd": round(cost, 6),
+                "cost_usd": round(cost, 12),
             }
         )
         return cost
@@ -76,14 +94,14 @@ class CostAccumulator(BaseModel):
     ) -> float:
         cost = router.estimate_image_cost(model_id, count=count)
         self.image_calls += count
-        self.total_cost_usd = round(self.total_cost_usd + cost, 6)
+        self.total_cost_usd = round(self.total_cost_usd + cost, 12)
         self.breakdown.append(
             {
                 "kind": "image",
                 "phase": phase,
                 "model": model_id,
                 "count": count,
-                "cost_usd": round(cost, 6),
+                "cost_usd": round(cost, 12),
             }
         )
         return cost
@@ -97,14 +115,14 @@ class CostAccumulator(BaseModel):
     ) -> float:
         cost = router.estimate_video_cost(model_id, count=count)
         self.video_calls += count
-        self.total_cost_usd = round(self.total_cost_usd + cost, 6)
+        self.total_cost_usd = round(self.total_cost_usd + cost, 12)
         self.breakdown.append(
             {
                 "kind": "video",
                 "phase": phase,
                 "model": model_id,
                 "count": count,
-                "cost_usd": round(cost, 6),
+                "cost_usd": round(cost, 12),
             }
         )
         return cost

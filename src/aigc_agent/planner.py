@@ -6,7 +6,7 @@ from typing import Any, Dict, Iterator, List, Literal, Optional
 
 from pydantic import BaseModel, Field, field_validator
 
-from .tools.media_gateway import OpenLuxClient
+from .tools.media_gateway import OpenLuxClient, metered_chat_json
 from .tools.model_router import CostAccumulator, ModelCatalogRouter
 from .tools.registry import REF_TOKEN_RE, inline_openai_json_schema
 from .memory.store import EpisodicCase, WorkingMemory
@@ -276,7 +276,8 @@ class DynamicTaskPlanner:
                     "parameters": inline_openai_json_schema(plan_schema),
                 },
             }
-            res = await self.client.chat_json(
+            res, _ = await metered_chat_json(
+                self.client, "dynamic_planner", cost_accumulator, model_router,
                 model=self.llm_model,
                 messages=[
                     {"role": "system", "content": sys_prompt},
@@ -287,17 +288,14 @@ class DynamicTaskPlanner:
                 tool_choice={"type": "function", "function": {"name": "submit_execution_plan"}},
             )
         else:
-            res = await self.client.chat_json(
+            res, _ = await metered_chat_json(
+                self.client, "dynamic_planner", cost_accumulator, model_router,
                 model=self.llm_model,
                 messages=[
                     {"role": "system", "content": sys_prompt},
                     {"role": "user", "content": user_msg},
                 ],
                 temperature=0.1,
-            )
-        if cost_accumulator is not None:
-            cost_accumulator.record_llm(
-                "dynamic_planner", res.get("model") or self.llm_model or "", res.get("usage") or {}, model_router or ModelCatalogRouter()
             )
         plan = ExecutionPlan.model_validate(res["data"])
         topological_layers(plan.tasks)
@@ -367,7 +365,8 @@ class ReActDecisionAgent:
                     "parameters": inline_openai_json_schema(decision_schema),
                 },
             }
-            res = await self.client.chat_json(
+            res, _ = await metered_chat_json(
+                self.client, f"react_repair_{task.task_id}", cost_accumulator, model_router,
                 model=self.llm_model,
                 messages=[
                     {"role": "system", "content": sys_prompt},
@@ -378,19 +377,13 @@ class ReActDecisionAgent:
                 tool_choice={"type": "function", "function": {"name": "submit_repair_decision"}},
             )
         else:
-            res = await self.client.chat_json(
+            res, _ = await metered_chat_json(
+                self.client, f"react_repair_{task.task_id}", cost_accumulator, model_router,
                 model=self.llm_model,
                 messages=[
                     {"role": "system", "content": sys_prompt},
                     {"role": "user", "content": obs},
                 ],
                 temperature=0.1,
-            )
-        if cost_accumulator is not None:
-            cost_accumulator.record_llm(
-                f"react_repair_{task.task_id}",
-                res.get("model") or self.llm_model or "",
-                res.get("usage") or {},
-                model_router or ModelCatalogRouter(),
             )
         return ReActRepairDecision.model_validate(res["data"])

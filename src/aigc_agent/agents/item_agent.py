@@ -6,7 +6,7 @@ from typing import Any, Dict, List, Optional
 
 from ..kb.store import KnowledgeBaseRegistry
 from ..schemas import EvidenceFactSheet
-from ..tools.media_gateway import OpenLuxClient, encode_image_data_uri
+from ..tools.media_gateway import OpenLuxClient, encode_image_data_uri, metered_chat_json
 from ..tools.model_router import CostAccumulator, ModelCatalogRouter
 from .schemas import CandidateAudienceSegment, ItemUnderstandingResult
 
@@ -113,7 +113,8 @@ class ItemUnderstandingAgent:
 
         try:
             try:
-                res = await self.client.chat_json(
+                res, cost = await metered_chat_json(
+                    self.client, "item_understanding", cost_accumulator, self.model_router,
                     model=chosen_model,
                     messages=messages,
                     temperature=0.15,
@@ -122,15 +123,11 @@ class ItemUnderstandingAgent:
                 if not use_vision:
                     raise
                 # Graceful fallback for text-only deployments (e.g. internal Qwen 3.5 `cfm` without VLM)
-                res = await self.client.chat_json(
+                res, cost = await metered_chat_json(
+                    self.client, "item_understanding", cost_accumulator, self.model_router,
                     model=self.llm_model,
                     messages=text_only_messages,
                     temperature=0.15,
-                )
-            cost = 0.0
-            if cost_accumulator is not None:
-                cost = cost_accumulator.record_llm(
-                    "item_understanding", res["model"], res.get("usage") or {}, self.model_router
                 )
             data = dict(res["data"] or {})
             data["product_key"] = fact_sheet.product_key

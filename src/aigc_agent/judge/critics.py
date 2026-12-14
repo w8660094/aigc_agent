@@ -5,7 +5,7 @@ import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from ..tools.media_gateway import OpenLuxClient, encode_image_data_uri
+from ..tools.media_gateway import OpenLuxClient, encode_image_data_uri, metered_chat_json
 from ..schemas import CriticIssue, CriticVerdict, EvidenceFactSheet, KoreanAIFieldsOutput
 
 
@@ -183,7 +183,8 @@ async def vlm_semantic_ocr(
         "along with a clear natural-language position description (e.g., 'top-left, line 1').\n"
         'Return strict JSON: {"regions": [{"text": str, "position_description": str}]}'
     )
-    res = await client.chat_json(
+    res, _ = await metered_chat_json(
+        client, "vlm_semantic_ocr", cost_accumulator, model_router,
         model=vlm_model,
         messages=[
             {
@@ -195,10 +196,6 @@ async def vlm_semantic_ocr(
             }
         ],
     )
-    if cost_accumulator is not None and model_router is not None:
-        cost_accumulator.record_llm(
-            "vlm_semantic_ocr", res.get("model") or vlm_model or "", res.get("usage") or {}, model_router
-        )
     data = res["data"] if isinstance(res.get("data"), dict) else {}
     regions = data.get("regions") or []
     return [

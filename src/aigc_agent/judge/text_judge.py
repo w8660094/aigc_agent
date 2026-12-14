@@ -12,7 +12,7 @@ from pydantic import BaseModel, Field
 from .image_judge import PairwiseJudgeResult, _parse_critic_issue_safe
 from .critics import DIM_WEIGHT_RE, HANZI_RE, VOLATILE_NUM_RE
 from .operators import COST_TIER_ORDER, JudgeCostTier, JudgeOperatorOutput, JudgeRole
-from ..tools.media_gateway import OpenLuxClient
+from ..tools.media_gateway import OpenLuxClient, metered_chat_json
 from ..schemas import CriticIssue, CriticVerdict
 from ..sop.spec import TextTaskEvalSpec
 
@@ -779,7 +779,8 @@ class TextAutoJudgeEngine:
             f"{reviews_block}\n\n"
             f"GENERATED OUTPUT TO EVALUATE:\n{json.dumps(ctx.generated_output, ensure_ascii=False, indent=2)}\n"
         )
-        res = await ctx.client.chat_json(
+        res, _ = await metered_chat_json(
+            ctx.client, f"text_judge_{ctx.task_type}", ctx.cost_accumulator, ctx.model_router,
             model=ctx.llm_model,
             messages=[
                 {"role": "system", "content": sys_prompt},
@@ -787,13 +788,6 @@ class TextAutoJudgeEngine:
             ],
             temperature=0.0,
         )
-        if ctx.cost_accumulator is not None and ctx.model_router is not None:
-            ctx.cost_accumulator.record_llm(
-                f"text_judge_{ctx.task_type}",
-                res.get("model") or ctx.llm_model or "",
-                res.get("usage") or {},
-                ctx.model_router,
-            )
         d = res["data"] if isinstance(res.get("data"), dict) else {}
         ctx.shared["judge_model"] = str(res.get("model") or "")
         text_dims = (
