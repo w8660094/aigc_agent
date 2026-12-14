@@ -320,6 +320,8 @@ class UnifiedToolRegistry:
             self._max_parallel_media = policy_max_parallel
         self._media_sem: Optional[asyncio.Semaphore] = None
         self._step_counter = 0
+        self.review_copy_fields: Dict[str, Any] = {}
+        self.approved_copy: Optional[KoreanAIFieldsOutput] = None
 
         self._handlers: Dict[str, ToolHandler] = {}
         self._definitions: Dict[str, ToolDefinition] = {}
@@ -1046,6 +1048,8 @@ class UnifiedToolRegistry:
         }
 
     async def _tool_generate_korean_copy(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        if self.approved_copy is not None:
+            return self._store_korean_copy(self.approved_copy, "human_review", 0.0)
         schema_json = json.dumps(KoreanAIFieldsOutput.model_json_schema(), ensure_ascii=False)
         mem_block = "\n".join(f"- {m}" for m in self.semantic_memories) or "- (none)"
         epi_neg = "\n".join(f"- AVOID: {c.lesson_summary}" for c in self.episodic_cases.get("negative", [])) or "- (none)"
@@ -1085,6 +1089,12 @@ class UnifiedToolRegistry:
         )
         cost = self.costs.record_llm("generate_korean_copy", res["model"], res.get("usage") or {}, self.model_router)
         parsed = KoreanAIFieldsOutput.model_validate(res["data"])
+        if self.review_copy_fields:
+            # Human revisions remain subject to schema validation and the normal copy critic.
+            parsed = KoreanAIFieldsOutput.model_validate({**parsed.model_dump(), **self.review_copy_fields})
+        return self._store_korean_copy(parsed, res["model"], cost)
+
+    def _store_korean_copy(self, parsed: KoreanAIFieldsOutput, model: str, cost: float) -> Dict[str, Any]:
         copy_path = self.output_dir / "copy_fields.json"
         copy_path.write_text(parsed.model_dump_json(indent=2), encoding="utf-8")
         node = LineageNode(
@@ -1092,7 +1102,7 @@ class UnifiedToolRegistry:
             kind="text_json",
             operation_type="generate_korean_copy",
             tool_id="generate_korean_copy",
-            model_id=res["model"],
+            model_id=model,
             parent_one_ids=[self.source_one_id],
             ancestor_one_ids=[self.source_one_id],
             step=self._next_step(),
@@ -1102,7 +1112,7 @@ class UnifiedToolRegistry:
         out = parsed.model_dump()
         out["one_id"] = node.one_id
         out["artifact_path"] = str(copy_path)
-        out["model"] = res["model"]
+        out["model"] = model
         out["cost_usd"] = round(cost, 6)
         self.wm.artifacts["copy_fields"] = {
             "one_id": node.one_id,

@@ -42,9 +42,10 @@ class ThreadAssetRecord(BaseModel):
 class ThreadTurnRecord(BaseModel):
     turn_index: int
     user_prompt: str
-    status: Literal["running", "awaiting_human", "completed", "failed"] = "running"
+    status: Literal["running", "awaiting_human", "incomplete", "completed", "failed"] = "running"
     active_skills: List[str] = Field(default_factory=list)
     plan_summary: str = ""
+    blocked_tasks: Dict[str, List[str]] = Field(default_factory=dict)
     produced_assets: List[ThreadAssetRecord] = Field(default_factory=list)
     ask_human_request: Optional[AskHumanRequest] = None
     human_answers: Optional[Dict[str, str]] = None
@@ -60,7 +61,7 @@ class ThreadSessionState(BaseModel):
     """Persistent multi-turn conversation & asset thread (Lovart /v1/canda/thread parity)."""
 
     thread_id: str = Field(default_factory=lambda: f"thr_{uuid4().hex[:12]}")
-    status: Literal["idle", "running", "awaiting_human", "completed", "failed"] = "idle"
+    status: Literal["idle", "running", "awaiting_human", "incomplete", "completed", "failed"] = "idle"
     product_json_path: Optional[str] = None
     main_image_path: Optional[str] = None
     extra_reference_images: List[Dict[str, str]] = Field(default_factory=list)
@@ -93,8 +94,9 @@ class ThreadSessionState(BaseModel):
         """Compact multi-turn memory block fed into DynamicTaskPlanner on Turn 2+."""
         if not self.turns:
             return ""
+        completed = sum(t.status == "completed" for t in self.turns)
         lines = [
-            f"=== MULTI-TURN THREAD CONTEXT (thread_id={self.thread_id}, completed_turns={len(self.turns)}) ==="
+            f"=== MULTI-TURN THREAD CONTEXT (thread_id={self.thread_id}, completed_turns={completed}) ==="
         ]
         for t in self.turns[-5:]:
             assets_str = ", ".join(
@@ -104,6 +106,8 @@ class ThreadSessionState(BaseModel):
             lines.append(
                 f"- Turn {t.turn_index} [{t.status}]: prompt='{t.user_prompt[:140]}' | assets: {assets_str}"
             )
+            if t.blocked_tasks:
+                lines.append(f"  Unfinished tasks (blocked by): {json.dumps(t.blocked_tasks, ensure_ascii=False)}")
             if t.human_answers:
                 lines.append(f"  Human Clarification Answers: {json.dumps(t.human_answers, ensure_ascii=False)}")
         if self.user_overrides:
