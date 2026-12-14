@@ -173,3 +173,33 @@ def test_completed_dlq_can_resume_after_manual_approval(tmp_path: Path):
     payload.update(needs_human_review=False, human_reviewed=True)
     path.write_text(json.dumps(payload))
     assert asyncio.run(runner.run_batch(items("a")))["skipped_passed"] == 1
+
+
+@pytest.mark.parametrize("fail", [False, True])
+def test_sub_microdollar_costs_survive_sku_settlement(tmp_path, fail):
+    class Tiny:
+        async def execute_complex_prompt(self, cost_accumulator, **kwargs):
+            cost_accumulator.total_cost_usd = 0.0000005
+            if fail:
+                raise RuntimeError("after usage")
+            return {"status": "completed", "needs_human_review": False}
+
+    runner = AsyncBatchRunner(orchestrator=Tiny(), output_root=tmp_path, max_concurrency=1, max_budget_usd=0.000001)
+    result = asyncio.run(runner.run_batch(items("a", "b", "c")))
+    assert result["skipped_budget_cap"] == 1
+    assert result["failed" if fail else "passed"] == 2
+    assert result["total_cost_usd"] == 0.000001
+    assert [record["cost_usd"] for record in result["records"]] == [0.0000005, 0.0000005, 0]
+
+
+def test_active_costs_not_rounded_up_before_admission(tmp_path):
+    class Tiny:
+        async def execute_complex_prompt(self, cost_accumulator, **kwargs):
+            cost_accumulator.total_cost_usd = 0.0000006
+            await asyncio.sleep(0)
+            return {"status": "completed", "needs_human_review": False}
+
+    runner = AsyncBatchRunner(orchestrator=Tiny(), output_root=tmp_path, max_concurrency=2, max_budget_usd=0.000001)
+    result = asyncio.run(runner.run_batch(items("a", "b", "c")))
+    assert result["passed"] == 2 and result["skipped_budget_cap"] == 1
+    assert result["total_cost_usd"] == 0.0000012

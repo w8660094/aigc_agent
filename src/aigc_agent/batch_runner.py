@@ -191,7 +191,7 @@ class AsyncBatchRunner:
                     return {**base, "status": "skipped_passed"}
                 if self.max_budget_usd is not None:
                     recorded = spent_usd + sum(c.total_cost_usd for c in active.values())
-                    budget_halted = round(recorded, 6) >= self.max_budget_usd
+                    budget_halted = round(recorded, 12) >= self.max_budget_usd
                 if budget_halted and not can_resume:
                     return {**base, "status": "skipped_budget_cap"}
                 costs = CostAccumulator()
@@ -249,7 +249,7 @@ class AsyncBatchRunner:
                             "sku_id": item.sku_id,
                             "product_key": res_dict.get("product_key", item.sku_id),
                             "status": "dlq_needs_review" if dlq else "passed",
-                            "cost_usd": round(costs.total_cost_usd, 6),
+                            "cost_usd": round(costs.total_cost_usd, 12),
                             "active_skills": res_dict.get("active_skills") or [],
                             "harness_genome_id": res_dict.get("harness_genome_id"),
                             "min_qc_score": min((float(v.get("score", 0.0)) for v in final_verdicts), default=1.0),
@@ -295,13 +295,13 @@ class AsyncBatchRunner:
                     return {
                         "sku_id": item.sku_id,
                         "status": "failed",
-                        "cost_usd": round(costs.total_cost_usd, 6),
+                        "cost_usd": round(costs.total_cost_usd, 12),
                         "error": f"{type(exc).__name__}: {exc}",
                         "output_dir": str(sku_dir),
                     }
                 finally:
                     del active[sku_dir]
-                    spent_usd = round(spent_usd + costs.total_cost_usd, 6)
+                    spent_usd = round(spent_usd + costs.total_cost_usd, 12)
                     if self.max_budget_usd is not None and spent_usd >= self.max_budget_usd:
                         budget_halted = True
 
@@ -317,7 +317,7 @@ class AsyncBatchRunner:
                 "dlq_needs_review": sum(1 for r in records if r["status"] == "dlq_needs_review"),
                 "skipped_budget_cap": sum(1 for r in records if r["status"] == "skipped_budget_cap"),
                 "failed": sum(1 for r in records if r["status"] == "failed"),
-                "total_cost_usd": round(spent_usd, 6),
+                "total_cost_usd": round(spent_usd, 12),
                 "max_budget_usd": self.max_budget_usd,
                 "budget_halted": budget_halted,
                 "records": records,
