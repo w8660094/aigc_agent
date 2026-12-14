@@ -35,6 +35,7 @@ from ..sop.skill_engine import SkillPolicyGuard, SkillRegistry
 from ..judge.text_judge import PII_EMAIL_RE, PII_PHONE_RE
 from .vector_layout import render_korean_vector_overlay
 from ..judge.video_critic import strip_audio_track
+from .video_jobs import VideoJob, video_meter
 
 
 REF_TOKEN_RE = re.compile(r"\{\{([a-zA-Z0-9_]+)\.([a-zA-Z0-9_]+)\}\}")
@@ -291,6 +292,9 @@ class UnifiedToolRegistry:
         self.policy = policy_guard
         self.wm = working_memory
         self.output_dir = output_dir
+        # A changed plan or a retry suffix must not hide an older, billable job.
+        # Snapshot only previous runs so independent peers in this DAG can run concurrently.
+        self._pending_videos = VideoJob.pending_names(output_dir / "ai_videos")
         self.img_dir = output_dir / "ai_images"
         self.img_dir.mkdir(parents=True, exist_ok=True)
         self.source_image_path = source_image_path
@@ -1758,6 +1762,13 @@ class UnifiedToolRegistry:
         self.wm.add_message("tool", f"preprocess_reviews -> {digest}")
         return out
 
+    async def _request_video(self, task_id: str, **kwargs: Any) -> Dict[str, Any]:
+        token = video_meter.set(lambda model: self.costs.record_video(task_id, model, self.model_router))
+        try:
+            return await self.client.generate_video_with_fallback(**kwargs)
+        finally:
+            video_meter.reset(token)
+
     async def _tool_generate_video(self, params: Dict[str, Any]) -> Dict[str, Any]:
         """Generate an I2V product motion video with automatic silent audio stripping for Coupang autoplay."""
         async with self.media_sem:
@@ -1780,6 +1791,10 @@ class UnifiedToolRegistry:
             video_dir.mkdir(parents=True, exist_ok=True)
             raw_mp4 = video_dir / f"{task_id}{suffix}_raw.mp4"
             final_mp4 = video_dir / f"{task_id}{suffix}_silent.mp4"
+            if self._pending_videos:
+                self._pending_videos.intersection_update(VideoJob.pending_names(video_dir))
+                if self._pending_videos and raw_mp4.name not in self._pending_videos:
+                    raise RuntimeError("Unresolved video task from a previous run; resume or reconcile it first")
 
             prompt = str(params.get("prompt") or "")
             if self.wm.personalization_brief and self.wm.personalization_brief.get("visual_conditioning"):
@@ -1794,7 +1809,8 @@ class UnifiedToolRegistry:
                 quality_tier=self.quality_tier,
                 explicit_model=params.get("model"),
             )
-            gen_res = await self.client.generate_video_with_fallback(
+            gen_res = await self._request_video(
+                task_id,
                 prompt=prompt,
                 start_frame_path=start_frame,
                 output_path=raw_mp4,
@@ -1837,6 +1853,8 @@ class UnifiedToolRegistry:
             )
             self.lineage.append(node)
             self.wm.artifacts[task_id] = {"one_id": node.one_id, "path": str(delivered_path), "model": gen_res["model"]}
+            if "recorded_video_cost" in gen_res and gen_res.get("task_id"):
+                VideoJob(raw_mp4).clear(gen_res["task_id"])
             self.wm.add_message("tool", f"generate_video({task_id}) -> {delivered_path.name} via {gen_res['model']}")
             return {
                 "one_id": node.one_id,
