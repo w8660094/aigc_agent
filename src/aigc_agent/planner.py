@@ -2,13 +2,13 @@ from __future__ import annotations
 
 import json
 from collections import defaultdict, deque
-from typing import Any, Dict, List, Literal, Optional
+from typing import Any, Dict, Iterator, List, Literal, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from .tools.media_gateway import OpenLuxClient
 from .tools.model_router import CostAccumulator, ModelCatalogRouter
-from .tools.registry import inline_openai_json_schema
+from .tools.registry import REF_TOKEN_RE, inline_openai_json_schema
 from .memory.store import EpisodicCase, WorkingMemory
 from .schemas import CriticVerdict, EvidenceFactSheet
 
@@ -34,11 +34,34 @@ class PlanTask(BaseModel):
     is_anchor: bool = False
 
 
+def _template_sources(value: Any) -> Iterator[str]:
+    """Follow the same values and token syntax as resolve_template_refs."""
+    if isinstance(value, str):
+        for match in REF_TOKEN_RE.finditer(value):
+            yield match.group(1)
+    elif isinstance(value, (dict, list)):
+        for item in value.values() if isinstance(value, dict) else value:
+            yield from _template_sources(item)
+
+
 class ExecutionPlan(BaseModel):
     plan_summary: str
     uses_shared_anchor: bool = False
     reasoning: str = ""
     tasks: List[PlanTask] = Field(min_length=1)
+
+    @field_validator("tasks")
+    @classmethod
+    def _include_template_dependencies(cls, tasks: List[PlanTask]) -> List[PlanTask]:
+        normalized = []
+        for task in tasks:
+            sources = dict.fromkeys(_template_sources(task.params))
+            missing = [tid for tid in sources if tid not in task.depends_on]
+            if missing:
+                # The orchestrator uses the last explicit dependency as lineage parent.
+                task = task.model_copy(update={"depends_on": missing + task.depends_on})
+            normalized.append(task)
+        return normalized
 
 
 class ReActRepairDecision(BaseModel):
