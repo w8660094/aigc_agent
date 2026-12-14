@@ -301,12 +301,15 @@ class HarnessArchive:
         self.fingerprints_dir.mkdir(parents=True, exist_ok=True)
 
     def ensure_baseline(self) -> HarnessGenome:
-        if not list(self.genomes_dir.glob("*.json")):
-            base = default_baseline_genome()
+        active = self.get_active_genome("default")
+        if active is not None:
+            return active
+        if self._load_bindings().get("default"):
+            raise ValueError("The bound default genome is missing.")
+        base = default_baseline_genome()
+        if not self._genome_path(base.genome_id).exists():
             self.save_genome(base)
-            self.bind_active_genome("default", base.genome_id)
-            return base
-        return self.get_active_genome("default") or self.list_genomes()[0]
+        return self.bind_active_genome("default", base.genome_id)
 
     def _genome_path(self, genome_id: str) -> Path:
         gid = (genome_id or "").strip()
@@ -348,9 +351,19 @@ class HarnessArchive:
     def _save_bindings(self, bindings: Dict[str, List[str]]) -> None:
         self.bindings_path.write_text(json.dumps(bindings, ensure_ascii=False, indent=2), encoding="utf-8")
 
+    @staticmethod
+    def _check_activation(genome: HarnessGenome) -> None:
+        if genome.status == "rejected":
+            raise ValueError(f"Cannot activate rejected genome '{genome.genome_id}'.")
+        if genome.compliance_pass_rate != 1.0:
+            raise ValueError(
+                f"Cannot activate '{genome.genome_id}': compliance_pass_rate={genome.compliance_pass_rate}"
+            )
+
     def bind_active_genome(self, model_key: str, genome_id: str) -> HarnessGenome:
         """Promote genome_id to active for model_key (preserving binding history stack for instant rollback)."""
         genome = self.load_genome(genome_id)
+        self._check_activation(genome)
         bindings = self._load_bindings()
         hist = bindings.get(model_key) or []
         if hist and hist[-1] != genome_id:
@@ -378,16 +391,12 @@ class HarnessArchive:
 
     def approve_genome(self, genome_id: str, model_key: Optional[str] = None) -> HarnessGenome:
         genome = self.load_genome(genome_id)
-        if genome.compliance_pass_rate < 1.0:
-            raise ValueError(
-                f"Refusing to approve genome '{genome_id}': compliance_pass_rate={genome.compliance_pass_rate} < 1.0"
-            )
         target_key = model_key or genome.model_binding_key or "default"
         return self.bind_active_genome(target_key, genome_id)
 
     def reject_genome(self, genome_id: str, reason: str = "") -> HarnessGenome:
         genome = self.load_genome(genome_id)
-        if genome.status == "active":
+        if genome.status == "active" or any(h and h[-1] == genome_id for h in self._load_bindings().values()):
             raise ValueError(f"Cannot reject active genome '{genome_id}'; roll it back first.")
         genome.status = "rejected"
         if reason:
@@ -403,32 +412,33 @@ class HarnessArchive:
         """
         bindings = self._load_bindings()
         hist = bindings.get(model_key) or []
-        if len(hist) < 2:
-            if model_key != "default" and len(hist) == 1:
-                cur_id = hist.pop()
-                bindings.pop(model_key, None)
-                self._save_bindings(bindings)
-                try:
-                    cur = self.load_genome(cur_id)
-                    cur.status = "archived"
-                    self.save_genome(cur)
-                except KeyError:
-                    pass
-                return self.get_active_genome("default") or self.ensure_baseline()
+        if not hist or (model_key == "default" and len(hist) == 1):
             raise ValueError(f"No previous genome to roll back to for model_key='{model_key}'")
-        cur_id = hist.pop()
-        prev_id = hist[-1]
-        bindings[model_key] = hist
+
+        # Resolve and validate the destination before changing any live binding.
+        cur_id = hist[-1]
+        if len(hist) == 1:
+            prev = self.ensure_baseline()
+            bindings = self._load_bindings()  # ensure_baseline may have created the default
+            bindings.pop(model_key)
+        else:
+            try:
+                prev = self.load_genome(hist[-2])
+            except KeyError as exc:
+                raise ValueError(f"Missing rollback genome '{hist[-2]}'") from exc
+            bindings[model_key] = hist[:-1]
+        self._check_activation(prev)
         self._save_bindings(bindings)
 
-        try:
-            cur = self.load_genome(cur_id)
-            cur.status = "archived"
-            self.save_genome(cur)
-        except KeyError:
-            pass
+        if not any(h and h[-1] == cur_id for h in bindings.values()):
+            try:
+                cur = self.load_genome(cur_id)
+            except KeyError:
+                pass
+            else:
+                cur.status = "archived"
+                self.save_genome(cur)
 
-        prev = self.load_genome(prev_id)
         prev.status = "active"
         self.save_genome(prev)
         return prev
