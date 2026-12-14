@@ -68,6 +68,25 @@ def _has_media_file(path: Optional[str | Path]) -> bool:
         return False
 
 
+def _judge_sourceless_anchor(path: Path, expected_ar: str) -> CriticVerdict:
+    """A generated anchor has no external reference, so local checks are mandatory."""
+    ar_ok, width, height, variance_ok = check_aspect_ratio_strict(path, expected_ar)
+    if not width or not height:
+        code, reason = "MEDIA_FILE_UNAVAILABLE", "Anchor is unreadable."
+    elif width < 256 or height < 256:
+        code, reason = "CORRUPT_OR_BLANK_IMAGE", f"Anchor is too small ({width}x{height})."
+    elif not ar_ok:
+        code, reason = "ASPECT_RATIO_MISMATCH", f"Expected {expected_ar}, got {width}x{height}."
+    elif not variance_ok:
+        code, reason = "LOW_PIXEL_VARIANCE", "Anchor may be blank."
+    else:
+        return CriticVerdict(target="image", passed=True, score=0.95)
+    return CriticVerdict(
+        target="image", passed=False, score=0.0,
+        issues=[CriticIssue(code=code, field="path", message=reason)],
+    )
+
+
 class DAGReActOrchestrator:
     """Lovart 2.0-Grade Dynamic Multi-Step DAG + Autonomous ReAct + P0/P1 Orchestrator.
 
@@ -678,6 +697,7 @@ class DAGReActOrchestrator:
                 # --- Automatic Verification per Tool Type ---
                 verdict: Optional[CriticVerdict] = None
                 unavailable_field = None
+                sourceless_anchor = False
                 if cur_tool == "generate_korean_copy":
                     parsed = KoreanAIFieldsOutput.model_validate(
                         {
@@ -788,17 +808,15 @@ class DAGReActOrchestrator:
                             ]
                         exp_lines = [x.strip() for x in exp_lines if x and x.strip()]
 
-                        # For Stage-1 pure T2I anchor itself, skip reference-vs-self comparison if no source photo existed
+                        archetype = self._infer_task_archetype(task, cur_params)
+                        sop_visual_spec = skill_bundle.merged_evaluation_policy.resolve_visual_spec(archetype)
+                        expected_ar = str(
+                            cur_params.get("aspect_ratio") or sop_visual_spec.required_aspect_ratio or effective_default_ar
+                        )
                         if task.is_anchor and ref_img_path is None:
-                            # No source for comparison, but never promote an unreadable image.
-                            _, width, height, _ = check_aspect_ratio_strict(Path(img_path), effective_default_ar)
-                            if not width or not height:
-                                unavailable_field = "path"
-                            else:
-                                verdict = CriticVerdict(target="image", passed=True, score=0.95)
+                            sourceless_anchor = True
+                            verdict = _judge_sourceless_anchor(Path(img_path), expected_ar)
                         else:
-                            archetype = self._infer_task_archetype(task, cur_params)
-                            sop_visual_spec = skill_bundle.merged_evaluation_policy.resolve_visual_spec(archetype)
                             is_textless_mode = task.typography_mode == "none"
                             forbid_text_flag = is_textless_mode or (
                                 task.typography_mode == "track_a_vector" and cur_tool == "generate_image"
@@ -813,11 +831,7 @@ class DAGReActOrchestrator:
                                 generated_image_path=img_path,
                                 fact_sheet=fact_sheet,
                                 archetype=archetype,
-                                expected_aspect_ratio=(
-                                    str(cur_params["aspect_ratio"])
-                                    if cur_params.get("aspect_ratio")
-                                    else (sop_visual_spec.required_aspect_ratio or effective_default_ar)
-                                ),
+                                expected_aspect_ratio=expected_ar,
                                 expected_lines=exp_lines,
                                 forbid_text=forbid_text_flag,
                                 run_ocr_gate=should_ocr,
@@ -881,8 +895,8 @@ class DAGReActOrchestrator:
                         anchor_img_path = Path(result["path"])
                     break
 
-                if unavailable_field:
-                    # A prompt repair cannot restore a missing local file.
+                if unavailable_field or sourceless_anchor:
+                    # Do not regenerate or publish an unusable reference automatically.
                     needs_human_review = True
                     break
 

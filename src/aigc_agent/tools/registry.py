@@ -1776,8 +1776,10 @@ class UnifiedToolRegistry:
                 duration_sec=duration_sec,
                 size=size,
             )
-            # The model call has completed even if local audio stripping fails.
-            cost = self.costs.record_video(task_id, gen_res["model"], self.model_router)
+            # Older clients return only the model. Charge them before postprocessing.
+            cost = gen_res.get("recorded_video_cost")
+            if cost is None:
+                cost = self.costs.record_video(task_id, gen_res["model"], self.model_router)
             actual_path = Path(gen_res.get("output_path") or raw_mp4)
             if silent and actual_path.exists():
                 strip_audio_track(actual_path, final_mp4)
