@@ -1209,7 +1209,7 @@ class ThreadOrchestrator:
                 enable_item_understanding=enable_item_understanding,
                 enable_user_profiling=enable_user_profiling,
                 project_ids=state.project_ids or None,
-                write_project_ids=state.write_project_ids if state.write_project_ids else write_project_ids,
+                write_project_ids=state.write_project_ids,
                 auto_write_project_lesson=auto_write_project_lesson,
             )
         except Exception as exc:

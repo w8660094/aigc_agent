@@ -204,6 +204,8 @@ class KnowledgeBaseRegistry:
         for doc in self._docs.values():
             if namespace and doc.namespace != namespace:
                 continue
+            if agent_role and doc.applies_to_agents and agent_role not in doc.applies_to_agents:
+                continue
             score = 0.0
             matched: List[str] = []
 
@@ -219,14 +221,10 @@ class KnowledgeBaseRegistry:
             score += len(title_hits) * 2.5 + len(body_hits) * 0.8
             matched.extend(title_hits[:5] + body_hits[:5])
 
-            if agent_role and doc.applies_to_agents:
-                if agent_role in doc.applies_to_agents:
-                    score += 1.5
-                elif not q_tokens:
-                    continue
-
-            # If query is empty but agent_role matched, still surface role-assigned knowledge!
-            if score > 0.0 or (not q_tokens and agent_role and agent_role in doc.applies_to_agents):
+            # A role match also surfaces assigned knowledge for an empty query.
+            if agent_role and agent_role in doc.applies_to_agents:
+                score += 1.5
+            if score > 0.0:
                 scored.append((round(score, 3), doc, list(dict.fromkeys(matched))[:8]))
 
         scored.sort(key=lambda kv: (-kv[0], kv[1].doc_id))
