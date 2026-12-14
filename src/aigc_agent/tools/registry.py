@@ -1802,6 +1802,10 @@ class UnifiedToolRegistry:
                 duration_sec=duration_sec,
                 size=size,
             )
+            # Older clients return only the model. Charge them before postprocessing.
+            cost = gen_res.get("recorded_video_cost")
+            if cost is None:
+                cost = self.costs.record_video(task_id, gen_res["model"], self.model_router)
             actual_path = Path(gen_res.get("output_path") or raw_mp4)
             if silent and actual_path.exists():
                 strip_audio_track(actual_path, final_mp4)
@@ -1809,7 +1813,6 @@ class UnifiedToolRegistry:
             else:
                 delivered_path = actual_path
 
-            cost = self.costs.record_video(task_id, gen_res["model"], self.model_router)
             parent_id = str(params.get("_parent_one_id") or self.source_one_id)
             node = LineageNode(
                 sku_key=self.wm.fact_sheet.product_key,
@@ -1838,6 +1841,7 @@ class UnifiedToolRegistry:
                 "one_id": node.one_id,
                 "path": str(delivered_path),
                 "raw_path": str(actual_path),
+                "start_frame_path": str(start_frame),
                 "model": gen_res["model"],
                 "duration_sec": duration_sec,
                 "silent": silent,
