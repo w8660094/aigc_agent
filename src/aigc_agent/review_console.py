@@ -1,12 +1,15 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+from collections import Counter
+from contextlib import asynccontextmanager
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import Any, Dict, List, Optional
 
-from contextlib import asynccontextmanager
+import aiosqlite
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 from pydantic import BaseModel, Field
@@ -21,10 +24,14 @@ from .sop.skill_evolver import SkillSelfEvolver
 from .tools.vector_layout import render_korean_vector_overlay
 
 
-_VECTOR_PREVIEW = "human_vector_rerender.png"
+_PREVIEWS = {
+    "ai_fields.json": "human_vector_rerender.png",
+    "orchestrator_result.json": "human_vector_rerender_dag.png",
+}
 
 
 class HumanReviewUpdateRequest(BaseModel):
+    revision: Optional[str] = None
     ai_title_ko: Optional[str] = None
     ai_title_zh: Optional[str] = None
     ai_summary_ko: Optional[str] = None
@@ -40,6 +47,7 @@ class HumanReviewUpdateRequest(BaseModel):
 
 
 class VectorRerenderRequest(BaseModel):
+    revision: Optional[str] = None
     base_image_rel: Optional[str] = None
     headline_ko: str
     subheadline_ko: str
@@ -80,18 +88,56 @@ class ProjectMemoryArchiveRequest(BaseModel):
     actor: str = "human_console"
 
 
-def _discover_run_dirs(outputs_roots: List[Path]) -> Dict[str, Path]:
-    found: Dict[str, Path] = {}
-    for root in outputs_roots:
-        if not root.exists():
-            continue
-        for marker in sorted(root.rglob("*.json")):
-            if marker.name in ("ai_fields.json", "orchestrator_result.json"):
-                run_dir = marker.parent
-                run_id = run_dir.name
-                if run_id not in found:
-                    found[run_id] = run_dir
+def _discover_checkpoints(outputs_roots: List[Path]) -> Dict[str, Path]:
+    # Overlapping roots may point to the same checkpoint. A directory may also
+    # contain two different checkpoints, one for each engine.
+    paths = dict.fromkeys(
+        marker.resolve()
+        for root in outputs_roots
+        for marker in sorted(root.rglob("*.json"))
+        if marker.name in _PREVIEWS and marker.is_file() and not marker.is_symlink()
+    )
+    counts = Counter(path.parent.name for path in paths)
+    found = {}
+    for path in paths:
+        name = path.parent.name
+        # Keep existing simple URLs. Reserve "~" for path-specific IDs so that
+        # a newly discovered run can never take another run's generated ID.
+        run_id = name
+        if counts[name] > 1 or name.startswith("~") or any(c in name for c in "#?%"):
+            run_id = "~" + hashlib.sha256(os.fsencode(path)).hexdigest()
+        found[run_id] = path
     return found
+
+
+def _checkpoint_for(outputs_roots: List[Path], run_id: str) -> Path:
+    checkpoints = _discover_checkpoints(outputs_roots)
+    if run_id in checkpoints:
+        return checkpoints[run_id]
+    matches = [path for path in checkpoints.values() if path.parent.name == run_id]
+    if len(matches) == 1:
+        return matches[0]
+    if matches:
+        raise HTTPException(status_code=409, detail="任务名称不唯一，请刷新并选择具体任务")
+    raise HTTPException(status_code=404, detail="SKU run not found")
+
+
+def _read_checkpoint(path: Path, expected: Optional[str] = None) -> tuple[Dict[str, Any], str]:
+    try:
+        content = path.read_bytes()
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="SKU run not found") from exc
+    payload = json.loads(content)
+    digest = hashlib.sha256(os.fsencode(path) + b"\0" + content)
+    if path.name == "orchestrator_result.json" and (_dag_copy_output(payload) or {}).get("artifact_path"):
+        # The linked copy may have changed independently of the checkpoint.
+        artifact = path.with_name("copy_fields.json")
+        if not artifact.is_symlink() and artifact.is_file():
+            digest.update(b"\0" + artifact.read_bytes())
+    revision = digest.hexdigest()
+    if expected is not None and expected != revision:
+        raise HTTPException(status_code=409, detail="任务已变更，请刷新后核对最新内容再提交")
+    return payload, revision
 
 
 def _review_blocked_reason(checkpoint: Path, payload: Dict[str, Any]) -> str:
@@ -153,21 +199,16 @@ def _update_dag_copy(checkpoint: Path, payload: Dict[str, Any], changes: Dict[st
     output.update(changes)
 
 
-def _load_sku_summary(run_id: str, run_dir: Path) -> Dict[str, Any]:
-    ai_file = run_dir / "ai_fields.json"
-    orch_file = run_dir / "orchestrator_result.json"
+def _load_sku_summary(run_id: str, checkpoint: Path) -> Dict[str, Any]:
+    run_dir = checkpoint.parent
     ev_file = run_dir / "evidence_fact_sheet.json"
-
-    data: Dict[str, Any] = {}
+    preview = _PREVIEWS[checkpoint.name]
+    data, revision = _read_checkpoint(checkpoint)
+    blocked_reason = _review_blocked_reason(checkpoint, data)
     source_kind = "runtime"
-    blocked_reason = ""
-    if ai_file.exists():
-        data = json.loads(ai_file.read_text(encoding="utf-8"))
-        blocked_reason = _review_blocked_reason(ai_file, data)
-    elif orch_file.exists():
+    if checkpoint.name == "orchestrator_result.json":
         source_kind = "orchestrator"
-        raw = json.loads(orch_file.read_text(encoding="utf-8"))
-        blocked_reason = _review_blocked_reason(orch_file, raw)
+        raw = data
         copy_out = _dag_copy_output(raw) or {}
         imgs = []
         for tid, out in (raw.get("task_outputs") or {}).items():
@@ -183,7 +224,7 @@ def _load_sku_summary(run_id: str, run_dir: Path) -> Dict[str, Any]:
                     }
                 )
         data = {
-            "product_key": raw.get("product_key", run_id),
+            "product_key": raw.get("product_key", run_dir.name),
             "skill_used": raw.get("skill_used", ""),
             "active_skills": raw.get("active_skills") or ([raw.get("skill_used")] if raw.get("skill_used") else []),
             "skill_routing": raw.get("skill_routing") or {},
@@ -218,13 +259,15 @@ def _load_sku_summary(run_id: str, run_dir: Path) -> Dict[str, Any]:
     img_dir = run_dir / "ai_images"
     if img_dir.exists():
         for f in sorted(img_dir.glob("*.png")):
-            if f.name != _VECTOR_PREVIEW:
+            if f.name not in _PREVIEWS.values():
                 raw_candidates.append(f"ai_images/{f.name}")
 
     return {
         "run_id": run_id,
+        "run_name": run_dir.name,
+        "revision": revision,
         "source_kind": source_kind,
-        "product_key": data.get("product_key", run_id),
+        "product_key": data.get("product_key", run_dir.name),
         "skill_used": data.get("skill_used", ""),
         "active_skills": data.get("active_skills") or ([data.get("skill_used")] if data.get("skill_used") else []),
         "skill_routing": data.get("skill_routing") or {},
@@ -238,7 +281,7 @@ def _load_sku_summary(run_id: str, run_dir: Path) -> Dict[str, Any]:
         "ai_images": images_out,
         "raw_image_candidates": raw_candidates,
         "vector_preview_url": (
-            f"/api/skus/{run_id}/asset/ai_images/{_VECTOR_PREVIEW}" if (img_dir / _VECTOR_PREVIEW).is_file() else None
+            f"/api/skus/{run_id}/asset/ai_images/{preview}" if (img_dir / preview).is_file() else None
         ),
         "critic_summary": data.get("critic_summary") or [],
         "missing_fields": (evidence.get("forbidden_claims") or {}).get("missing_fields", []),
@@ -461,9 +504,11 @@ async function loadData() {
       <div><strong>${escapeHtml(im.role)}</strong></div>
       <div class="muted">${escapeHtml(im.model)} · QC ${im.qc_passed?'✅':'❌'} ${escapeHtml(im.qc_score)}</div>
     </div>`).join('');
-    return `<div class="card" id="card-${escapeAttr(s.run_id)}">
+    return `<div class="card" id="card-${escapeAttr(s.run_id)}" data-revision="${escapeAttr(s.revision)}">
       <div class="row">
-        <div><strong>${escapeHtml(s.run_id)}</strong> <span class="muted">(${escapeHtml(s.product_key)})</span></div>
+        <div><strong>${escapeHtml(s.run_name)}</strong> <span class="muted">(${escapeHtml(s.product_key)} · ${escapeHtml(s.source_kind)})</span>
+          ${s.run_id !== s.run_name ? '<div class="muted">' + escapeHtml(s.output_dir) + '</div>' : ''}
+        </div>
         <div class="row">
           <span class="badge info">${escapeHtml(s.skill_used || 'unknown')}</span>
           <span class="badge ${s.needs_human_review ? 'dlq' : 'ok'}">${s.needs_human_review ? 'DLQ 待审校' : '已通过'}</span>
@@ -492,8 +537,8 @@ async function loadData() {
         <input style="flex:1" id="evolve-key-${escapeAttr(s.run_id)}" placeholder="可选: 上报 L4 自进化模式键，如 HUMAN_BANNED_TERM:최고급" />
       </div>
       <div class="row">
-        <button class="btn ok" ${s.review_blocked_reason ? 'disabled' : ''} onclick="saveSku('${escapeAttr(s.run_id)}')">保存修改并标记验收</button>
-        <button class="btn secondary" onclick="rerenderVector('${escapeAttr(s.run_id)}')">一键 Track A 矢量重排 (0成本)</button>
+        <button class="btn ok" ${s.review_blocked_reason ? 'disabled' : ''} data-run="${escapeAttr(s.run_id)}" onclick="saveSku(this.dataset.run)">保存修改并标记验收</button>
+        <button class="btn secondary" data-run="${escapeAttr(s.run_id)}" onclick="rerenderVector(this.dataset.run)">一键 Track A 矢量重排 (0成本)</button>
       </div>
     </div>`;
   }).join('') + '</div>';
@@ -508,6 +553,7 @@ function switchTab(t, el){
 }
 async function saveSku(runId){
   const body = {
+    revision: document.getElementById('card-'+runId).dataset.revision,
     ai_title_ko: document.getElementById('title-ko-'+runId).value,
     ai_title_zh: document.getElementById('title-zh-'+runId).value,
     ai_summary_ko: document.getElementById('sum-ko-'+runId).value,
@@ -522,6 +568,7 @@ async function saveSku(runId){
 }
 async function rerenderVector(runId){
   const body = {
+    revision: document.getElementById('card-'+runId).dataset.revision,
     headline_ko: document.getElementById('hero-h-'+runId).value,
     subheadline_ko: document.getElementById('hero-s-'+runId).value,
     position: 'auto',
@@ -639,8 +686,8 @@ def create_review_app(
 
     @app.get("/api/skus")
     async def list_skus(filter: str = "all") -> Dict[str, Any]:
-        run_dirs = _discover_run_dirs(outputs_roots)
-        skus = [_load_sku_summary(rid, rdir) for rid, rdir in run_dirs.items()]
+        checkpoints = _discover_checkpoints(outputs_roots)
+        skus = [_load_sku_summary(rid, path) for rid, path in checkpoints.items()]
         if filter == "dlq":
             skus = [s for s in skus if s["needs_human_review"]]
         elif filter == "passed":
@@ -649,10 +696,7 @@ def create_review_app(
 
     @app.get("/api/skus/{run_id}/asset/{rel_path:path}")
     async def get_asset(run_id: str, rel_path: str) -> FileResponse:
-        run_dirs = _discover_run_dirs(outputs_roots)
-        if run_id not in run_dirs:
-            raise HTTPException(status_code=404, detail="SKU run not found")
-        base_dir = run_dirs[run_id].resolve()
+        base_dir = _checkpoint_for(outputs_roots, run_id).parent
         target = (base_dir / rel_path).resolve()
         try:
             contained = os.path.commonpath([str(base_dir), str(target)]) == str(base_dir)
@@ -664,39 +708,33 @@ def create_review_app(
 
     @app.post("/api/skus/{run_id}/review")
     async def save_review(run_id: str, req: HumanReviewUpdateRequest) -> Dict[str, Any]:
-        run_dirs = _discover_run_dirs(outputs_roots)
-        if run_id not in run_dirs:
-            raise HTTPException(status_code=404, detail="SKU run not found")
-        run_dir = run_dirs[run_id]
-        ai_file = run_dir / "ai_fields.json"
-        orch_file = run_dir / "orchestrator_result.json"
+        target_file = _checkpoint_for(outputs_roots, run_id)
+        # Serialize the read/check/replace sequence across console workers using
+        # the same SQLite store. Release before recording the evolution signal.
+        async with aiosqlite.connect(memory_store.db_path) as db:
+            await db.execute("BEGIN IMMEDIATE")
+            payload, _ = _read_checkpoint(target_file, req.revision)
+            blocked_reason = _review_blocked_reason(target_file, payload)
+            if blocked_reason:
+                raise HTTPException(status_code=409, detail=blocked_reason)
 
-        target_file = ai_file if ai_file.exists() else orch_file
-        if not target_file.exists():
-            raise HTTPException(status_code=404, detail="No JSON output found for SKU")
+            changes = {k: v for k, v in req.model_dump(exclude_none=True).items() if k.startswith("ai_")}
+            if target_file.name == "orchestrator_result.json":
+                _update_dag_copy(target_file, payload, changes)
+            elif changes:
+                payload.setdefault("ai_text_fields", {}).update(changes)
 
-        payload = json.loads(target_file.read_text(encoding="utf-8"))
-        blocked_reason = _review_blocked_reason(target_file, payload)
-        if blocked_reason:
-            raise HTTPException(status_code=409, detail=blocked_reason)
+            payload["needs_human_review"] = not req.mark_approved
+            payload["human_reviewed"] = req.mark_approved
+            if "review_note" in req.model_fields_set:
+                payload["review_note"] = req.review_note
 
-        changes = {k: v for k, v in req.model_dump(exclude_none=True).items() if k.startswith("ai_")}
-        if target_file == orch_file:
-            _update_dag_copy(target_file, payload, changes)
-        elif changes:
-            payload.setdefault("ai_text_fields", {}).update(changes)
-
-        payload["needs_human_review"] = not req.mark_approved
-        payload["human_reviewed"] = req.mark_approved
-        if "review_note" in req.model_fields_set:
-            payload["review_note"] = req.review_note
-
-        _replace_json(target_file, payload)
+            _replace_json(target_file, payload)
 
         signal_count = 0
         if req.evolve_pattern_key:
             skill_name = payload.get("skill_used") or "kr-coupang-hair-accessories"
-            sku_key = payload.get("product_key") or run_id
+            sku_key = payload.get("product_key") or target_file.parent.name
             signal_count = await memory_store.record_evolve_signal(
                 skill_name=skill_name,
                 pattern_key=req.evolve_pattern_key,
@@ -708,10 +746,10 @@ def create_review_app(
 
     @app.post("/api/skus/{run_id}/vector-rerender")
     async def vector_rerender(run_id: str, req: VectorRerenderRequest) -> Dict[str, Any]:
-        run_dirs = _discover_run_dirs(outputs_roots)
-        if run_id not in run_dirs:
-            raise HTTPException(status_code=404, detail="SKU run not found")
-        run_dir = run_dirs[run_id]
+        checkpoint = _checkpoint_for(outputs_roots, run_id)
+        _read_checkpoint(checkpoint, req.revision)
+        run_dir = checkpoint.parent
+        preview = _PREVIEWS[checkpoint.name]
         img_dir = run_dir / "ai_images"
         base_path: Optional[Path] = None
         if req.base_image_rel:
@@ -730,15 +768,15 @@ def create_review_app(
                     base_path = img_dir / cand
                     break
             if base_path is None and img_dir.exists():
-                pngs = sorted(p for p in img_dir.glob("*.png") if p.name != _VECTOR_PREVIEW)
+                pngs = sorted(p for p in img_dir.glob("*.png") if p.name not in _PREVIEWS.values())
                 if pngs:
                     base_path = pngs[0]
 
         if not base_path or not base_path.is_file():
             raise HTTPException(status_code=400, detail="No base PNG image available for vector re-render")
 
-        out_path = img_dir / _VECTOR_PREVIEW
-        if base_path.resolve() == out_path.resolve():
+        out_path = img_dir / preview
+        if base_path.resolve().name in _PREVIEWS.values():
             raise HTTPException(status_code=400, detail="请选择原始底图")
         res = render_korean_vector_overlay(
             base_image_path=base_path,
@@ -747,7 +785,7 @@ def create_review_app(
             subheadline_ko=req.subheadline_ko,
             position=req.position,
         )
-        return {"status": "rendered", "vector_preview_url": f"/api/skus/{run_id}/asset/ai_images/{_VECTOR_PREVIEW}", **res}
+        return {"status": "rendered", "vector_preview_url": f"/api/skus/{run_id}/asset/ai_images/{preview}", **res}
 
     @app.get("/api/skills/proposals")
     async def list_proposals(status: Optional[str] = None) -> Dict[str, Any]:
