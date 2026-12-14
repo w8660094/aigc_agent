@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from typing import Any, Dict, List, Optional
 
 from contextlib import asynccontextmanager
@@ -18,6 +19,9 @@ from .memory.session import ThreadSessionStore
 from .sop.skill_engine import SkillRegistry
 from .sop.skill_evolver import SkillSelfEvolver
 from .tools.vector_layout import render_korean_vector_overlay
+
+
+_VECTOR_PREVIEW = "human_vector_rerender.png"
 
 
 class HumanReviewUpdateRequest(BaseModel):
@@ -90,6 +94,65 @@ def _discover_run_dirs(outputs_roots: List[Path]) -> Dict[str, Path]:
     return found
 
 
+def _review_blocked_reason(checkpoint: Path, payload: Dict[str, Any]) -> str:
+    if checkpoint.with_name(f".{checkpoint.name}.pending").exists():
+        return "批处理尚未成功结束，请先完成或重试该任务"
+    if checkpoint.name == "orchestrator_result.json" and payload.get("status") != "completed":
+        return "DAG 尚未完成，请先恢复或重试该任务"
+    return ""
+
+
+def _dag_copy_output(payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    outputs = payload.get("task_outputs") or {}
+    tasks = (payload.get("plan") or {}).get("tasks") or []
+    copy_ids = [t["task_id"] for t in tasks if t.get("tool_name") == "generate_korean_copy"]
+    if len(copy_ids) > 1:
+        return None
+    output = outputs.get(copy_ids[0] if copy_ids else "copy_fields")
+    return output if isinstance(output, dict) else None
+
+
+def _replace_json(path: Path, data: Dict[str, Any]) -> None:
+    with NamedTemporaryFile(dir=path.parent, delete=False) as tmp:
+        staged = Path(tmp.name)
+    try:
+        staged.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        staged.chmod(path.stat().st_mode)
+        staged.replace(path)
+    finally:
+        staged.unlink(missing_ok=True)
+
+
+def _update_dag_copy(checkpoint: Path, payload: Dict[str, Any], changes: Dict[str, Any]) -> None:
+    output = _dag_copy_output(payload)
+    if output is None:
+        # The console also sends empty input values for image-only plans.
+        if any(changes.values()):
+            raise HTTPException(status_code=409, detail="无法确定唯一的文案任务")
+        return
+
+    if output.get("artifact_path"):
+        artifact = checkpoint.with_name("copy_fields.json")
+        if artifact.is_symlink() or Path(output["artifact_path"]).resolve() != artifact.resolve():
+            raise HTTPException(status_code=409, detail="文案文件与当前任务不匹配")
+        try:
+            fields = json.loads(artifact.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            raise HTTPException(status_code=409, detail="无法读取文案文件") from exc
+        if not isinstance(fields, dict):
+            raise HTTPException(status_code=409, detail="文案文件格式错误")
+        for key, value in output.items():
+            if key.startswith("ai_") and key not in changes and fields.get(key) != value:
+                raise HTTPException(status_code=409, detail="文案文件与任务记录不一致，请核对后重新提交")
+        if any(fields.get(k) != v for k, v in changes.items()):
+            # Revoke the old approval before changing the artifact. Only the final
+            # checkpoint write may make the new copy eligible for batch skipping.
+            if payload.get("needs_human_review") is False:
+                _replace_json(checkpoint, {**payload, "needs_human_review": True, "human_reviewed": False})
+            _replace_json(artifact, {**fields, **changes})
+    output.update(changes)
+
+
 def _load_sku_summary(run_id: str, run_dir: Path) -> Dict[str, Any]:
     ai_file = run_dir / "ai_fields.json"
     orch_file = run_dir / "orchestrator_result.json"
@@ -97,12 +160,15 @@ def _load_sku_summary(run_id: str, run_dir: Path) -> Dict[str, Any]:
 
     data: Dict[str, Any] = {}
     source_kind = "runtime"
+    blocked_reason = ""
     if ai_file.exists():
         data = json.loads(ai_file.read_text(encoding="utf-8"))
+        blocked_reason = _review_blocked_reason(ai_file, data)
     elif orch_file.exists():
         source_kind = "orchestrator"
         raw = json.loads(orch_file.read_text(encoding="utf-8"))
-        copy_out = (raw.get("task_outputs") or {}).get("copy_fields") or {}
+        blocked_reason = _review_blocked_reason(orch_file, raw)
+        copy_out = _dag_copy_output(raw) or {}
         imgs = []
         for tid, out in (raw.get("task_outputs") or {}).items():
             if isinstance(out, dict) and out.get("path") and str(out["path"]).lower().endswith((".png", ".jpg", ".jpeg", ".webp")):
@@ -122,7 +188,9 @@ def _load_sku_summary(run_id: str, run_dir: Path) -> Dict[str, Any]:
             "active_skills": raw.get("active_skills") or ([raw.get("skill_used")] if raw.get("skill_used") else []),
             "skill_routing": raw.get("skill_routing") or {},
             "typography_mode": "dynamic_dag",
-            "needs_human_review": raw.get("needs_human_review", False),
+            "needs_human_review": raw.get("needs_human_review"),
+            "human_reviewed": raw.get("human_reviewed", False),
+            "review_note": raw.get("review_note", ""),
             "ai_text_fields": copy_out,
             "ai_images": imgs,
             "critic_summary": [v for vs in (raw.get("task_verdicts") or {}).values() for v in vs],
@@ -150,7 +218,8 @@ def _load_sku_summary(run_id: str, run_dir: Path) -> Dict[str, Any]:
     img_dir = run_dir / "ai_images"
     if img_dir.exists():
         for f in sorted(img_dir.glob("*.png")):
-            raw_candidates.append(f"ai_images/{f.name}")
+            if f.name != _VECTOR_PREVIEW:
+                raw_candidates.append(f"ai_images/{f.name}")
 
     return {
         "run_id": run_id,
@@ -160,20 +229,24 @@ def _load_sku_summary(run_id: str, run_dir: Path) -> Dict[str, Any]:
         "active_skills": data.get("active_skills") or ([data.get("skill_used")] if data.get("skill_used") else []),
         "skill_routing": data.get("skill_routing") or {},
         "typography_mode": data.get("typography_mode", ""),
-        "needs_human_review": bool(data.get("needs_human_review", False)),
+        "review_blocked_reason": blocked_reason,
+        "needs_human_review": bool(blocked_reason) or data.get("needs_human_review") is not False,
         "human_reviewed": bool(data.get("human_reviewed", False)),
         "review_note": data.get("review_note", ""),
         "plan_summary": data.get("plan_summary", ""),
         "ai_text_fields": data.get("ai_text_fields") or {},
         "ai_images": images_out,
         "raw_image_candidates": raw_candidates,
+        "vector_preview_url": (
+            f"/api/skus/{run_id}/asset/ai_images/{_VECTOR_PREVIEW}" if (img_dir / _VECTOR_PREVIEW).is_file() else None
+        ),
         "critic_summary": data.get("critic_summary") or [],
         "missing_fields": (evidence.get("forbidden_claims") or {}).get("missing_fields", []),
         "output_dir": str(run_dir),
     }
 
 
-REVIEW_CONSOLE_HTML = """<!DOCTYPE html>
+REVIEW_CONSOLE_HTML = r"""<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8" />
@@ -396,7 +469,14 @@ async function loadData() {
           <span class="badge ${s.needs_human_review ? 'dlq' : 'ok'}">${s.needs_human_review ? 'DLQ 待审校' : '已通过'}</span>
         </div>
       </div>
-      <div class="imgs">${imgs || '<span class="muted">无图片</span>'}</div>
+      <div class="imgs">
+        <div class="img-box" id="preview-${escapeAttr(s.run_id)}" ${s.vector_preview_url ? '' : 'hidden'}>
+          <img ${s.vector_preview_url ? 'src="' + escapeAttr(s.vector_preview_url) + '?t=' + Date.now() + '"' : ''} />
+          矢量重排预览
+        </div>
+        ${imgs || '<span class="muted">无原始成品图</span>'}
+      </div>
+      <div class="muted">${escapeHtml(s.review_blocked_reason || s.review_note || '')}</div>
       <label>韩语标题 (ai_title_ko)</label>
       <input id="title-ko-${escapeAttr(s.run_id)}" value="${escapeAttr(tf.ai_title_ko || '')}" />
       <label>中文标题 (ai_title_zh)</label>
@@ -412,7 +492,7 @@ async function loadData() {
         <input style="flex:1" id="evolve-key-${escapeAttr(s.run_id)}" placeholder="可选: 上报 L4 自进化模式键，如 HUMAN_BANNED_TERM:최고급" />
       </div>
       <div class="row">
-        <button class="btn ok" onclick="saveSku('${escapeAttr(s.run_id)}')">保存修改并标记验收</button>
+        <button class="btn ok" ${s.review_blocked_reason ? 'disabled' : ''} onclick="saveSku('${escapeAttr(s.run_id)}')">保存修改并标记验收</button>
         <button class="btn secondary" onclick="rerenderVector('${escapeAttr(s.run_id)}')">一键 Track A 矢量重排 (0成本)</button>
       </div>
     </div>`;
@@ -436,7 +516,8 @@ async function saveSku(runId){
     mark_approved: true,
     evolve_pattern_key: document.getElementById('evolve-key-'+runId).value || null,
   };
-  await fetch('/api/skus/'+encodeURIComponent(runId)+'/review', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)});
+  const r = await fetch('/api/skus/'+encodeURIComponent(runId)+'/review', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)});
+  if(!r.ok){ alert('保存失败 ' + await r.text()); return; }
   loadData();
 }
 async function rerenderVector(runId){
@@ -447,7 +528,10 @@ async function rerenderVector(runId){
   };
   const r = await fetch('/api/skus/'+encodeURIComponent(runId)+'/vector-rerender', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)});
   if(!r.ok){ alert('重排失败: ' + await r.text()); return; }
-  loadData();
+  const preview = document.getElementById('preview-'+runId);
+  const result = await r.json();
+  preview.querySelector('img').src = result.vector_preview_url + '?t=' + Date.now();
+  preview.hidden = false;
 }
 async function scanProposals(){
   await fetch('/api/skills/proposals/scan', {method:'POST'});
@@ -592,30 +676,22 @@ def create_review_app(
             raise HTTPException(status_code=404, detail="No JSON output found for SKU")
 
         payload = json.loads(target_file.read_text(encoding="utf-8"))
-        text_obj = (
-            payload.setdefault("ai_text_fields", {})
-            if target_file == ai_file
-            else payload.setdefault("task_outputs", {}).setdefault("copy_fields", {})
-        )
-        for field in (
-            "ai_title_ko",
-            "ai_title_zh",
-            "ai_summary_ko",
-            "ai_selling_points_ko",
-            "ai_hero_headline_ko",
-            "ai_hero_subheadline_ko",
-        ):
-            val = getattr(req, field)
-            if val is not None:
-                text_obj[field] = val
+        blocked_reason = _review_blocked_reason(target_file, payload)
+        if blocked_reason:
+            raise HTTPException(status_code=409, detail=blocked_reason)
 
-        if req.mark_approved:
-            payload["needs_human_review"] = False
-            payload["human_reviewed"] = True
-        if req.review_note:
+        changes = {k: v for k, v in req.model_dump(exclude_none=True).items() if k.startswith("ai_")}
+        if target_file == orch_file:
+            _update_dag_copy(target_file, payload, changes)
+        elif changes:
+            payload.setdefault("ai_text_fields", {}).update(changes)
+
+        payload["needs_human_review"] = not req.mark_approved
+        payload["human_reviewed"] = req.mark_approved
+        if "review_note" in req.model_fields_set:
             payload["review_note"] = req.review_note
 
-        target_file.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        _replace_json(target_file, payload)
 
         signal_count = 0
         if req.evolve_pattern_key:
@@ -654,14 +730,16 @@ def create_review_app(
                     base_path = img_dir / cand
                     break
             if base_path is None and img_dir.exists():
-                pngs = sorted(img_dir.glob("*.png"))
+                pngs = sorted(p for p in img_dir.glob("*.png") if p.name != _VECTOR_PREVIEW)
                 if pngs:
                     base_path = pngs[0]
 
         if not base_path or not base_path.is_file():
             raise HTTPException(status_code=400, detail="No base PNG image available for vector re-render")
 
-        out_path = img_dir / "human_vector_rerender.png"
+        out_path = img_dir / _VECTOR_PREVIEW
+        if base_path.resolve() == out_path.resolve():
+            raise HTTPException(status_code=400, detail="请选择原始底图")
         res = render_korean_vector_overlay(
             base_image_path=base_path,
             output_path=out_path,
@@ -669,7 +747,7 @@ def create_review_app(
             subheadline_ko=req.subheadline_ko,
             position=req.position,
         )
-        return {"status": "rendered", **res}
+        return {"status": "rendered", "vector_preview_url": f"/api/skus/{run_id}/asset/ai_images/{_VECTOR_PREVIEW}", **res}
 
     @app.get("/api/skills/proposals")
     async def list_proposals(status: Optional[str] = None) -> Dict[str, Any]:
