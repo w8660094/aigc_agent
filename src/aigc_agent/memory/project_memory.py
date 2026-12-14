@@ -73,7 +73,7 @@ def _render_entry_markdown(entry: "ProjectMemoryEntry") -> str:
         "category": entry.category,
         "title": entry.title,
         "tags": list(entry.tags),
-        "importance": round(float(entry.importance), 4),
+        "importance": entry.importance,
         "version": int(entry.version),
         "status": entry.status,
         "source": entry.source,
@@ -347,19 +347,19 @@ class ProjectMemoryStore:
 
     async def _sync_project_from_disk_conn(
         self, db: aiosqlite.Connection, project_id: str
-    ) -> Dict[str, int]:
+    ) -> Tuple[Dict[str, int], bool]:
         """Ingest human edits or newly dropped `.md` files under `<export_root>/<project_id>/entries/`."""
         stats = {"created": 0, "updated": 0, "archived": 0}
         pdir = self._project_dir(project_id, create=False)
         if pdir is None:
-            return stats
+            return stats, False
         entries_dir = pdir / "entries"
         if not entries_dir.is_dir():
-            return stats
+            return stats, False
 
         md_files = sorted(entries_dir.glob("*.md"))
         if not md_files:
-            return stats
+            return stats, False
 
         async with db.execute(
             """
@@ -431,6 +431,12 @@ class ProjectMemoryStore:
                 existing = active_by_key[m_key]
 
             if existing is not None:
+                disk_version = meta.get("version")
+                if existing.status == "active" and disk_version is not None and str(disk_version) != str(existing.version):
+                    raise ValueError(
+                        f"Project memory version conflict for {project_id}/{md_file.name}: "
+                        f"disk v{disk_version}, database v{existing.version}. Reconcile edits before syncing."
+                    )
                 if status_str == "archived":
                     if existing.status == "active":
                         await db.execute(
@@ -568,9 +574,8 @@ class ProjectMemoryStore:
                 stats["created"] += 1
                 dirty = True
 
-        if dirty:
-            await self._sync_project_markdown(db, project_id)
-        return stats
+        # Callers publish Markdown only after all target projects have been checked.
+        return stats, dirty
 
     async def sync_from_disk(
         self, project_ids: Optional[Sequence[str]] = None
@@ -596,15 +601,17 @@ class ProjectMemoryStore:
             return totals
 
         async with aiosqlite.connect(self.db_path) as db:
-            any_change = False
+            await db.execute("BEGIN IMMEDIATE")
+            pending_exports = []
             for pid in target_pids:
-                st = await self._sync_project_from_disk_conn(db, pid)
+                st, dirty = await self._sync_project_from_disk_conn(db, pid)
                 for k in totals:
                     totals[k] += st[k]
-                if st["created"] or st["updated"] or st["archived"]:
-                    any_change = True
-            if any_change:
-                await db.commit()
+                if dirty:
+                    pending_exports.append(pid)
+            for pid in pending_exports:
+                await self._sync_project_markdown(db, pid)
+            await db.commit()
         return totals
 
     async def get_project_markdown_info(self, project_id: str) -> Dict[str, Any]:
@@ -690,6 +697,7 @@ class ProjectMemoryStore:
         exported_paths: Dict[str, str] = {}
 
         async with aiosqlite.connect(self.db_path) as db:
+            await db.execute("BEGIN IMMEDIATE")
             for pid in clean_pids:
                 # Preserve any un-synced human edits/new files on disk before mutating
                 await self._sync_project_from_disk_conn(db, pid)
@@ -723,11 +731,17 @@ class ProjectMemoryStore:
                     prev = self._row_to_entry(existing_row)
                     merged_tags = list(dict.fromkeys(prev.tags + clean_tags))
                     merged_meta = {**prev.metadata, **clean_meta}
-                    next_ver = prev.version + 1 if prev.content != clean_content or prev.title != clean_title else prev.version
+                    effective_title = clean_title or prev.title
+                    changed = (
+                        prev.content != clean_content or prev.title != effective_title
+                        or prev.category != category or prev.tags != merged_tags
+                        or prev.importance != clean_imp
+                    )
+                    next_ver = prev.version + 1 if changed else prev.version
                     entry = prev.model_copy(
                         update={
                             "category": category,
-                            "title": clean_title or prev.title,
+                            "title": effective_title,
                             "content": clean_content,
                             "tags": merged_tags,
                             "importance": clean_imp,
@@ -824,6 +838,8 @@ class ProjectMemoryStore:
                     ),
                 )
                 written_entries.append(entry)
+
+            for pid in clean_pids:
                 exported = await self._sync_project_markdown(db, pid)
                 if exported:
                     exported_paths[pid] = exported
@@ -856,7 +872,8 @@ class ProjectMemoryStore:
 
         now = utc_now_iso()
         async with aiosqlite.connect(self.db_path) as db:
-            await self._sync_project_from_disk_conn(db, pid)
+            await db.execute("BEGIN IMMEDIATE")
+            _, dirty = await self._sync_project_from_disk_conn(db, pid)
             if memory_id:
                 cur = await db.execute(
                     "UPDATE project_memories SET status='archived', updated_at=? WHERE project_id=? AND memory_id=? AND status='active'",
@@ -885,6 +902,7 @@ class ProjectMemoryStore:
                         now,
                     ),
                 )
+            if affected > 0 or dirty:
                 await self._sync_project_markdown(db, pid)
             await db.commit()
         return affected
