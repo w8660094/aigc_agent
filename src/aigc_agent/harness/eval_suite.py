@@ -59,6 +59,7 @@ class EvalSuiteReport(BaseModel):
     total_cost_usd: float
     avg_latency_sec: float
     budget_exhausted: bool = False
+    execution_errors: int = 0
     probe_outcomes: List[ProbeOutcome] = Field(default_factory=list)
     notes: List[str] = Field(default_factory=list)
 
@@ -287,6 +288,20 @@ def run_l0_deterministic_gate(
     )
 
 
+def probe_prompt(genome: HarnessGenome, probe: VisualProbeSpec) -> str:
+    """The exact scoped prompt used for both the baseline and ablation probes."""
+    active = [
+        c.content.strip()
+        for c in genome.active_crutches(category="blueprint", archetype=probe.archetype)
+        if c.content.strip() and (
+            c.module_id != "crutch_verbose_visual_director_blueprint" or genome.is_verbose_blueprint_enabled()
+        )
+    ]
+    if not active:
+        return probe.prompt_template
+    return probe.prompt_template + "\nHARNESS BLUEPRINT GUIDANCE:\n" + "\n".join(f"- {b}" for b in active)
+
+
 async def run_l2_visual_capability_probes(
     client: OpenLuxClient,
     model_id: str,
@@ -333,23 +348,13 @@ async def run_l2_visual_capability_probes(
 
     outcomes: List[ProbeOutcome] = []
     budget_exhausted = False
+    execution_errors = 0
     latencies: List[float] = []
     n_repeats = max(1, int(repeats))
     judge = AutoJudgeEngine(client, vlm_model=vlm_model)
 
     for probe in selected:
-        # Compile strictly SCOPED blueprint crutches for THIS probe's archetype (zero cross-archetype contamination!)
-        active_bp = [
-            c.content.strip()
-            for c in genome.active_crutches(category="blueprint", archetype=probe.archetype)
-            if (c.module_id != "crutch_verbose_visual_director_blueprint" or genome.is_verbose_blueprint_enabled())
-        ]
-        crutch_appendix = (
-            "\nHARNESS BLUEPRINT GUIDANCE:\n" + "\n".join(f"- {b}" for b in active_bp)
-            if active_bp
-            else ""
-        )
-
+        full_prompt = probe_prompt(genome, probe)
         rep_scores: List[float] = []
         rep_passed: List[bool] = []
         rep_ar: List[bool] = []
@@ -361,7 +366,7 @@ async def run_l2_visual_capability_probes(
 
         for rep_idx in range(n_repeats):
             est_next = router.estimate_image_cost(model_id, count=1)
-            if costs.total_cost_usd + est_next > max_budget_usd:
+            if round(costs.total_cost_usd + est_next, 6) > max_budget_usd:
                 budget_exhausted = True
                 break
 
@@ -369,7 +374,6 @@ async def run_l2_visual_capability_probes(
             suffix = "" if n_repeats == 1 else f"_r{rep_idx + 1}"
             img_out = out_root / f"{probe.probe_id}{suffix}.png"
             last_img_out = img_out
-            full_prompt = f"{probe.prompt_template}{crutch_appendix}"
             extra_refs: List[str | Path] = []
             if probe.requires_multi_ref and extra_person_anchor and Path(extra_person_anchor).exists():
                 extra_refs.append(extra_person_anchor)
@@ -408,7 +412,6 @@ async def run_l2_visual_capability_probes(
                     cost_accumulator=costs,
                     model_router=router,
                 )
-                rep_cost += max(0.0, costs.total_cost_usd - cost_before)
                 ar_ok = judge_res.deterministic.aspect_ratio_ok
                 ocr_ok = judge_res.deterministic.ocr_ok
                 issues = [f"{i.code}: {i.message}" for i in judge_res.issues]
@@ -424,6 +427,7 @@ async def run_l2_visual_capability_probes(
                 rep_lat.append(lat)
                 latencies.append(lat)
             except Exception as exc:
+                execution_errors += 1
                 lat = round(time.monotonic() - t_start, 2)
                 rep_scores.append(0.0)
                 rep_passed.append(False)
@@ -432,6 +436,8 @@ async def run_l2_visual_capability_probes(
                 rep_issues.append(f"EXECUTION_ERROR: {exc}")
                 rep_lat.append(lat)
                 latencies.append(lat)
+            finally:
+                rep_cost += max(0.0, costs.total_cost_usd - cost_before)
 
         if not rep_scores:
             break
@@ -472,7 +478,8 @@ async def run_l2_visual_capability_probes(
     report = EvalSuiteReport(
         tier="L2",
         split=split,
-        passed=pass_rate >= 0.75 and not budget_exhausted,
+        passed=pass_rate >= 0.75 and not budget_exhausted and not execution_errors,
+        execution_errors=execution_errors,
         overall_score=overall,
         compliance_pass_rate=pass_rate,
         total_cost_usd=costs.total_cost_usd,

@@ -941,6 +941,8 @@ class AutoJudgeEngine:
         archetype: str,
         task_goal: str,
         acceptance_criteria: Optional[List[str]] = None,
+        cost_accumulator: Optional[Any] = None,
+        model_router: Optional[Any] = None,
     ) -> PairwiseJudgeResult:
         """Position-Bias-Debiased Pairwise Blind A/B Judge (runs [A, B] and swapped [B, A] in parallel)."""
         ref_uri = encode_image_data_uri(reference_image_path, max_dim=1024, as_jpeg=True, jpeg_quality=88)
@@ -960,8 +962,8 @@ class AutoJudgeEngine:
             'Return STRICT JSON: {"left_defects": [str], "right_defects": [str], "winner": "LEFT"|"RIGHT"|"TIE", "confidence": float (0..1), "reasoning": str}'
         )
 
-        async def _single_pass(left_uri: str, right_uri: str) -> Dict[str, Any]:
-            res = await self.client.chat_json(
+        async def _request(left_uri: str, right_uri: str) -> Dict[str, Any]:
+            return await self.client.chat_json(
                 model=self.vlm_model,
                 messages=[
                     {"role": "system", "content": sys_prompt},
@@ -977,34 +979,47 @@ class AutoJudgeEngine:
                 ],
                 temperature=0.0,
             )
+
+        async def _single_pass(left_uri: str, right_uri: str) -> Dict[str, Any]:
+            try:
+                res = await _request(left_uri, right_uri)
+            except Exception as exc:
+                # A decoding failure can still carry a billable completion.
+                usage = getattr(exc, "usage", None)
+                if isinstance(usage, dict) and usage and cost_accumulator is not None and model_router is not None:
+                    cost_accumulator.record_llm(
+                        f"image_pairwise_{archetype}", getattr(exc, "model", None) or self.vlm_model or "",
+                        usage, model_router,
+                    )
+                raise
+            if cost_accumulator is not None and model_router is not None:
+                cost_accumulator.record_llm(
+                    f"image_pairwise_{archetype}", res.get("model") or self.vlm_model or "",
+                    res.get("usage") or {}, model_router,
+                )
             return res
 
-        res_ab, res_ba = await asyncio.gather(
+        # Settle both calls so a failed comparison cannot hide its sibling's cost.
+        results = await asyncio.gather(
             _single_pass(uri_a, uri_b),
             _single_pass(uri_b, uri_a),
+            return_exceptions=True,
         )
+        for result in results:
+            if isinstance(result, BaseException):
+                raise result
+        res_ab, res_ba = results
 
-        def _map_ab(raw: str) -> Literal["A", "B", "tie"]:
-            u = (raw or "").strip().upper()
-            if u == "LEFT":
-                return "A"
-            if u == "RIGHT":
-                return "B"
-            return "tie"
-
-        def _map_ba(raw: str) -> Literal["A", "B", "tie"]:
-            # In swapped pass, LEFT=B and RIGHT=A
-            u = (raw or "").strip().upper()
-            if u == "LEFT":
-                return "B"
-            if u == "RIGHT":
-                return "A"
-            return "tie"
+        def _winner(data: Dict[str, Any], left: str, right: str) -> str:
+            choice = str(data.get("winner", "")).strip().upper()
+            if choice not in ("LEFT", "RIGHT", "TIE"):
+                raise ValueError("Missing or invalid pairwise image winner")
+            return {"LEFT": left, "RIGHT": right, "TIE": "tie"}[choice]
 
         d_ab = res_ab["data"] if isinstance(res_ab.get("data"), dict) else {}
         d_ba = res_ba["data"] if isinstance(res_ba.get("data"), dict) else {}
-        c_ab = _map_ab(str(d_ab.get("winner", "TIE")))
-        c_ba = _map_ba(str(d_ba.get("winner", "TIE")))
+        c_ab = _winner(d_ab, "A", "B")
+        c_ba = _winner(d_ba, "B", "A")
         consistent = c_ab == c_ba
         winner: Literal["A", "B", "tie"] = c_ab if consistent else "tie"
 

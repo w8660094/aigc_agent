@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field
 from ..judge.image_judge import AutoJudgeEngine
 from .eval_suite import (
     GOLDEN_VISUAL_PROBES,
-    EvalSuiteReport,
+    probe_prompt,
     run_l0_deterministic_gate,
     run_l2_visual_capability_probes,
 )
@@ -20,7 +20,7 @@ from .genome import (
     ModelCapabilityFingerprint,
 )
 from ..tools.media_gateway import OpenLuxClient
-from ..tools.model_router import ModelCatalogRouter
+from ..tools.model_router import CostAccumulator, ModelCatalogRouter
 
 
 class CrutchAblationResult(BaseModel):
@@ -30,7 +30,7 @@ class CrutchAblationResult(BaseModel):
     score_without_crutch: float
     delta_score: float
     tokens_saved: int
-    decision: str  # "pruned" | "retained" | "skipped_budget"
+    decision: str  # "pruned" | "retained" | "skipped_budget" | "skipped_error" | "skipped_unchanged"
     cost_usd: float = 0.0
     issues_summary: str = ""
     pairwise_verdict: str = "skipped"  # "A(with_crutch)" | "B(without_crutch)" | "tie" | "skipped"
@@ -125,6 +125,8 @@ class ModelUpgradeAdapter:
             repeats=repeats,
         )
         spent_usd = round(spent_usd + fp_report.total_cost_usd, 6)
+        if not fp.sample_count or fp_report.budget_exhausted or fp_report.execution_errors:
+            raise ValueError(f"Incomplete probe run (estimated spend ${spent_usd:.6f}); fingerprint not saved.")
         self.archive.save_fingerprint(fp)
 
         # Step 2: Recompute Pareto Routing Matrix across ALL archived fingerprints (zero Python edits!)
@@ -167,9 +169,19 @@ class ModelUpgradeAdapter:
                 probe_id = mod.sunset_probe
                 if probe_id not in fp.probe_scores:
                     continue
+                # Change only this module relative to the measured baseline. A
+                # control rule not exercised by this probe has no ablation evidence.
+                probe_spec = next(p for p in GOLDEN_VISUAL_PROBES if p.probe_id == probe_id)
+                ablated = copy.deepcopy(baseline)
+                for cm in ablated.crutch_modules:
+                    if cm.module_id == mod.module_id:
+                        cm.enabled = False
+                if mod.module_id == "crutch_verbose_visual_director_blueprint":
+                    ablated.control_knobs.enable_visual_director_blueprint = False
+                unchanged = probe_prompt(baseline, probe_spec) == probe_prompt(ablated, probe_spec)
                 remaining_budget = round(max_budget_usd - spent_usd, 6)
                 est_next = self.router.estimate_image_cost(candidate_model_id, count=1)
-                if remaining_budget < est_next:
+                if unchanged or remaining_budget < round(est_next * max(1, int(repeats)), 6):
                     ablation_results.append(
                         CrutchAblationResult(
                             module_id=mod.module_id,
@@ -178,18 +190,11 @@ class ModelUpgradeAdapter:
                             score_without_crutch=fp.probe_scores[probe_id],
                             delta_score=0.0,
                             tokens_saved=0,
-                            decision="skipped_budget",
+                            decision="skipped_unchanged" if unchanged else "skipped_budget",
                         )
                     )
                     continue
 
-                # Build ablated copy with ONLY `mod` disabled
-                ablated = copy.deepcopy(cand)
-                for cm in ablated.crutch_modules:
-                    if cm.module_id == mod.module_id:
-                        cm.enabled = False
-                if mod.module_id == "crutch_verbose_visual_director_blueprint":
-                    ablated.control_knobs.enable_visual_director_blueprint = False
                 ab_rep, _ = await run_l2_visual_capability_probes(
                     client=self.client,
                     model_id=candidate_model_id,
@@ -216,20 +221,25 @@ class ModelUpgradeAdapter:
                 # Blind Position-Swapped Pairwise A/B Tie-Break when pointwise delta is in the close zone!
                 base_outcome = next((o for o in fp_report.probe_outcomes if o.probe_id == probe_id), None)
                 pairwise_veto = False
+                pair_costs = CostAccumulator()
+                skip_budget = ab_rep.budget_exhausted
                 if (
                     enable_pairwise_tiebreak
+                    and not skip_budget
+                    and not ab_rep.execution_errors
                     and delta >= pruning_tolerance
                     and abs(delta) <= 0.06
                     and ab_outcome is not None
                     and ab_outcome.passed
-                    and base_outcome is not None
-                    and base_outcome.artifact_path
-                    and ab_outcome.artifact_path
-                    and Path(base_outcome.artifact_path).exists()
-                    and Path(ab_outcome.artifact_path).exists()
                 ):
-                    probe_spec = next((p for p in GOLDEN_VISUAL_PROBES if p.probe_id == probe_id), None)
-                    if probe_spec is not None:
+                    if not base_outcome or not all(
+                        Path(o.artifact_path).is_file() for o in (base_outcome, ab_outcome)
+                    ):
+                        pairwise_verdict = "error_skipped"
+                    elif spent_usd >= max_budget_usd:
+                        skip_budget = True
+                        pairwise_verdict = "skipped_budget"
+                    else:
                         try:
                             pw = await AutoJudgeEngine(self.client, vlm_model=self.vlm_model).pairwise_compare_images(
                                 reference_image_path=self.sample_image,
@@ -238,6 +248,8 @@ class ModelUpgradeAdapter:
                                 archetype=probe_spec.archetype,
                                 task_goal=probe_spec.goal,
                                 acceptance_criteria=probe_spec.acceptance_criteria,
+                                cost_accumulator=pair_costs,
+                                model_router=self.router,
                             )
                             if pw.winner == "A" and pw.position_consistent:
                                 pairwise_verdict = f"A(with_crutch,conf={pw.confidence})"
@@ -246,11 +258,16 @@ class ModelUpgradeAdapter:
                             elif pw.winner == "B" and pw.position_consistent:
                                 pairwise_verdict = f"B(without_crutch,conf={pw.confidence})"
                             else:
-                                pairwise_verdict = "tie"
+                                pairwise_verdict = "tie" if pw.position_consistent else "error_skipped"
                         except Exception:
                             pairwise_verdict = "error_skipped"
 
-                if delta >= pruning_tolerance and (ab_outcome is not None and ab_outcome.passed) and not pairwise_veto:
+                spent_usd = round(spent_usd + pair_costs.total_cost_usd, 6)
+                if skip_budget:
+                    decision = "skipped_budget"
+                elif ab_rep.execution_errors or pairwise_verdict == "error_skipped":
+                    decision = "skipped_error"
+                elif delta >= pruning_tolerance and (ab_outcome is not None and ab_outcome.passed) and not pairwise_veto:
                     # Crutch is obsolete on the stronger base model -> PRUNE IT!
                     mod.enabled = False
                     if mod.module_id == "crutch_verbose_visual_director_blueprint":
@@ -275,7 +292,7 @@ class ModelUpgradeAdapter:
                         delta_score=delta,
                         tokens_saved=mod.est_tokens if decision == "pruned" else 0,
                         decision=decision,
-                        cost_usd=ab_rep.total_cost_usd,
+                        cost_usd=round(ab_rep.total_cost_usd + pair_costs.total_cost_usd, 6),
                         issues_summary=ab_issues,
                         pairwise_verdict=pairwise_verdict,
                     )

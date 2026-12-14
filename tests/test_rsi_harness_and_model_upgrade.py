@@ -177,6 +177,8 @@ def test_l0_gate_and_model_upgrade_leave_one_crutch_out_pruning(tmp_path: Path) 
                     },
                     "usage": {},
                 }
+            if "impartial blind A/B" in joined:
+                return {"model": "mock-vlm", "data": {"winner": "TIE"}, "usage": {}}
             # Simulate VLM Critic:
             # - callout_anchor_precision drops to 0.70 when WHITE anchor dot crutch is removed!
             # - grid_2x2_infographic_ar stays 0.96 even when verbose blueprint crutch is removed!
