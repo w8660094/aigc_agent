@@ -941,6 +941,8 @@ class AutoJudgeEngine:
         archetype: str,
         task_goal: str,
         acceptance_criteria: Optional[List[str]] = None,
+        cost_accumulator: Optional[Any] = None,
+        model_router: Optional[Any] = None,
     ) -> PairwiseJudgeResult:
         """Position-Bias-Debiased Pairwise Blind A/B Judge (runs [A, B] and swapped [B, A] in parallel)."""
         ref_uri = encode_image_data_uri(reference_image_path, max_dim=1024, as_jpeg=True, jpeg_quality=88)
@@ -977,12 +979,23 @@ class AutoJudgeEngine:
                 ],
                 temperature=0.0,
             )
+            if cost_accumulator is not None and model_router is not None:
+                cost_accumulator.record_llm(
+                    f"image_pairwise_{archetype}", res.get("model") or self.vlm_model or "",
+                    res.get("usage") or {}, model_router,
+                )
             return res
 
-        res_ab, res_ba = await asyncio.gather(
+        # Settle both calls so a failed comparison cannot hide its sibling's cost.
+        results = await asyncio.gather(
             _single_pass(uri_a, uri_b),
             _single_pass(uri_b, uri_a),
+            return_exceptions=True,
         )
+        for result in results:
+            if isinstance(result, BaseException):
+                raise result
+        res_ab, res_ba = results
 
         def _map_ab(raw: str) -> Literal["A", "B", "tie"]:
             u = (raw or "").strip().upper()

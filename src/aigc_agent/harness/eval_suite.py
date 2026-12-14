@@ -361,7 +361,7 @@ async def run_l2_visual_capability_probes(
 
         for rep_idx in range(n_repeats):
             est_next = router.estimate_image_cost(model_id, count=1)
-            if costs.total_cost_usd + est_next > max_budget_usd:
+            if round(costs.total_cost_usd + est_next, 6) > max_budget_usd:
                 budget_exhausted = True
                 break
 
@@ -404,7 +404,6 @@ async def run_l2_visual_capability_probes(
                     cost_accumulator=costs,
                     model_router=router,
                 )
-                rep_cost += max(0.0, costs.total_cost_usd - cost_before)
                 ar_ok = judge_res.deterministic.aspect_ratio_ok
                 ocr_ok = judge_res.deterministic.ocr_ok
                 issues = [f"{i.code}: {i.message}" for i in judge_res.issues]
@@ -428,6 +427,8 @@ async def run_l2_visual_capability_probes(
                 rep_issues.append(f"EXECUTION_ERROR: {exc}")
                 rep_lat.append(lat)
                 latencies.append(lat)
+            finally:
+                rep_cost += max(0.0, costs.total_cost_usd - cost_before)
 
         if not rep_scores:
             break
