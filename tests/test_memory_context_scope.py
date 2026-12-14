@@ -65,3 +65,25 @@ def test_role_filter_applies_before_ranking_and_citation():
     context, cites = kb.build_role_context("item_agent", query="winter launch", top_k=2)
     assert {c["doc_id"] for c in cites} == {"shared", "item"}
     assert "other notes" not in context
+
+
+@pytest.mark.parametrize("previous, requested, expected", [
+    (["origin", "shared-archive"], None, []),
+    ([], None, []),
+    (None, None, ["next"]),
+    (["origin"], ["next", "archive"], ["next", "archive"]),
+])
+def test_project_switch_does_not_inherit_explicit_write_grants(tmp_path, previous, requested, expected):
+    async def run():
+        agent, _ = thread(tmp_path)
+        first = await turn(agent, project_ids=["origin"], write_project_ids=previous)
+        reloaded, memory = thread(tmp_path)
+        second = await turn(reloaded, thread_id=first["thread_id"], project_ids=["next"],
+                            write_project_ids=requested, auto_write_project_lesson=True)
+        assert second["write_project_ids"] == expected
+        third = await turn(reloaded, thread_id=first["thread_id"], project_ids=["next"])
+        assert third["write_project_ids"] == expected
+        for project in ["origin", "shared-archive", "next", "archive"]:
+            assert bool(await memory.list_project_memories(project)) == (project in expected)
+
+    asyncio.run(run())

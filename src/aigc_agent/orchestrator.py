@@ -1171,6 +1171,11 @@ class ThreadOrchestrator:
         if extra_reference_images:
             state.extra_reference_images = list(extra_reference_images)
         if project_ids is not None:
+            # Explicit grants (including write-only destinations) belong to the
+            # previous project context. On a switch require fresh authorization.
+            # None still selects the most specific project; [] stays read-only.
+            if project_ids != state.project_ids and state.write_project_ids and write_project_ids is None:
+                state.write_project_ids = []
             state.project_ids = list(project_ids)
         if write_project_ids is not None:
             state.write_project_ids = list(write_project_ids)
