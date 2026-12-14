@@ -307,7 +307,15 @@ class HarnessArchive:
         if self._load_bindings().get("default"):
             raise ValueError("The bound default genome is missing.")
         base = default_baseline_genome()
-        if not self._genome_path(base.genome_id).exists():
+        if self._genome_path(base.genome_id).exists():
+            # A matching file name alone must never promote a pending candidate.
+            existing = self.load_genome(base.genome_id)
+            metadata = {"created_at", "status", "model_binding_key"}
+            if existing.status in ("proposed", "rejected") or (
+                existing.model_dump(exclude=metadata) != base.model_dump(exclude=metadata)
+            ):
+                raise ValueError("Existing baseline is unapproved or differs from the built-in baseline.")
+        else:
             self.save_genome(base)
         return self.bind_active_genome("default", base.genome_id)
 
@@ -415,8 +423,12 @@ class HarnessArchive:
         if not hist or (model_key == "default" and len(hist) == 1):
             raise ValueError(f"No previous genome to roll back to for model_key='{model_key}'")
 
-        # Resolve and validate the destination before changing any live binding.
+        # Validate both files before ensure_baseline can create a default binding.
         cur_id = hist[-1]
+        try:
+            cur = self.load_genome(cur_id)
+        except KeyError:
+            cur = None  # A missing current file must not prevent recovery.
         if len(hist) == 1:
             prev = self.ensure_baseline()
             bindings = self._load_bindings()  # ensure_baseline may have created the default
@@ -430,14 +442,9 @@ class HarnessArchive:
         self._check_activation(prev)
         self._save_bindings(bindings)
 
-        if not any(h and h[-1] == cur_id for h in bindings.values()):
-            try:
-                cur = self.load_genome(cur_id)
-            except KeyError:
-                pass
-            else:
-                cur.status = "archived"
-                self.save_genome(cur)
+        if cur is not None and not any(h and h[-1] == cur_id for h in bindings.values()):
+            cur.status = "archived"
+            self.save_genome(cur)
 
         prev.status = "active"
         self.save_genome(prev)

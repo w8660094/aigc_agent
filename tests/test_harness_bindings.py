@@ -63,3 +63,41 @@ def test_direct_binding_checks_compliance_before_replacing_active(tmp_path):
     with pytest.raises(ValueError, match="compliance_pass_rate"):
         archive.bind_active_genome("default", "invalid")
     assert archive.get_active_genome() == base
+
+
+@pytest.mark.parametrize("problem", ["proposed", "modified"])
+def test_same_id_does_not_authorize_an_untrusted_baseline(tmp_path, problem):
+    archive = HarnessArchive(tmp_path)
+    candidate = default_baseline_genome()
+    if problem == "proposed":
+        candidate.status = "proposed"
+    else:
+        candidate.routing_overrides.clear()
+    archive.save_genome(candidate)
+    with pytest.raises(ValueError, match="baseline"):
+        archive.ensure_baseline()
+    assert archive.get_bindings() == {}
+    assert archive.load_genome(candidate.genome_id) == candidate
+
+
+def test_trusted_archived_baseline_can_be_restored(tmp_path):
+    archive = HarnessArchive(tmp_path)
+    base = default_baseline_genome()
+    base.status = "archived"
+    archive.save_genome(base)
+    assert archive.ensure_baseline().status == "active"
+    assert archive.get_bindings() == {"default": [base.genome_id]}
+
+
+@pytest.mark.parametrize("model_key", ["default", "image"])
+def test_corrupt_current_genome_does_not_mutate_rollback_state(tmp_path, model_key):
+    archive = HarnessArchive(tmp_path)
+    if model_key == "default":
+        archive.ensure_baseline()
+    current = archive.save_genome(HarnessGenome(genome_id="current"))
+    archive.approve_genome("current", model_key)
+    current.write_text("{", encoding="utf-8")
+    before = {p: p.read_bytes() for p in tmp_path.rglob("*.json")}
+    with pytest.raises(ValueError):
+        archive.rollback_genome(model_key)
+    assert {p: p.read_bytes() for p in tmp_path.rglob("*.json")} == before
