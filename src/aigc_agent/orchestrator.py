@@ -4,6 +4,7 @@ import asyncio
 import json
 import os
 import time
+from hashlib import sha256
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
@@ -601,6 +602,26 @@ class DAGReActOrchestrator:
 
         plan = ensure_mandatory_prereads_in_plan(raw_plan, skill_bundle.merged_policy.mandatory_prereads)
         layers = topological_layers(plan.tasks)
+        copy_ids = [task.task_id for task in plan.tasks if task.tool_name == "generate_korean_copy"]
+        draft_path = out_root / ".review_copy_draft.json"
+        review_hash = None
+        draft = None
+        if len(copy_ids) == 1:
+            review_hash = _review_input_hash(
+                {"prompt": user_prompt, "product": fact_sheet.product_key, "context": user_context,
+                 "segment": target_segment_id, "projects": project_ids, "references": extra_reference_images,
+                 "turn": multi_turn_context, "prebuilt": prebuilt_plan.model_dump() if prebuilt_plan else None},
+                [Path(str(product_json_path).strip()) if has_valid_pj else None, ref_img_path]
+                + [Path(ex["path"]) for ex in (extra_reference_images or []) if isinstance(ex, dict) and ex.get("path")],
+            )
+            draft = _matching_copy_draft(draft_path, {
+                "product_key": fact_sheet.product_key, "user_prompt": user_prompt,
+                "task_id": copy_ids[0], "review_input_hash": review_hash,
+            })
+            if draft:
+                registry.review_copy_fields = draft["fields"]
+            else:
+                registry.approved_copy = _approved_copy_for_repair(out_root, review_hash, copy_ids[0])
         log_event(
             "dynamic_plan",
             "react_thought",
@@ -1023,7 +1044,9 @@ class DAGReActOrchestrator:
             },
         )
 
-        status = "awaiting_human" if ask_human_pending is not None else "completed"
+        status = "incomplete" if blocked_tasks else "completed"
+        if ask_human_pending is not None:
+            status = "awaiting_human"
         summary = {
             "status": status,
             "completed_at": utc_now_iso(),
@@ -1050,6 +1073,7 @@ class DAGReActOrchestrator:
             "reference_ledger": [r.model_dump() for r in wm.reference_ledger],
             "plan": plan.model_dump(),
             "blocked_tasks": blocked_tasks,
+            "review_input_hash": review_hash,
             "task_outputs": task_outputs,
             "task_verdicts": {
                 tid: [v.model_dump() for v in vs] for tid, vs in task_verdicts.items()
@@ -1057,6 +1081,8 @@ class DAGReActOrchestrator:
             "lineage": [n.model_dump() for n in lineage],
             "output_dir": str(out_root),
         }
+        if draft:
+            summary["review_note"] = draft.get("review_note") or ""
         (out_root / "evidence_fact_sheet.json").write_text(
             fact_sheet.model_dump_json(indent=2), encoding="utf-8"
         )
@@ -1131,7 +1157,85 @@ class DAGReActOrchestrator:
                 (out_root / "orchestrator_result.json").write_text(
                     json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8"
                 )
+        # Keep the draft through errors and blocked retries. Never remove a newer edit.
+        if draft and status == "completed" and not needs_human_review and draft_path.is_file():
+            if not draft_path.is_symlink() and json.loads(draft_path.read_bytes()) == draft:
+                draft_path.unlink(missing_ok=True)
         return summary
+
+
+def _review_input_hash(options: Dict[str, Any], files: List[Optional[Path]]) -> str:
+    """Bind human copy edits to original inputs, not to regenerated model outputs."""
+    digest = sha256(json.dumps(options, sort_keys=True, default=str).encode())
+    for path in files:
+        if path is None or not path.is_file():
+            digest.update(b"missing")
+            continue
+        file_digest = sha256()
+        with path.open("rb") as stream:
+            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                file_digest.update(chunk)
+        digest.update(file_digest.digest())
+    return digest.hexdigest()
+
+
+def _approved_copy_for_repair(root: Path, input_hash: str, task_id: str) -> Optional[KoreanAIFieldsOutput]:
+    """Reuse reviewed text when recovering missing media. Never inherit approval of the whole run."""
+    checkpoint = root / "orchestrator_result.json"
+    if not checkpoint.is_file() or checkpoint.is_symlink():
+        return None
+    try:
+        prior = json.loads(checkpoint.read_bytes())
+    except ValueError:
+        return None
+    if (not isinstance(prior, dict) or prior.get("review_input_hash") != input_hash
+            or prior.get("human_reviewed") is not True or prior.get("status") != "completed"
+            or prior.get("needs_human_review") is not False or prior.get("blocked_tasks")):
+        return None
+    outputs = prior.get("task_outputs") or {}
+    copy = outputs.get(task_id)
+    if not isinstance(copy, dict) or not copy.get("artifact_path"):
+        return None
+    artifact = root / "copy_fields.json"
+    if artifact.is_symlink() or (root / copy["artifact_path"]).resolve() != artifact.resolve():
+        raise ValueError("Approved copy path changed; reconcile the checkpoint before retrying")
+    reviewed = KoreanAIFieldsOutput.model_validate(copy)
+    if not artifact.exists():
+        return reviewed
+    if KoreanAIFieldsOutput.model_validate_json(artifact.read_bytes()) != reviewed:
+        raise ValueError("Approved copy conflicts with the saved file; reconcile it before retrying")
+    for task in (prior.get("plan") or {}).get("tasks", []):
+        if task.get("tool_name") == "curate_references":
+            continue
+        media = outputs.get(task.get("task_id")) or {}
+        if media.get("path"):
+            path = root / media["path"]
+            if not path.is_file() or not path.stat().st_size:
+                return reviewed
+    return None
+
+
+def _matching_copy_draft(path: Path, identity: Dict[str, str]) -> Optional[Dict[str, Any]]:
+    if not path.is_file() or path.is_symlink():
+        return None
+    draft = json.loads(path.read_bytes())
+    if not isinstance(draft, dict) or any(draft.get(k) != v for k, v in identity.items()):
+        return None
+    checkpoint = path.with_name("orchestrator_result.json")
+    if not checkpoint.is_file():
+        return None
+    prior = json.loads(checkpoint.read_bytes())
+    if prior.get("review_input_hash") != identity["review_input_hash"] or not prior.get("needs_human_review"):
+        return None
+    fields = draft.get("fields")
+    if not isinstance(fields, dict) or any(
+        not k.startswith("ai_") or k not in KoreanAIFieldsOutput.model_fields for k in fields
+    ):
+        raise ValueError("Invalid reviewed copy fields")
+    saved = (prior.get("task_outputs") or {}).get(identity["task_id"]) or {}
+    if any(saved.get(k) != v for k, v in fields.items()):
+        raise ValueError("Reviewed copy differs from the saved checkpoint; reconcile it before retrying")
+    return draft
 
 
 class ThreadOrchestrator:
@@ -1252,8 +1356,13 @@ class ThreadOrchestrator:
                 ReferenceLedgerItem.model_validate(r) for r in res["reference_ledger"]
             ]
 
+        blocked = res.get("blocked_tasks") or {}
+        incomplete = bool(blocked) or res.get("status") == "incomplete"
         produced: List[ThreadAssetRecord] = []
         for tid, out in (res.get("task_outputs") or {}).items():
+            # Rejected inputs must not become usable assets in a later retry.
+            if incomplete and isinstance(out, dict) and out.get("qc_passed") is False:
+                continue
             asset_path = (out.get("path") or out.get("artifact_path")) if isinstance(out, dict) else None
             if isinstance(out, dict) and out.get("one_id") and asset_path:
                 ap_low = str(asset_path).lower()
@@ -1288,6 +1397,8 @@ class ThreadOrchestrator:
                 active_skills=list(res.get("active_skills") or []),
                 plan_summary=str((res.get("plan") or {}).get("plan_summary") or ""),
                 ask_human_request=ask_req,
+                blocked_tasks=blocked,
+                needs_human_review=incomplete or bool(res.get("needs_human_review")),
                 elapsed_sec=float(res.get("elapsed_sec") or 0.0),
                 cost_usd=turn_cost,
                 output_dir=str(turn_dir),
@@ -1299,17 +1410,18 @@ class ThreadOrchestrator:
                 {"thread_id": state.thread_id, "turn_index": turn_index, "ask_human": ask_req.model_dump()},
             )
         else:
-            state.status = "completed"
+            state.status = "incomplete" if incomplete else "completed"
             state.pending_ask_human = None
-            state.pending_turn_prompt = None
+            state.pending_turn_prompt = user_prompt if incomplete else None
             turn_rec = ThreadTurnRecord(
                 turn_index=turn_index,
                 user_prompt=user_prompt,
-                status="completed",
+                status=state.status,
+                blocked_tasks=blocked,
                 active_skills=list(res.get("active_skills") or []),
                 plan_summary=str((res.get("plan") or {}).get("plan_summary") or ""),
                 produced_assets=produced,
-                needs_human_review=bool(res.get("needs_human_review")),
+                needs_human_review=incomplete or bool(res.get("needs_human_review")),
                 elapsed_sec=float(res.get("elapsed_sec") or 0.0),
                 cost_usd=turn_cost,
                 output_dir=str(turn_dir),
@@ -1318,8 +1430,9 @@ class ThreadOrchestrator:
             state.turns.append(turn_rec)
             self.store.save(state)
             bus.publish_raw(
-                "turn_completed",
+                "turn_incomplete" if incomplete else "turn_completed",
                 {
+                    "blocked_tasks": blocked,
                     "thread_id": state.thread_id,
                     "turn_index": turn_index,
                     "cost_usd": turn_cost,
@@ -1350,7 +1463,7 @@ class ThreadOrchestrator:
 
         if state.turns and state.turns[-1].status == "awaiting_human":
             state.turns[-1].human_answers = dict(human_answers)
-            state.turns[-1].status = "completed"
+            state.turns[-1].status = "incomplete" if state.turns[-1].blocked_tasks else "completed"
             state.turns[-1].completed_at = utc_now_iso()
 
         answers_text = json.dumps(human_answers, ensure_ascii=False)

@@ -388,6 +388,9 @@ def test_failed_copy_blocks_only_its_descendants(tmp_path: Path, action: str, at
 
     summary = asyncio.run(run())
     assert summary["needs_human_review"]
+    assert summary["status"] == "incomplete"
+    persisted = json.loads((tmp_path / "out" / "orchestrator_result.json").read_text())
+    assert persisted["status"] == "incomplete" and persisted["blocked_tasks"] == summary["blocked_tasks"]
     assert len(summary["task_verdicts"]["copy_fields"]) == attempts
     assert summary["task_outputs"]["copy_fields"]["qc_passed"] is False
     assert "other_end" in summary["task_outputs"]
@@ -398,3 +401,135 @@ def test_failed_copy_blocks_only_its_descendants(tmp_path: Path, action: str, at
         "scene_vector": ["scene_base"],
     }
     assert summary["blocked_tasks"].keys().isdisjoint(summary["task_outputs"])
+
+
+def test_incomplete_turn_survives_reload_and_retry(tmp_path: Path) -> None:
+    from unittest.mock import AsyncMock
+    from aigc_agent.memory.session import ThreadSessionStore
+    from aigc_agent.orchestrator import ThreadOrchestrator
+
+    first = {"status": "incomplete", "blocked_tasks": {"hero": ["copy"]}, "needs_human_review": True,
+             "task_outputs": {"copy": {"qc_passed": False, "one_id": "invalid", "path": "bad.json"}},
+             "cost_summary": {"total_cost_usd": 0.02}}
+    orch = AsyncMock()
+    orch.execute_complex_prompt.side_effect = [first, {"status": "completed", "task_outputs": {}}]
+    store = ThreadSessionStore(tmp_path / "threads")
+    threads = ThreadOrchestrator(orch, store)
+    result = asyncio.run(threads.run_turn(user_prompt="create", thread_id="demo"))
+    state = store.load("demo")
+    assert result["thread_status"] == state.status == state.turns[-1].status == "incomplete"
+    assert state.turns[-1].blocked_tasks == first["blocked_tasks"]
+    assert state.pending_turn_prompt == "create"
+    assert state.total_cost_usd == 0.02 and "copy" not in state.asset_registry
+    assert threads.get_event_bus("demo").history[-1]["event"] == "turn_incomplete"
+    asyncio.run(threads.run_turn(user_prompt=state.pending_turn_prompt, thread_id="demo"))
+    updated = store.load("demo")
+    assert [turn.status for turn in updated.turns] == ["incomplete", "completed"]
+    assert updated.pending_turn_prompt is None
+
+
+@pytest.mark.parametrize("mode", ["retry", "reject", "changed_product", "changed_image", "changed_prompt", "conflict"])
+def test_replay_reviewed_fields_only_for_matching_blocked_run(tmp_path, mode):
+    client = _MockOpenLuxClient()
+    orch = DAGReActOrchestrator(client, SkillRegistry(REPO_ROOT / "skills"), LongTermMemoryStore(tmp_path / "db"))
+    product = tmp_path / "product.json"
+    product.write_bytes(SAMPLE_JSON.read_bytes())
+    image = tmp_path / "image.jpg"
+    image.write_bytes(SAMPLE_IMG.read_bytes())
+    out = tmp_path / "out"
+    prompt = "hero"
+    plan = ExecutionPlan(plan_summary="reviewed copy", tasks=[
+        PlanTask(task_id="listing", goal="listing", title="listing", tool_name="generate_korean_copy"),
+        PlanTask(task_id="next", goal="next", title="next", tool_name="read_skill_file",
+                 depends_on=["listing"], params={"relative_path": "references/image/prompt-rewrite.md"}),
+    ])
+
+    def run():
+        return asyncio.run(orch.execute_complex_prompt(
+            prompt, product, image, out, prebuilt_plan=plan, enable_progressive_routing=False,
+        ))
+
+    skill = orch.skills.get("kr-coupang-hair-accessories")
+    skill.tool_policy.max_auto_corrections = 0
+    first = run()
+    assert first["blocked_tasks"] == {"next": ["listing"]}
+    draft = out / ".review_copy_draft.json"
+    title = "가벼운" if mode == "reject" else "수정된 제목"
+    draft.write_text(json.dumps({
+        "product_key": first["product_key"], "user_prompt": prompt, "task_id": "listing",
+        "review_input_hash": first["review_input_hash"], "fields": {"ai_title_ko": title},
+        "review_note": "edited",
+    }))
+    if mode == "conflict":
+        with pytest.raises(ValueError, match="differs from the saved checkpoint"):
+            run()
+        assert draft.exists() and client.copy_calls == 1
+        return
+    first["task_outputs"]["listing"]["ai_title_ko"] = title
+    (out / "orchestrator_result.json").write_text(json.dumps(first))
+    if mode == "changed_product":
+        product.write_text(json.dumps({**json.loads(product.read_text()), "title": "updated"}))
+    if mode == "changed_image":
+        Image.new("RGB", (512, 512), "red").save(image)
+    if mode == "changed_prompt":
+        prompt = "different"
+    result = run()
+    copy = result["task_outputs"]["listing"]
+    assert json.loads((out / "copy_fields.json").read_text())["ai_title_ko"] == copy["ai_title_ko"]
+    if mode.startswith("changed"):
+        assert copy["ai_title_ko"] != title
+        return
+    assert copy["ai_title_ko"] == title
+    assert result["review_note"] == "edited"
+    if mode == "reject":
+        assert copy["qc_passed"] is False and draft.exists()
+        assert result["status"] == "incomplete" and "next" not in result["task_outputs"]
+    else:
+        assert copy["qc_passed"] and not draft.exists()
+        assert result["status"] == "completed" and "next" in result["task_outputs"]
+        assert run()["task_outputs"]["listing"]["ai_title_ko"] != title
+
+
+@pytest.mark.parametrize("scenario", ["missing", "missing_copy", "empty", "conflict", "changed_input"])
+def test_missing_media_repair_preserves_approved_copy(tmp_path, scenario):
+    client = _MockOpenLuxClient()
+    orch = DAGReActOrchestrator(client, SkillRegistry(REPO_ROOT / "skills"), LongTermMemoryStore(tmp_path / "db"))
+    out = tmp_path / "run"
+    prompt = "approved"
+    def run():
+        return asyncio.run(orch.execute_complex_prompt(prompt, SAMPLE_JSON, SAMPLE_IMG, out))
+
+    summary = run()
+    assert not summary["needs_human_review"]
+    out_copy = summary["task_outputs"]["copy_fields"]
+    artifact = Path(out_copy["artifact_path"])
+    saved = json.loads(artifact.read_text())
+    out_copy["ai_title_ko"] = "수정된 제목"
+    saved["ai_title_ko"] = "다른 제목" if scenario == "conflict" else out_copy["ai_title_ko"]
+    artifact.write_text(json.dumps(saved))
+    summary.update(human_reviewed=True, review_note="approved text")
+    (out / "orchestrator_result.json").write_text(json.dumps(summary))
+    hero = Path(summary["task_outputs"]["hero_native"]["path"])
+    if scenario == "missing_copy":
+        artifact.unlink()
+    elif scenario == "empty":
+        hero.write_bytes(b"")
+    else:
+        hero.unlink()
+    copy_calls = client.copy_calls
+    if scenario == "conflict":
+        with pytest.raises(ValueError, match="Approved copy"):
+            run()
+        assert json.loads(artifact.read_text()) == saved and client.copy_calls == copy_calls
+        return
+    if scenario == "changed_input":
+        prompt = "different input"
+    repaired = run()
+    if scenario == "changed_input":
+        assert client.copy_calls > copy_calls
+        assert repaired["task_outputs"]["copy_fields"]["ai_title_ko"] != saved["ai_title_ko"]
+        return
+    assert client.copy_calls == copy_calls
+    assert repaired["task_outputs"]["copy_fields"]["ai_title_ko"] == saved["ai_title_ko"]
+    assert repaired["task_verdicts"]["copy_fields"][-1]["passed"]
+    assert Path(repaired["task_outputs"]["hero_native"]["path"]).stat().st_size > 0
