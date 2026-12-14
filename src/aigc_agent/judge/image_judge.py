@@ -24,7 +24,7 @@ from .operators import (
     JudgeOperatorRegistry,
     JudgeOperatorSpec,
 )
-from ..tools.media_gateway import OpenLuxClient, encode_image_data_uri
+from ..tools.media_gateway import OpenLuxClient, encode_image_data_uri, metered_chat_json
 from ..schemas import CriticIssue, CriticVerdict, EvidenceFactSheet
 from ..sop.spec import VisualEvalSpec
 
@@ -697,7 +697,8 @@ class AutoJudgeEngine:
             f"Expected Text Lines: {json.dumps(ctx.expected_lines, ensure_ascii=False)} (forbid_text={ctx.forbid_text})\n"
         )
 
-        res = await ctx.client.chat_json(
+        res, _ = await metered_chat_json(
+            ctx.client, f"image_judge_{ctx.archetype}", ctx.cost_accumulator, ctx.model_router,
             model=ctx.vlm_model,
             messages=[
                 {"role": "system", "content": sys_prompt},
@@ -712,13 +713,6 @@ class AutoJudgeEngine:
             ],
             temperature=0.0,
         )
-        if ctx.cost_accumulator is not None and ctx.model_router is not None:
-            ctx.cost_accumulator.record_llm(
-                f"image_judge_{ctx.archetype}",
-                res.get("model") or ctx.vlm_model or "",
-                res.get("usage") or {},
-                ctx.model_router,
-            )
         d = res["data"] if isinstance(res.get("data"), dict) else {}
         ctx.shared["judge_model"] = str(res.get("model") or "")
         img_dims = (

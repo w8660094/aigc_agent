@@ -11,6 +11,7 @@ import yaml
 from pydantic import BaseModel, Field
 
 from ..schemas import EvidenceFactSheet
+from ..tools.media_gateway import metered_chat_json
 from .spec import SOPEvaluationPolicy, TextTaskEvalSpec, merge_evaluation_policies, merge_text_specs
 
 
@@ -571,7 +572,8 @@ class ProgressiveSkillRouter:
                         "parameters": inline_openai_json_schema(SkillRoutingDecision.model_json_schema()),
                     },
                 }
-                res = await self.client.chat_json(
+                res, _ = await metered_chat_json(
+                    self.client, "skill_router", cost_accumulator, model_router,
                     model=self.llm_model,
                     messages=[
                         {"role": "system", "content": sys_prompt},
@@ -582,17 +584,14 @@ class ProgressiveSkillRouter:
                     tool_choice={"type": "function", "function": {"name": "select_skills"}},
                 )
             else:
-                res = await self.client.chat_json(
+                res, _ = await metered_chat_json(
+                    self.client, "skill_router", cost_accumulator, model_router,
                     model=self.llm_model,
                     messages=[
                         {"role": "system", "content": sys_prompt},
                         {"role": "user", "content": user_msg},
                     ],
                     temperature=0.0,
-                )
-            if cost_accumulator is not None and model_router is not None:
-                cost_accumulator.record_llm(
-                    "skill_router", res.get("model") or self.llm_model or "", res.get("usage") or {}, model_router
                 )
             decision = SkillRoutingDecision.model_validate(res["data"])
         except Exception:

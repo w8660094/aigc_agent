@@ -15,7 +15,7 @@ from ..agents.profile_agent import UserProfileAgent
 from ..agents.schemas import ItemUnderstandingResult, UserProfileResult
 from ..kb.store import KnowledgeBaseRegistry, render_table_markdown
 from ..judge.critics import build_semantic_text_edit_prompt, verify_track_b_ocr_regions, vlm_semantic_ocr
-from .media_gateway import ComfyUIWorkflowExecutor, OpenLuxClient, SmallModelExecutor, encode_image_data_uri
+from .media_gateway import ComfyUIWorkflowExecutor, OpenLuxClient, SmallModelExecutor, encode_image_data_uri, metered_chat_json
 from ..memory.project_memory import ProjectMemoryStore
 from ..memory.store import EpisodicCase, WorkingMemory
 from .model_router import CostAccumulator, ModelCatalogRouter, QualityTier
@@ -944,7 +944,8 @@ class UnifiedToolRegistry:
             '"objective_summary": str, "ref_what": str, "ref_usage": str}\n'
             "Be 100% objective; do NOT invent dimensions or materials not visible."
         )
-        res = await self.client.chat_json(
+        res, _ = await metered_chat_json(
+            self.client, f"curate_ref_{role}", self.costs, self.model_router,
             model=self.vlm_model,
             messages=[
                 {
@@ -956,7 +957,6 @@ class UnifiedToolRegistry:
                 }
             ],
         )
-        self.costs.record_llm(f"curate_ref_{role}", res["model"], res.get("usage") or {}, self.model_router)
         d = res["data"]
         vis = VisualInventory(
             anchor_image_path=str(img_path),
@@ -1076,7 +1076,8 @@ class UnifiedToolRegistry:
         if critic_feedback:
             user_prompt += f"\n=== MANDATORY REVISION FROM CRITIC ===\n{critic_feedback}\n"
 
-        res = await self.client.chat_json(
+        res, cost = await metered_chat_json(
+            self.client, "generate_korean_copy", self.costs, self.model_router,
             model=params.get("model") or self.text_model,
             messages=[
                 {"role": "system", "content": sys_prompt},
@@ -1084,7 +1085,6 @@ class UnifiedToolRegistry:
             ],
             temperature=0.15,
         )
-        cost = self.costs.record_llm("generate_korean_copy", res["model"], res.get("usage") or {}, self.model_router)
         parsed = KoreanAIFieldsOutput.model_validate(res["data"])
         copy_path = self.output_dir / "copy_fields.json"
         copy_path.write_text(parsed.model_dump_json(indent=2), encoding="utf-8")
@@ -1186,7 +1186,8 @@ class UnifiedToolRegistry:
         if critic_feedback:
             user_prompt += f"\n=== MANDATORY REVISION FROM AUTO-JUDGE ===\n{critic_feedback}\n"
 
-        res = await self.client.chat_json(
+        res, cost = await metered_chat_json(
+            self.client, f"generate_text_{task_type}", self.costs, self.model_router,
             model=params.get("model") or self.text_model,
             messages=[
                 {"role": "system", "content": sys_prompt},
@@ -1194,7 +1195,6 @@ class UnifiedToolRegistry:
             ],
             temperature=0.15,
         )
-        cost = self.costs.record_llm(f"generate_text_{task_type}", res["model"], res.get("usage") or {}, self.model_router)
         raw_data = res["data"] if isinstance(res.get("data"), dict) else {}
         content = raw_data.get("content")
         if content is None:

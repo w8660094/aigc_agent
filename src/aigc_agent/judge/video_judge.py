@@ -12,7 +12,7 @@ from pydantic import BaseModel, Field
 
 from .image_judge import _parse_critic_issue_safe
 from .operators import COST_TIER_ORDER, JudgeCostTier, JudgeOperatorOutput, JudgeRole
-from ..tools.media_gateway import OpenLuxClient, SmallModelExecutor, encode_image_data_uri
+from ..tools.media_gateway import OpenLuxClient, SmallModelExecutor, encode_image_data_uri, metered_chat_json
 from ..schemas import CriticIssue, CriticVerdict, EvidenceFactSheet
 from ..sop.spec import VideoEvalSpec
 from .video_critic import compute_frame_drift_metrics, extract_5frame_contact_sheet, get_ffmpeg_binary
@@ -677,7 +677,8 @@ class VideoAutoJudgeEngine:
             f"TASK GOAL: {ctx.task_goal or ctx.user_prompt[:250]}\n"
             f"CV DRIFT METRICS: {json.dumps(ctx.shared.get('drift_metrics') or {}, ensure_ascii=False)}\n"
         )
-        res = await ctx.client.chat_json(
+        res, _ = await metered_chat_json(
+            ctx.client, f"video_judge_{ctx.archetype}", ctx.cost_accumulator, ctx.model_router,
             model=ctx.vlm_model,
             messages=[
                 {"role": "system", "content": sys_prompt},
@@ -692,13 +693,6 @@ class VideoAutoJudgeEngine:
             ],
             temperature=0.0,
         )
-        if ctx.cost_accumulator is not None and ctx.model_router is not None:
-            ctx.cost_accumulator.record_llm(
-                f"video_judge_{ctx.archetype}",
-                res.get("model") or ctx.vlm_model or "",
-                res.get("usage") or {},
-                ctx.model_router,
-            )
         d = res["data"] if isinstance(res.get("data"), dict) else {}
         ctx.shared["judge_model"] = str(res.get("model") or "")
         vid_dims = (
