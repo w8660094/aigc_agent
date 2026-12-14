@@ -33,6 +33,7 @@ from .sop.skill_engine import (
     SkillPolicyGuard,
     SkillRegistry,
     compose_skills,
+    preread_paths,
 )
 from .tools.vector_layout import render_korean_vector_overlay
 from .judge.video_critic import (
@@ -167,6 +168,34 @@ class DesignAgentRuntime:
             if term not in fact_sheet.forbidden_claims.banned_ko_terms:
                 fact_sheet.forbidden_claims.banned_ko_terms.append(term)
         policy_guard = SkillPolicyGuard(skill)
+
+        # Validate selected guides once after routing, before any content calls.
+        extra_names = [s.name for s in skill.secondary_skills]
+        guides: Dict[str, str] = {}
+
+        def load_guides(tool: str, default: str = "") -> str:
+            paths = preread_paths(skill.tool_policy.mandatory_prereads.get(tool)) or ([default] if default else [])
+            for path in paths:
+                if path not in guides:
+                    policy_guard.check_tool_call("read_skill_file")
+                    guides[path] = self.skills.read_reference_file(path, skill.name, extra_skill_names=extra_names)
+                    policy_guard.record_file_read(path)
+                    log_event("macro_2_skill_memory", "tool_call", {"tool": "read_skill_file", "path": path})
+            return "\n\n".join(guides[path] for path in paths)
+
+        load_guides("curate_references")
+        load_guides("generate_korean_copy")
+        if generate_images:
+            img_guide = load_guides("generate_image", "references/image/prompt-rewrite.md")
+            if typography_mode == TypographyMode.TRACK_A_VECTOR:
+                load_guides("render_vector_overlay")
+            if skill.tool_policy.max_auto_corrections > 0:
+                load_guides("edit_image")
+                if typography_mode == TypographyMode.TRACK_B_NATIVE:
+                    load_guides("semantic_ocr_text_edit")
+        if generate_video:
+            vid_guide = load_guides("generate_video", "references/video/prompt-rewrite.md")
+
         await self.memory.init_schema()
         sem_memories = await self.memory.recall_semantic_hierarchy(
             platform=fact_sheet.platform,
@@ -290,14 +319,6 @@ class DesignAgentRuntime:
         lifestyle_node_id: Optional[str] = None
 
         if generate_images:
-            policy_guard.check_tool_call("read_skill_file")
-            extra_names = [s.name for s in skill.secondary_skills]
-            img_guide = self.skills.read_reference_file(
-                "references/image/prompt-rewrite.md", skill.name, extra_skill_names=extra_names
-            )
-            policy_guard.record_file_read("references/image/prompt-rewrite.md")
-            log_event("react_image", "tool_call", {"tool": "read_skill_file", "path": "references/image/prompt-rewrite.md"})
-
             image_plan = await self._plan_image_prompts(
                 wm=wm,
                 ai_text=ai_text,
@@ -527,15 +548,6 @@ class DesignAgentRuntime:
             else (ref_img_path if ref_img_path.is_file() else None)
         )
         if generate_video and video_start_frame is not None:
-            policy_guard.check_tool_call("read_skill_file")
-            vid_guide = self.skills.read_reference_file(
-                "references/video/prompt-rewrite.md",
-                skill.name,
-                extra_skill_names=[s.name for s in skill.secondary_skills],
-            )
-            policy_guard.record_file_read("references/video/prompt-rewrite.md")
-            log_event("react_video", "tool_call", {"tool": "read_skill_file", "path": "references/video/prompt-rewrite.md"})
-
             vid_prompt = (
                 "5-second single-take Korean minimalist e-commerce product showcase video starting from the provided frame. "
                 f"Product lock: {ledger_item.ref_what}. "

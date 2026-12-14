@@ -84,3 +84,46 @@ def test_missing_required_operator_cannot_be_fixed_by_regenerating(tmp_path):
     assert verdicts[0]["issues"][0]["code"] == "MISSING_REQUIRED_JUDGE_OPERATOR"
     assert client.calls == 1
     assert len(verdicts) == 1
+
+
+@pytest.mark.parametrize("tool", ["generate_image", "generate_video", "generate_korean_copy"])
+def test_legacy_runtime_checks_composed_guides_before_model_calls(tmp_path, tool):
+    from unittest.mock import AsyncMock
+    from aigc_agent.runtime import DesignAgentRuntime
+
+    skills = SkillRegistry(ROOT / "skills")
+    primary = skills.get("kr-coupang-hair-accessories")
+    overlay = skills.get("kr-minimal-editorial-lookbook")
+    overlay.tool_policy.mandatory_prereads[tool] = "references/missing.md"
+    client = AsyncMock()
+    client.chat_json.side_effect = AssertionError("Should fail before any generation or image analysis")
+    runtime = DesignAgentRuntime(client, skills, LongTermMemoryStore(tmp_path / "memory.db"))
+    runtime.skill_router.route_and_compose = AsyncMock(return_value=compose_skills(primary, [overlay]))
+    with pytest.raises(FileNotFoundError, match="missing.md"):
+        asyncio.run(runtime.run_product_enrichment(
+            ROOT / "tests/fixtures/coupang_pid_6561756988_product.json",
+            ROOT / "tests/fixtures/coupang_6561756988_main.jpg", tmp_path / "run",
+            user_prompt="create", generate_images=tool == "generate_image", generate_video=tool == "generate_video",
+        ))
+    client.chat_json.assert_not_awaited()
+
+
+def test_legacy_runtime_reads_each_selected_guide_once(tmp_path):
+    from unittest.mock import AsyncMock, Mock
+    from aigc_agent.runtime import DesignAgentRuntime
+
+    skills = SkillRegistry(ROOT / "skills")
+    primary = skills.get("kr-coupang-hair-accessories")
+    overlay = skills.get("kr-minimal-editorial-lookbook")
+    overlay.tool_policy.mandatory_prereads.update(generate_image=OVERLAY, generate_video="video-only.md")
+    skills.read_reference_file = Mock(return_value="guide")
+    runtime = DesignAgentRuntime(AsyncMock(), skills, LongTermMemoryStore(tmp_path / "memory.db"))
+    runtime.skill_router.route_and_compose = AsyncMock(return_value=compose_skills(primary, [overlay]))
+    runtime._curate_reference_image = AsyncMock(side_effect=RuntimeError("end of preflight"))
+    with pytest.raises(RuntimeError, match="end of preflight"):
+        asyncio.run(runtime.run_product_enrichment(
+            ROOT / "tests/fixtures/coupang_pid_6561756988_product.json",
+            ROOT / "tests/fixtures/coupang_6561756988_main.jpg", tmp_path / "run",
+            user_prompt="create", generate_images=True, generate_video=False,
+        ))
+    assert [call.args[0] for call in skills.read_reference_file.call_args_list] == [PRIMARY, OVERLAY]
