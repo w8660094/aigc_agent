@@ -8,7 +8,7 @@ import pytest
 import yaml
 from PIL import Image
 
-from aigc_agent.harness.dataset import load_dataset
+from public_agent.harness.dataset import load_dataset
 
 script = runpy.run_path(str(Path(__file__).resolve().parents[1] / "scripts/split_benchmark.py"))
 main, split_dataset = script["main"], script["split_dataset"]

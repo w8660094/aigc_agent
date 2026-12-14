@@ -7,8 +7,8 @@ import asyncio
 import json
 from pathlib import Path
 
-from aigc_agent.sop.skill_engine import SkillRegistry
-from aigc_agent.sop.skill_evolver import SkillSelfEvolver
+from public_agent.sop.skill_engine import SkillRegistry
+from public_agent.sop.skill_evolver import SkillSelfEvolver
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]

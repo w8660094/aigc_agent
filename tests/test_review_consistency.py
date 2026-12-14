@@ -7,9 +7,9 @@ import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 
-from aigc_agent.batch_runner import AsyncBatchRunner
-from aigc_agent.review_console import create_review_app
-from aigc_agent.tools.vector_layout import render_korean_vector_overlay
+from public_agent.batch_runner import AsyncBatchRunner
+from public_agent.review_console import create_review_app
+from public_agent.tools.vector_layout import render_korean_vector_overlay
 
 
 @pytest.fixture

@@ -7,7 +7,7 @@ from typing import Any, Dict, List
 
 from PIL import Image
 
-from aigc_agent.agents import (
+from public_agent.agents import (
     CandidateAudienceSegment,
     ItemUnderstandingAgent,
     ItemUnderstandingResult,
@@ -16,11 +16,11 @@ from aigc_agent.agents import (
     UserProfileAgent,
     UserProfileResult,
 )
-from aigc_agent.memory.store import LongTermMemoryStore
-from aigc_agent.orchestrator import DAGReActOrchestrator
-from aigc_agent.planner import ExecutionPlan, PlanTask
-from aigc_agent.schemas import EvidenceFactSheet, ForbiddenClaims
-from aigc_agent.sop.skill_engine import SkillRegistry
+from public_agent.memory.store import LongTermMemoryStore
+from public_agent.orchestrator import DAGReActOrchestrator
+from public_agent.planner import ExecutionPlan, PlanTask
+from public_agent.schemas import EvidenceFactSheet, ForbiddenClaims
+from public_agent.sop.skill_engine import SkillRegistry
 
 
 def _make_sample_image(path: Path) -> Path:

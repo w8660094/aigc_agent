@@ -6,7 +6,7 @@ import pytest
 import yaml
 from PIL import Image
 
-from aigc_agent.harness.dataset import load_dataset
+from public_agent.harness.dataset import load_dataset
 
 
 @pytest.fixture

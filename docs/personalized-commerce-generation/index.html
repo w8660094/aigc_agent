@@ -382,7 +382,7 @@
   <div class="section-head">
     <p class="eyebrow">Coupang · 建议方案</p>
     <h2>Coupang 个性化内容设计</h2>
-    <p>用 <b>USP（商品卖点）</b>走一遍 <code>aigc_agent</code> 的现有生成、质检和返修，再演示怎样基于同一组选项级证据按购物需求生成变体。Review summary 和 Product summary 也可复用证据、版本和实验基础设施，各自验收。</p>
+    <p>用 <b>USP（商品卖点）</b>走一遍 <code>public_agent</code> 的现有生成、质检和返修，再演示怎样基于同一组选项级证据按购物需求生成变体。Review summary 和 Product summary 也可复用证据、版本和实验基础设施，各自验收。</p>
   </div>
   <nav class="road-nav" aria-label="Coupang 方案导航">
     <a href="#coupang-usp">USP 实例</a><a href="#coupang-evidence">已有工作</a><a href="#coupang-modules">模块分工</a><a href="#coupang-memory">记忆设计</a><a href="#coupang-online">接入与迭代</a>
@@ -396,8 +396,8 @@
       <li class="system-node"><h4>生成韩语卖点</h4><p><code>task_type=usp</code> 默认输出列表。提示加入事实约束、SOP、语义记忆及可用的评论。模型返回 <code>content</code>，并记录模型、成本和产物血缘。</p></li>
       <li class="system-node"><h4>质检、返修与留痕</h4><p>L0 按 SOP 查条数、禁词和数字，按词与双字片段的 Jaccard 重合度查重复。通过后用 L2 评估事实、SOP、卖点区分度、表达和简洁性。失败带 <code>critic_feedback</code> 限次重写，耗尽重试交人工。</p></li>
     </ol>
-    <p class="coupang-source"><a href="https://github.com/w8660094/aigc_agent/blob/28bf5e6787f82179ecf26d8b2fce86543ec0f146/src/aigc_agent/coupang_pack.py#L28">商品事实表</a> <a href="https://github.com/w8660094/aigc_agent/blob/28bf5e6787f82179ecf26d8b2fce86543ec0f146/src/aigc_agent/tool_registry.py#L575">USP 生成工具</a> <a href="https://github.com/w8660094/aigc_agent/blob/28bf5e6787f82179ecf26d8b2fce86543ec0f146/src/aigc_agent/orchestrator.py#L452">质检入口</a> <a href="https://github.com/w8660094/aigc_agent/blob/28bf5e6787f82179ecf26d8b2fce86543ec0f146/src/aigc_agent/orchestrator.py#L608">返修循环</a></p>
-    <aside class="note"><h4>离线回归里的两轮 USP</h4><p>测试给发夹套装配置了 3–4 条韩语卖点的 SOP，并预置任务计划。模拟首稿只有两条，含禁词「최고」，两条重复。L0 报 <code>ITEM_COUNT_TOO_FEW</code>、<code>SOP_BANNED_TERM</code>、<code>DUPLICATE_TEXT_ITEMS</code> 并跳过语义评分。返修带着失败信息再生成，第二稿为三条，在测试的模拟评分中通过。这个回放验证了控制流。</p><p class="coupang-source"><a href="https://github.com/w8660094/aigc_agent/blob/28bf5e6787f82179ecf26d8b2fce86543ec0f146/tests/test_sop_and_text_auto_judge.py#L421">USP 回归测试</a></p></aside>
+    <p class="coupang-source"><a href="https://github.com/w8660094/public_agent/blob/main/src/public_agent/coupang_pack.py#L46">商品事实表</a> <a href="https://github.com/w8660094/public_agent/blob/main/src/public_agent/tools/registry.py#L1142">USP 生成工具</a> <a href="https://github.com/w8660094/public_agent/blob/main/src/public_agent/orchestrator.py#L758">质检入口</a> <a href="https://github.com/w8660094/public_agent/blob/main/src/public_agent/orchestrator.py#L962">返修循环</a></p>
+    <aside class="note"><h4>离线回归里的两轮 USP</h4><p>测试给发夹套装配置了 3–4 条韩语卖点的 SOP，并预置任务计划。模拟首稿只有两条，含禁词「최고」，两条重复。L0 报 <code>ITEM_COUNT_TOO_FEW</code>、<code>SOP_BANNED_TERM</code>、<code>DUPLICATE_TEXT_ITEMS</code> 并跳过语义评分。返修带着失败信息再生成，第二稿为三条，在测试的模拟评分中通过。这个回放验证了控制流。</p><p class="coupang-source"><a href="https://github.com/w8660094/public_agent/blob/main/tests/test_sop_and_text_auto_judge.py#L422">USP 回归测试</a></p></aside>
     <p>现有 <code>content</code> 是字符串列表，每条卖点的事实引用与适用场景还需单独结构化。生成器可接收原评或预处理评论，数字规则也会查找证据文本中的相同片段。生产版应逐条验证证据的类型、选项归属和支持范围，避免把相邻规格的数据或用户感受写成可量化商品承诺。</p>
 
     <h4>同一商品的三个生成输入</h4>
@@ -424,9 +424,9 @@
   <section class="coupang-block" id="coupang-evidence">
     <h3>沿用什么，先改哪里</h3>
     <div class="finding-list">
-      <article><span class="finding-tag">已有生产链</span><div><p><code>aigc_agent</code> 已有 Coupang 商品数据包、事实表、SOP/Skill、任务 DAG、工具注册、模型路由、按模态质检及人工审校。基线 <code>28bf5e6</code> 的 50 项离线测试复跑通过。现有 <code>ThreadSessionStore</code> 存的是运营审校的跨轮状态。线上买家会话、个性化曝光和结果归因是本方案的新增接口。</p><p class="coupang-source"><a href="https://github.com/w8660094/aigc_agent/tree/28bf5e6787f82179ecf26d8b2fce86543ec0f146">代码基线</a></p></div></article>
-      <article><span class="finding-tag">摘要证据</span><div><p>当前文本生成器可把评论块传给各任务，评论预处理以关键词统计主题、用星级和词表判断褒贬。先增加两种有类型的证据输入。商品摘要只用核验规格，评论摘要用带来源、规格归属和主题分布的评论片段。先用规则做基线，再验证韩语模型能否改善否定句、多方面混合评价和相关性。</p><p class="coupang-source"><a href="https://github.com/w8660094/aigc_agent/blob/28bf5e6787f82179ecf26d8b2fce86543ec0f146/src/aigc_agent/tool_registry.py#L575">现有文本工具</a> <a href="https://github.com/w8660094/aigc_agent/blob/28bf5e6787f82179ecf26d8b2fce86543ec0f146/src/aigc_agent/tool_registry.py#L1043">评论预处理</a></p></div></article>
-      <article><span class="finding-tag">历史经验</span><div><p>当前案例按类目和正负结果取最近记录，DAG 完成时按整次运行写入，而且将任务类型记为图像。生产版按单个产物记录，至少绑定市场、租户、商品或类目、模态、版本和人工审校状态。自动评分、人工采纳、线上增量是三个独立的结果字段。</p><p class="coupang-source"><a href="https://github.com/w8660094/aigc_agent/blob/28bf5e6787f82179ecf26d8b2fce86543ec0f146/src/aigc_agent/memory.py#L201">案例召回</a> <a href="https://github.com/w8660094/aigc_agent/blob/28bf5e6787f82179ecf26d8b2fce86543ec0f146/src/aigc_agent/orchestrator.py#L764">案例写入</a></p></div></article>
+      <article><span class="finding-tag">已有生产链</span><div><p><code>public_agent</code> 已有 Coupang 商品数据包、事实表、SOP/Skill、任务 DAG、工具注册、模型路由、按模态质检及人工审校。基线 <code>28bf5e6</code> 的 50 项离线测试复跑通过。现有 <code>ThreadSessionStore</code> 存的是运营审校的跨轮状态。线上买家会话、个性化曝光和结果归因是本方案的新增接口。</p><p class="coupang-source"><a href="https://github.com/w8660094/public_agent/tree/28bf5e6787f82179ecf26d8b2fce86543ec0f146">代码基线</a></p></div></article>
+      <article><span class="finding-tag">摘要证据</span><div><p>当前文本生成器可把评论块传给各任务，评论预处理以关键词统计主题、用星级和词表判断褒贬。先增加两种有类型的证据输入。商品摘要只用核验规格，评论摘要用带来源、规格归属和主题分布的评论片段。先用规则做基线，再验证韩语模型能否改善否定句、多方面混合评价和相关性。</p><p class="coupang-source"><a href="https://github.com/w8660094/public_agent/blob/main/src/public_agent/tools/registry.py#L1142">现有文本工具</a> <a href="https://github.com/w8660094/public_agent/blob/main/src/public_agent/tools/registry.py#L1673">评论预处理</a></p></div></article>
+      <article><span class="finding-tag">历史经验</span><div><p>当前案例按类目和正负结果取最近记录，DAG 完成时按整次运行写入，而且将任务类型记为图像。生产版按单个产物记录，至少绑定市场、租户、商品或类目、模态、版本和人工审校状态。自动评分、人工采纳、线上增量是三个独立的结果字段。</p><p class="coupang-source"><a href="https://github.com/w8660094/public_agent/blob/main/src/public_agent/memory/store.py#L279">案例召回</a> <a href="https://github.com/w8660094/public_agent/blob/main/src/public_agent/orchestrator.py#L1169">案例写入</a></p></div></article>
     </div>
     <p class="coupang-source">字节提供离线生成与线上交付的分工。京东提供同商品相关的历史筛选。快手用结构化脚本承接偏好，并按反馈定位可修复环节。WhatsApp 的三种话术说明可以先用简单规则驱动变体。<a href="#hllm">字节</a> <a href="#uniad">京东</a> <a href="#maps">快手</a> <a href="#whatsapp">WhatsApp</a></p>
   </section>

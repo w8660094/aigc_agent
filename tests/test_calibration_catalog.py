@@ -10,7 +10,7 @@ from unittest.mock import AsyncMock
 import pytest
 from PIL import Image
 
-from aigc_agent.judge.image_judge import DeterministicImageChecks, PairwiseJudgeResult
+from public_agent.judge.image_judge import DeterministicImageChecks, PairwiseJudgeResult
 
 
 @pytest.fixture

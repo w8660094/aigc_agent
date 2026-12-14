@@ -7,10 +7,10 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
-from aigc_agent.tools.media_gateway import OpenLuxClient
-from aigc_agent.memory.store import LongTermMemoryStore
-from aigc_agent.orchestrator import DAGReActOrchestrator
-from aigc_agent.sop.skill_engine import SkillRegistry
+from public_agent.tools.media_gateway import OpenLuxClient
+from public_agent.memory.store import LongTermMemoryStore
+from public_agent.orchestrator import DAGReActOrchestrator
+from public_agent.sop.skill_engine import SkillRegistry
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -39,7 +39,7 @@ SHARED_VERBATIM_PROMPT = (
 
 async def main() -> None:
     load_dotenv(REPO_ROOT / ".env")
-    out_dir = REPO_ROOT / "data" / "outputs" / "head_to_head_5archetypes_aigc_agent"
+    out_dir = REPO_ROOT / "data" / "outputs" / "head_to_head_5archetypes_public_agent"
     out_dir.mkdir(parents=True, exist_ok=True)
     (out_dir / "verbatim_prompt.txt").write_text(SHARED_VERBATIM_PROMPT, encoding="utf-8")
 

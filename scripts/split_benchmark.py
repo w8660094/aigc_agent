@@ -10,7 +10,7 @@ from tempfile import NamedTemporaryFile
 
 import yaml
 
-from aigc_agent.harness.dataset import _key, _UniqueKeysLoader, load_dataset
+from public_agent.harness.dataset import _key, _UniqueKeysLoader, load_dataset
 
 
 def split_dataset(source: Path, output: Path, seed: int = 42) -> None:

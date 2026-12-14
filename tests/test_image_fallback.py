@@ -6,11 +6,11 @@ import httpx
 import pytest
 from PIL import Image
 
-from aigc_agent.memory import WorkingMemory
-from aigc_agent.schemas import EvidenceFactSheet, ForbiddenClaims
-from aigc_agent.sop.skill_engine import SkillPolicyGuard, SkillRegistry
-from aigc_agent.tools.media_gateway import OpenLuxClient
-from aigc_agent.tools.registry import UnifiedToolRegistry
+from public_agent.memory import WorkingMemory
+from public_agent.schemas import EvidenceFactSheet, ForbiddenClaims
+from public_agent.sop.skill_engine import SkillPolicyGuard, SkillRegistry
+from public_agent.tools.media_gateway import OpenLuxClient
+from public_agent.tools.registry import UnifiedToolRegistry
 
 
 @pytest.fixture
@@ -165,8 +165,8 @@ def test_inline_result_decode_failure_is_not_replayed(monkeypatch, registry, mod
 
 
 def test_probe_budget_includes_completed_image_when_download_fails(monkeypatch, tmp_path):
-    from aigc_agent.harness.eval_suite import run_l2_visual_capability_probes
-    from aigc_agent.harness.genome import HarnessArchive
+    from public_agent.harness.eval_suite import run_l2_visual_capability_probes
+    from public_agent.harness.genome import HarnessArchive
 
     root = Path(__file__).resolve().parents[1]
     calls = []

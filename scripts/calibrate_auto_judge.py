@@ -12,11 +12,11 @@ from dotenv import load_dotenv
 from PIL import Image
 from pydantic import BaseModel, ConfigDict, Field
 
-from aigc_agent.coupang_pack import load_coupang_product_pack
-from aigc_agent.harness.dataset import load_dataset
-from aigc_agent.judge.critics import vlm_critique_image
-from aigc_agent.judge.image_judge import AutoJudgeEngine, compute_calibration_metrics
-from aigc_agent.tools.media_gateway import OpenLuxClient
+from public_agent.coupang_pack import load_coupang_product_pack
+from public_agent.harness.dataset import load_dataset
+from public_agent.judge.critics import vlm_critique_image
+from public_agent.judge.image_judge import AutoJudgeEngine, compute_calibration_metrics
+from public_agent.tools.media_gateway import OpenLuxClient
 
 REPO = Path(__file__).resolve().parents[1]
 
@@ -75,7 +75,7 @@ def _prepare(args: argparse.Namespace) -> tuple[dict, list[dict], list[dict]]:
         root = labels_file.parent
     else:
         # Historical local outputs use paths relative to the repository.
-        from aigc_agent.harness.eval_suite import GOLDEN_VISUAL_PROBES, legacy_inventory, legacy_sample_paths
+        from public_agent.harness.eval_suite import GOLDEN_VISUAL_PROBES, legacy_inventory, legacy_sample_paths
 
         sheet, ref = load_coupang_product_pack(*legacy_sample_paths(REPO))
         sheet.visual_inventory = legacy_inventory(ref)

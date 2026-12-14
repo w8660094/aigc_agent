@@ -8,10 +8,10 @@ from pathlib import Path
 import pytest
 import yaml
 
-from aigc_agent.harness.benchmark import Variant, compare_variants
-from aigc_agent.harness.dataset import load_dataset
-from aigc_agent.harness.eval_suite import run_l2_visual_capability_probes
-from aigc_agent.harness.genome import default_baseline_genome
+from public_agent.harness.benchmark import Variant, compare_variants
+from public_agent.harness.dataset import load_dataset
+from public_agent.harness.eval_suite import run_l2_visual_capability_probes
+from public_agent.harness.genome import default_baseline_genome
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "scripts"

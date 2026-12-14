@@ -10,9 +10,9 @@ from types import SimpleNamespace
 import pytest
 import yaml
 
-from aigc_agent.harness.genome import HarnessArchive
-from aigc_agent.harness.model_upgrade_adapter import DevelopmentSample, ModelUpgradeAdapter
-from aigc_agent.judge.image_judge import AutoJudgeEngine
+from public_agent.harness.genome import HarnessArchive
+from public_agent.harness.model_upgrade_adapter import DevelopmentSample, ModelUpgradeAdapter
+from public_agent.judge.image_judge import AutoJudgeEngine
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -100,7 +100,7 @@ def test_rsi_only_uses_selected_development_traces(tmp_path, catalog, monkeypatc
     ["--sku-id", "demo-ball", "--max-budget-usd", "NaN"], ["--sku-id", "demo-ball", "--candidate-model", " "],
 ])
 def test_cli_rejects_bad_inputs_before_client_init(tmp_path, catalog, monkeypatch, args):
-    from aigc_agent.tools import media_gateway
+    from public_agent.tools import media_gateway
 
     script = str(ROOT / "scripts/adapt_new_model.py")
     monkeypatch.setattr(media_gateway, "OpenLuxClient", lambda: pytest.fail("unexpected client initialization"))

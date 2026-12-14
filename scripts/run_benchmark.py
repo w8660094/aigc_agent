@@ -8,10 +8,10 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
-from aigc_agent.harness.benchmark import Variant, compare_variants
-from aigc_agent.harness.dataset import load_dataset
-from aigc_agent.harness.genome import HarnessGenome
-from aigc_agent.tools.media_gateway import OpenLuxClient
+from public_agent.harness.benchmark import Variant, compare_variants
+from public_agent.harness.dataset import load_dataset
+from public_agent.harness.genome import HarnessGenome
+from public_agent.tools.media_gateway import OpenLuxClient
 
 
 def main() -> int:

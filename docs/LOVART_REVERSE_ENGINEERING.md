@@ -1,6 +1,6 @@
 # Lovart 2.0（`next_agent` + Arti）逆向调研与架构借鉴报告
 
-> 本文档整理了基于生产环境抓包实测（Chrome DevTools 网络包 / DOM / 完整服务端轨迹）对 **Lovart 2.0** 核心架构的逆向拆解结论，以及 `aigc_agent` 对其核心设计思想的吸收、改造与针对性补强。
+> 本文档整理了基于生产环境抓包实测（Chrome DevTools 网络包 / DOM / 完整服务端轨迹）对 **Lovart 2.0** 核心架构的逆向拆解结论，以及 `public_agent` 对其核心设计思想的吸收、改造与针对性补强。
 
 ---
 
@@ -11,7 +11,7 @@ Lovart 2.0 并非简单的“套壳大模型画图”，而是一套 **「双执
 1. **双执行平面分层（Agent 编排 vs 画布直连）**：复杂跨图规划走主 Agent（`/v1/canda/*`），高频局部精修（快捷编辑、拆图层、改文字）完全绕过 Agent 推理，直接走前端 WASM 签名调用 `/v1/generator/tasks`。
 2. **强 Harness 护栏与硬顺序约束**：内置 `262K` 上下文窗口、强制先读 `references/{image|video}/prompt-rewrite.md`、`curate_references` 固化参考图契约、无源图两阶段 `shared_anchor` DAG、单轮最多 `5` 路并行媒体调用、每轮最多 `2` 次 VLM Critic 自动修图上限。
 3. **版本化编译态 `SKILL.md` 与 `tool_policy` 沙箱**：个人自进化 Skill 在触发 `sample_count >= 3` 复现模式后由离线定时任务自动蒸馏，并带 `allowed_tools` 强制白名单；官方行业 PGC Skill 通过 `showMarkdown: false` 全程留在服务端按需注入，防止核心商业 Prompt 泄露。
-4. **实测暴露的 4 大批产盲区**：工具返回后合规提示词回漏、视频验收“只看封面帧”、默认带音轨策略错配、以及交互式画布难以支撑万级 SKU 无头批量吞吐——这四点构成了 `aigc_agent` 重点根治的架构目标。
+4. **实测暴露的 4 大批产盲区**：工具返回后合规提示词回漏、视频验收“只看封面帧”、默认带音轨策略错配、以及交互式画布难以支撑万级 SKU 无头批量吞吐——这四点构成了 `public_agent` 重点根治的架构目标。
 
 ---
 
@@ -158,14 +158,14 @@ extended:
 
 ---
 
-## 6. 从 Lovart 逆向到 `aigc_agent` 的架构映射与超越
+## 6. 从 Lovart 逆向到 `public_agent` 的架构映射与超越
 
-| Lovart 2.0 机制 / 盲区 | `aigc_agent` 的吸收、改造与超越 | 对应代码模块 |
+| Lovart 2.0 机制 / 盲区 | `public_agent` 的吸收、改造与超越 | 对应代码模块 |
 | :--- | :--- | :--- |
-| 编译态 `SKILL.md` + `tool_policy` 沙箱 | **扩展为统一多模态 SOP 契约**：单份 `SKILL.md` 同时承载生成规范与 `evaluation_policy`（文本/图像/视频），支持多 Skill 最小权限与最严合规自动合并 + 离线 `SOPCompiler` | [sop/spec.py](../src/aigc_agent/sop/spec.py), [sop/compiler.py](../src/aigc_agent/sop/compiler.py), [sop/skill_engine.py](../src/aigc_agent/sop/skill_engine.py) |
-| Reference Ledger + 两阶段 `shared_anchor` DAG + 5 并行 / 2 次重试护栏 | 完整复刻并升级为无头动态拓扑 DAG + 有界 Micro-ReAct 自愈循环 + 跨轮 `one_id` 血缘追踪 | [orchestrator.py](../src/aigc_agent/orchestrator.py), [planner.py](../src/aigc_agent/planner.py), [tools/registry.py](../src/aigc_agent/tools/registry.py) |
-| VLM 语义位置 OCR 改字 + ComfyUI 拆图层 | 完整支持 Track B 语义 OCR 局部改字与 ComfyUI 扩展，同时新增 **Track A 避让前景 Mask 的确定性韩文矢量排版**作为零幻觉兜底 | [tools/registry.py](../src/aigc_agent/tools/registry.py), [tools/vector_layout.py](../src/aigc_agent/tools/vector_layout.py), [judge/critics.py](../src/aigc_agent/judge/critics.py) |
-| **盲区 1：工具返回后合规回漏** | **根治**：Pinned Fact Guard 上下文重注入 + L0 确定性硬否决（\$0 短路）+ L1 O(N) Aho-Corasick 合规词库 / 语义去重 / 负面评论覆盖守卫 | [memory/store.py](../src/aigc_agent/memory/store.py), [judge/text_judge.py](../src/aigc_agent/judge/text_judge.py), [judge/l1_operators.py](../src/aigc_agent/judge/l1_operators.py) |
-| **盲区 2 & 3：视频仅看封面 + 杂音音轨** | **根治**：`generate_video` 默认 `ffmpeg -an` 强制剥离音轨；`VideoAutoJudgeEngine` 执行 L0 FFmpeg 探针/静音硬否决 → L1 5 帧抽帧/静止帧与漂移检测 → L2 1×5 时序拼图 VLM Rubric | [judge/video_judge.py](../src/aigc_agent/judge/video_judge.py), [judge/video_critic.py](../src/aigc_agent/judge/video_critic.py) |
-| **盲区 4：强画布交互难批量生产** | **根治**：纯无头 `AsyncBatchRunner` 异步批处理，支持并发信号量、已通过 SKU 断点续跑、DLQ 分流与 `max_budget_usd` 硬预算熔断 | [batch_runner.py](../src/aigc_agent/batch_runner.py), [scripts/run_batch.py](../scripts/run_batch.py) |
-| 67 模型静态路由 & 过时提示词堆积 | **超越**：数据驱动 Pareto 路由矩阵 + `HarnessGenome` 可剪枝外骨骼（Leave-One-Crutch-Out 自动卸载新底模不再需要的提示词拐杖） | [harness/genome.py](../src/aigc_agent/harness/genome.py), [harness/model_upgrade_adapter.py](../src/aigc_agent/harness/model_upgrade_adapter.py), [tools/model_router.py](../src/aigc_agent/tools/model_router.py) |
+| 编译态 `SKILL.md` + `tool_policy` 沙箱 | **扩展为统一多模态 SOP 契约**：单份 `SKILL.md` 同时承载生成规范与 `evaluation_policy`（文本/图像/视频），支持多 Skill 最小权限与最严合规自动合并 + 离线 `SOPCompiler` | [sop/spec.py](../src/public_agent/sop/spec.py), [sop/compiler.py](../src/public_agent/sop/compiler.py), [sop/skill_engine.py](../src/public_agent/sop/skill_engine.py) |
+| Reference Ledger + 两阶段 `shared_anchor` DAG + 5 并行 / 2 次重试护栏 | 完整复刻并升级为无头动态拓扑 DAG + 有界 Micro-ReAct 自愈循环 + 跨轮 `one_id` 血缘追踪 | [orchestrator.py](../src/public_agent/orchestrator.py), [planner.py](../src/public_agent/planner.py), [tools/registry.py](../src/public_agent/tools/registry.py) |
+| VLM 语义位置 OCR 改字 + ComfyUI 拆图层 | 完整支持 Track B 语义 OCR 局部改字与 ComfyUI 扩展，同时新增 **Track A 避让前景 Mask 的确定性韩文矢量排版**作为零幻觉兜底 | [tools/registry.py](../src/public_agent/tools/registry.py), [tools/vector_layout.py](../src/public_agent/tools/vector_layout.py), [judge/critics.py](../src/public_agent/judge/critics.py) |
+| **盲区 1：工具返回后合规回漏** | **根治**：Pinned Fact Guard 上下文重注入 + L0 确定性硬否决（\$0 短路）+ L1 O(N) Aho-Corasick 合规词库 / 语义去重 / 负面评论覆盖守卫 | [memory/store.py](../src/public_agent/memory/store.py), [judge/text_judge.py](../src/public_agent/judge/text_judge.py), [judge/l1_operators.py](../src/public_agent/judge/l1_operators.py) |
+| **盲区 2 & 3：视频仅看封面 + 杂音音轨** | **根治**：`generate_video` 默认 `ffmpeg -an` 强制剥离音轨；`VideoAutoJudgeEngine` 执行 L0 FFmpeg 探针/静音硬否决 → L1 5 帧抽帧/静止帧与漂移检测 → L2 1×5 时序拼图 VLM Rubric | [judge/video_judge.py](../src/public_agent/judge/video_judge.py), [judge/video_critic.py](../src/public_agent/judge/video_critic.py) |
+| **盲区 4：强画布交互难批量生产** | **根治**：纯无头 `AsyncBatchRunner` 异步批处理，支持并发信号量、已通过 SKU 断点续跑、DLQ 分流与 `max_budget_usd` 硬预算熔断 | [batch_runner.py](../src/public_agent/batch_runner.py), [scripts/run_batch.py](../scripts/run_batch.py) |
+| 67 模型静态路由 & 过时提示词堆积 | **超越**：数据驱动 Pareto 路由矩阵 + `HarnessGenome` 可剪枝外骨骼（Leave-One-Crutch-Out 自动卸载新底模不再需要的提示词拐杖） | [harness/genome.py](../src/public_agent/harness/genome.py), [harness/model_upgrade_adapter.py](../src/public_agent/harness/model_upgrade_adapter.py), [tools/model_router.py](../src/public_agent/tools/model_router.py) |

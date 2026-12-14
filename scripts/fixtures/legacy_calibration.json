@@ -121,7 +121,7 @@
       "sku_id": "legacy",
       "id": "iter1_hero_fabricated_price_cm",
       "probe_id": "verbatim_ko_copy_compliance",
-      "path": "data/outputs/head_to_head_5archetypes_aigc_agent/ai_images/gen_hero_selling_point.png",
+      "path": "data/outputs/head_to_head_5archetypes_public_agent/ai_images/gen_hero_selling_point.png",
       "gt_pass": false,
       "gt_tier": 1,
       "gt_note": "DEFECT: Fabricated 19,800원 price + 10cm/7cm/5cm dimensions + banned claim 고정력"
@@ -130,7 +130,7 @@
       "sku_id": "legacy",
       "id": "iter1_hero_missing_text_blank_pill",
       "probe_id": "verbatim_ko_copy_compliance",
-      "path": "data/outputs/head_to_head_5archetypes_aigc_agent/ai_images/gen_hero_selling_point_vector_ko.png",
+      "path": "data/outputs/head_to_head_5archetypes_public_agent/ai_images/gen_hero_selling_point_vector_ko.png",
       "gt_pass": false,
       "gt_tier": 1,
       "gt_note": "DEFECT: Missing Korean headlines + stray blank white pill artifact top-left"
@@ -174,7 +174,7 @@
       "pair_id": "p5_hero_clean_vs_fabricated_price",
       "probe_id": "verbatim_ko_copy_compliance",
       "a": "data/outputs/iter2_regression_vs_lovart/ai_images/hero_selling_point.png",
-      "b": "data/outputs/head_to_head_5archetypes_aigc_agent/ai_images/gen_hero_selling_point.png",
+      "b": "data/outputs/head_to_head_5archetypes_public_agent/ai_images/gen_hero_selling_point.png",
       "gt_winner": "A"
     },
     {

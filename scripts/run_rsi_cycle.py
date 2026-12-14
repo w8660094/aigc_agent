@@ -7,11 +7,11 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
-from aigc_agent.coupang_pack import load_coupang_product_pack
-from aigc_agent.harness.genome import HarnessArchive
-from aigc_agent.harness.model_upgrade_adapter import DevelopmentSample
-from aigc_agent.tools.media_gateway import OpenLuxClient
-from aigc_agent.harness.rsi_proposer import GEPATraceCurator, MetaHarnessRSIProposer
+from public_agent.coupang_pack import load_coupang_product_pack
+from public_agent.harness.genome import HarnessArchive
+from public_agent.harness.model_upgrade_adapter import DevelopmentSample
+from public_agent.tools.media_gateway import OpenLuxClient
+from public_agent.harness.rsi_proposer import GEPATraceCurator, MetaHarnessRSIProposer
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
