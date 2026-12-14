@@ -18,12 +18,14 @@ from .harness.genome import HarnessArchive
 from .memory.project_memory import ProjectMemoryCategory, ProjectMemoryStore
 from .memory.store import LongTermMemoryStore
 from .orchestrator import ThreadOrchestrator
+from .schemas import KoreanAIFieldsOutput
 from .memory.session import ThreadSessionStore
 from .sop.skill_engine import SkillRegistry
 from .sop.skill_evolver import SkillSelfEvolver
 from .tools.vector_layout import render_korean_vector_overlay
 
 
+_COPY_DRAFT = ".review_copy_draft.json"
 _PREVIEWS = {
     "ai_fields.json": "human_vector_rerender.png",
     "orchestrator_result.json": "human_vector_rerender_dag.png",
@@ -39,6 +41,7 @@ class HumanReviewUpdateRequest(BaseModel):
     ai_hero_headline_ko: Optional[str] = None
     ai_hero_subheadline_ko: Optional[str] = None
     mark_approved: bool = True
+    accept_copy_artifact: bool = False
     review_note: str = ""
     evolve_pattern_key: Optional[str] = Field(
         default=None,
@@ -122,39 +125,84 @@ def _checkpoint_for(outputs_roots: List[Path], run_id: str) -> Path:
     raise HTTPException(status_code=404, detail="SKU run not found")
 
 
-def _read_checkpoint(path: Path, expected: Optional[str] = None) -> tuple[Dict[str, Any], str]:
+def _read_checkpoint(
+    path: Path, expected: Optional[str] = None
+) -> tuple[Dict[str, Any], str, Optional[Dict[str, Any]], Dict[str, Any]]:
+    # Compare, display and reconcile the very same bytes covered by the revision.
     try:
         content = path.read_bytes()
+        payload = json.loads(content)
+        if not isinstance(payload, dict):
+            raise ValueError("Expected an object")
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail="SKU run not found") from exc
-    payload = json.loads(content)
+    except (OSError, ValueError) as exc:
+        raise HTTPException(status_code=409, detail="任务记录损坏或暂时无法读取") from exc
     digest = hashlib.sha256(os.fsencode(path) + b"\0" + content)
-    if path.name == "orchestrator_result.json" and (_dag_copy_output(payload) or {}).get("artifact_path"):
-        # The linked copy may have changed independently of the checkpoint.
-        artifact = path.with_name("copy_fields.json")
-        if not artifact.is_symlink() and artifact.is_file():
-            digest.update(b"\0" + artifact.read_bytes())
+    fields = None
+    draft = {}
+    if path.name == "orchestrator_result.json":
+        output = _dag_copy_output(payload) or {}
+        if output.get("artifact_path"):
+            artifact = path.with_name("copy_fields.json")
+            if artifact.is_symlink() or Path(output["artifact_path"]).resolve() != artifact.resolve():
+                raise HTTPException(status_code=409, detail="文案文件与当前任务不匹配")
+            try:
+                raw = artifact.read_bytes()
+                fields = json.loads(raw)
+            except (OSError, ValueError) as exc:
+                raise HTTPException(status_code=409, detail="无法读取文案文件") from exc
+            if not isinstance(fields, dict) or any(
+                fields.get(k) != output[k] for k in ("platform", "product_id") if k in output
+            ):
+                raise HTTPException(status_code=409, detail="文案文件格式或商品信息与当前任务不匹配")
+            digest.update(b"\0" + raw)
+        if payload.get("blocked_tasks"):
+            draft_path = path.with_name(_COPY_DRAFT)
+            if draft_path.is_symlink():
+                raise HTTPException(status_code=409, detail="文案草稿不能是符号链接")
+            if draft_path.exists():
+                try:
+                    raw = draft_path.read_bytes()
+                    draft = json.loads(raw)
+                    if not isinstance(draft, dict) or not isinstance(draft.get("fields"), dict):
+                        raise ValueError("Expected a copy draft")
+                except (OSError, ValueError) as exc:
+                    raise HTTPException(status_code=409, detail="文案草稿损坏或暂时无法读取") from exc
+                digest.update(b"\0draft\0" + raw)
     revision = digest.hexdigest()
     if expected is not None and expected != revision:
         raise HTTPException(status_code=409, detail="任务已变更，请刷新后核对最新内容再提交")
-    return payload, revision
+    return payload, revision, fields, draft
 
 
-def _review_blocked_reason(checkpoint: Path, payload: Dict[str, Any]) -> str:
+def _review_blocked_reason(checkpoint: Path, payload: Dict[str, Any], *, draft: bool = False) -> str:
     if checkpoint.with_name(f".{checkpoint.name}.pending").exists():
         return "批处理尚未成功结束，请先完成或重试该任务"
-    if checkpoint.name == "orchestrator_result.json" and payload.get("status") != "completed":
-        return "DAG 尚未完成，请先恢复或重试该任务"
+    if checkpoint.name == "orchestrator_result.json":
+        if payload.get("blocked_tasks") and payload.get("status") in ("completed", "incomplete"):
+            if draft:
+                return ""
+            reason = "仍有下游任务未执行，可保存文案草稿，补齐产物后才能验收"
+            if not payload.get("review_input_hash"):
+                reason += "。旧版任务缺少输入指纹，重跑时不会自动沿用草稿"
+            return reason
+        if payload.get("status") != "completed":
+            return "DAG 尚未完成，请先恢复或重试该任务"
     return ""
 
 
-def _dag_copy_output(payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-    outputs = payload.get("task_outputs") or {}
+def _dag_copy_task_id(payload: Dict[str, Any]) -> Optional[str]:
     tasks = (payload.get("plan") or {}).get("tasks") or []
     copy_ids = [t["task_id"] for t in tasks if t.get("tool_name") == "generate_korean_copy"]
     if len(copy_ids) > 1:
         return None
-    output = outputs.get(copy_ids[0] if copy_ids else "copy_fields")
+    return copy_ids[0] if copy_ids else "copy_fields"
+
+
+def _dag_copy_output(payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    task_id = _dag_copy_task_id(payload)
+    output = (payload.get("task_outputs") or {}).get(task_id)
     return output if isinstance(output, dict) else None
 
 
@@ -163,34 +211,73 @@ def _replace_json(path: Path, data: Dict[str, Any]) -> None:
         staged = Path(tmp.name)
     try:
         staged.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-        staged.chmod(path.stat().st_mode)
+        if path.exists():
+            staged.chmod(path.stat().st_mode)
         staged.replace(path)
     finally:
         staged.unlink(missing_ok=True)
 
 
-def _update_dag_copy(checkpoint: Path, payload: Dict[str, Any], changes: Dict[str, Any]) -> None:
+def _save_blocked_copy_draft(
+    checkpoint: Path, payload: Dict[str, Any], before: Dict[str, Any], previous: Dict[str, Any],
+) -> None:
+    # Reruns regenerate the rest of the copy, including fields that failed QC.
     output = _dag_copy_output(payload)
     if output is None:
-        # The console also sends empty input values for image-only plans.
+        return
+    identity = {k: payload.get(k) for k in ("product_key", "user_prompt", "review_input_hash")}
+    identity["task_id"] = _dag_copy_task_id(payload)
+    prior = previous.get("fields", {}) if all(previous.get(k) == v for k, v in identity.items()) else {}
+    edits = {
+        k: v for k, v in output.items()
+        if k.startswith("ai_") and k in KoreanAIFieldsOutput.model_fields
+        and (before.get(k) != v or (k in prior and prior[k] == v))
+    }
+    if edits:
+        _replace_json(checkpoint.with_name(_COPY_DRAFT), {
+            **identity, "fields": edits, "review_note": payload.get("review_note", ""),
+        })
+
+
+def _copy_conflicts(output: Dict[str, Any], fields: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    if fields is None:
+        return {}
+    differences = {}
+    for key in sorted(output.keys() | fields.keys()):
+        if not key.startswith("ai_"):
+            continue
+        if key not in fields or fields[key] is None or (key in output and type(output[key]) is not type(fields[key])):
+            raise HTTPException(status_code=409, detail="文案字段缺失或类型错误，请先核对文案文件")
+        if output.get(key) != fields[key]:
+            differences[key] = {"checkpoint": output.get(key), "artifact": fields[key]}
+    return differences
+
+
+def _update_dag_copy(
+    checkpoint: Path, payload: Dict[str, Any], changes: Dict[str, Any],
+    fields: Optional[Dict[str, Any]], accept_artifact: bool,
+) -> None:
+    output = _dag_copy_output(payload)
+    if accept_artifact:
+        if fields is None or output is None or not _copy_conflicts(output, fields):
+            raise HTTPException(status_code=409, detail="当前没有待核对的文案差异")
+        output.update({k: v for k, v in fields.items() if k.startswith("ai_")})
+        return
+    if output is None:
+        # Older clients also send empty input values for image-only plans.
         if any(changes.values()):
             raise HTTPException(status_code=409, detail="无法确定唯一的文案任务")
         return
 
-    if output.get("artifact_path"):
+    if fields is not None:
         artifact = checkpoint.with_name("copy_fields.json")
-        if artifact.is_symlink() or Path(output["artifact_path"]).resolve() != artifact.resolve():
-            raise HTTPException(status_code=409, detail="文案文件与当前任务不匹配")
-        try:
-            fields = json.loads(artifact.read_text(encoding="utf-8"))
-        except (OSError, ValueError) as exc:
-            raise HTTPException(status_code=409, detail="无法读取文案文件") from exc
-        if not isinstance(fields, dict):
-            raise HTTPException(status_code=409, detail="文案文件格式错误")
-        for key, value in output.items():
-            if key.startswith("ai_") and key not in changes and fields.get(key) != value:
-                raise HTTPException(status_code=409, detail="文案文件与任务记录不一致，请核对后重新提交")
-        if any(fields.get(k) != v for k, v in changes.items()):
+        conflicts = _copy_conflicts(output, fields)
+        # An interrupted save may replay the exact values already on disk.
+        # Never let a full stale form overwrite differences present at page load.
+        writes_artifact = any(fields.get(k) != v for k, v in changes.items())
+        if conflicts and (writes_artifact or conflicts.keys() - changes.keys()):
+            raise HTTPException(status_code=409, detail="文案文件与任务记录不一致，请核对后重新提交")
+        if writes_artifact:
             # Revoke the old approval before changing the artifact. Only the final
             # checkpoint write may make the new copy eligible for batch skipping.
             if payload.get("needs_human_review") is False:
@@ -203,13 +290,18 @@ def _load_sku_summary(run_id: str, checkpoint: Path) -> Dict[str, Any]:
     run_dir = checkpoint.parent
     ev_file = run_dir / "evidence_fact_sheet.json"
     preview = _PREVIEWS[checkpoint.name]
-    data, revision = _read_checkpoint(checkpoint)
+    data, revision, fields, _ = _read_checkpoint(checkpoint)
     blocked_reason = _review_blocked_reason(checkpoint, data)
+    draft_allowed = not _review_blocked_reason(checkpoint, data, draft=True)
+    conflicts = {}
     source_kind = "runtime"
     if checkpoint.name == "orchestrator_result.json":
         source_kind = "orchestrator"
         raw = data
         copy_out = _dag_copy_output(raw) or {}
+        conflicts = _copy_conflicts(copy_out, fields)
+        if conflicts and not blocked_reason:
+            blocked_reason = "文案文件与任务记录不一致，请核对差异后再验收"
         imgs = []
         for tid, out in (raw.get("task_outputs") or {}).items():
             if isinstance(out, dict) and out.get("path") and str(out["path"]).lower().endswith((".png", ".jpg", ".jpeg", ".webp")):
@@ -273,6 +365,8 @@ def _load_sku_summary(run_id: str, checkpoint: Path) -> Dict[str, Any]:
         "skill_routing": data.get("skill_routing") or {},
         "typography_mode": data.get("typography_mode", ""),
         "review_blocked_reason": blocked_reason,
+        "copy_conflicts": conflicts,
+        "draft_allowed": draft_allowed,
         "needs_human_review": bool(blocked_reason) or data.get("needs_human_review") is not False,
         "human_reviewed": bool(data.get("human_reviewed", False)),
         "review_note": data.get("review_note", ""),
@@ -498,6 +592,12 @@ async function loadData() {
   const data = await res.json();
   if (!data.skus.length) { app.innerHTML = '<div class="card">当前筛选下暂无 SKU</div>'; return; }
   app.innerHTML = '<div class="grid">' + data.skus.map(s => {
+    if (s.unreadable) {
+      return `<div class="card"><strong>${escapeHtml(s.run_name)}</strong>
+        <div class="muted">${escapeHtml(s.output_dir)}</div>
+        <div>${escapeHtml(s.review_blocked_reason)}</div></div>`;
+    }
+    const conflicts = Object.entries(s.copy_conflicts || {});
     const tf = s.ai_text_fields || {};
     const imgs = (s.ai_images || []).map(im => `<div class="img-box">
       ${im.url ? `<img src="${escapeAttr(im.url)}?t=${Date.now()}" />` : ''}
@@ -522,6 +622,11 @@ async function loadData() {
         ${imgs || '<span class="muted">无原始成品图</span>'}
       </div>
       <div class="muted">${escapeHtml(s.review_blocked_reason || s.review_note || '')}</div>
+      ${conflicts.length ? `<div>
+        ${conflicts.map(([key, pair]) => `<strong>${escapeHtml(key)}</strong>
+          <pre class="diff">任务记录　${escapeHtml(JSON.stringify(pair.checkpoint))}\n文案文件　${escapeHtml(JSON.stringify(pair.artifact))}</pre>`).join('')}
+        ${s.draft_allowed ? `<button class="btn secondary" data-run="${escapeAttr(s.run_id)}" onclick="saveSku(this.dataset.run, false, true)">采纳文案文件并保存草稿</button>` : ''}
+      </div>` : `
       <label>韩语标题 (ai_title_ko)</label>
       <input id="title-ko-${escapeAttr(s.run_id)}" value="${escapeAttr(tf.ai_title_ko || '')}" />
       <label>中文标题 (ai_title_zh)</label>
@@ -538,8 +643,9 @@ async function loadData() {
       </div>
       <div class="row">
         <button class="btn ok" ${s.review_blocked_reason ? 'disabled' : ''} data-run="${escapeAttr(s.run_id)}" onclick="saveSku(this.dataset.run)">保存修改并标记验收</button>
+        ${s.draft_allowed ? `<button class="btn secondary" data-run="${escapeAttr(s.run_id)}" onclick="saveSku(this.dataset.run, false)">保存草稿</button>` : ''}
         <button class="btn secondary" data-run="${escapeAttr(s.run_id)}" onclick="rerenderVector(this.dataset.run)">一键 Track A 矢量重排 (0成本)</button>
-      </div>
+      </div>`}
     </div>`;
   }).join('') + '</div>';
 }
@@ -551,17 +657,24 @@ function switchTab(t, el){
   el.classList.add('active');
   loadData();
 }
-async function saveSku(runId){
+async function saveSku(runId, approve = true, adopt = false){
   const body = {
     revision: document.getElementById('card-'+runId).dataset.revision,
-    ai_title_ko: document.getElementById('title-ko-'+runId).value,
-    ai_title_zh: document.getElementById('title-zh-'+runId).value,
-    ai_summary_ko: document.getElementById('sum-ko-'+runId).value,
-    ai_hero_headline_ko: document.getElementById('hero-h-'+runId).value,
-    ai_hero_subheadline_ko: document.getElementById('hero-s-'+runId).value,
-    mark_approved: true,
-    evolve_pattern_key: document.getElementById('evolve-key-'+runId).value || null,
+    mark_approved: approve,
+    accept_copy_artifact: adopt,
   };
+  if (!adopt) {
+    const fields = {
+      ai_title_ko: 'title-ko-', ai_title_zh: 'title-zh-', ai_summary_ko: 'sum-ko-',
+      ai_hero_headline_ko: 'hero-h-', ai_hero_subheadline_ko: 'hero-s-',
+    };
+    for (const [key, prefix] of Object.entries(fields)) {
+      const field = document.getElementById(prefix+runId);
+      const initial = field.tagName === 'INPUT' ? field.defaultValue.replace(/[\r\n]/g, '') : field.defaultValue;
+      if (field.value !== initial) body[key] = field.value;
+    }
+    body.evolve_pattern_key = document.getElementById('evolve-key-'+runId).value || null;
+  }
   const r = await fetch('/api/skus/'+encodeURIComponent(runId)+'/review', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)});
   if(!r.ok){ alert('保存失败 ' + await r.text()); return; }
   loadData();
@@ -687,7 +800,17 @@ def create_review_app(
     @app.get("/api/skus")
     async def list_skus(filter: str = "all") -> Dict[str, Any]:
         checkpoints = _discover_checkpoints(outputs_roots)
-        skus = [_load_sku_summary(rid, path) for rid, path in checkpoints.items()]
+        skus = []
+        for rid, path in checkpoints.items():
+            try:
+                skus.append(_load_sku_summary(rid, path))
+            except (HTTPException, OSError, ValueError) as exc:
+                # One partially written file must not hide unrelated SKUs.
+                skus.append({
+                    "run_id": rid, "run_name": path.parent.name, "output_dir": str(path.parent),
+                    "needs_human_review": True, "unreadable": True,
+                    "review_blocked_reason": exc.detail if isinstance(exc, HTTPException) else "无法读取任务文件",
+                })
         if filter == "dlq":
             skus = [s for s in skus if s["needs_human_review"]]
         elif filter == "passed":
@@ -713,21 +836,26 @@ def create_review_app(
         # the same SQLite store. Release before recording the evolution signal.
         async with aiosqlite.connect(memory_store.db_path) as db:
             await db.execute("BEGIN IMMEDIATE")
-            payload, _ = _read_checkpoint(target_file, req.revision)
-            blocked_reason = _review_blocked_reason(target_file, payload)
+            payload, _, fields, previous = _read_checkpoint(target_file, req.revision)
+            blocked_reason = _review_blocked_reason(target_file, payload, draft=not req.mark_approved)
             if blocked_reason:
                 raise HTTPException(status_code=409, detail=blocked_reason)
 
             changes = {k: v for k, v in req.model_dump(exclude_none=True).items() if k.startswith("ai_")}
+            if req.accept_copy_artifact and (not req.revision or req.mark_approved or changes or fields is None):
+                raise HTTPException(status_code=409, detail="采纳文件版本时须提供当前版本号并单独保存为草稿")
+            if "review_note" in req.model_fields_set:
+                payload["review_note"] = req.review_note
             if target_file.name == "orchestrator_result.json":
-                _update_dag_copy(target_file, payload, changes)
+                before = dict(_dag_copy_output(payload) or {})
+                _update_dag_copy(target_file, payload, changes, fields, req.accept_copy_artifact)
+                if payload.get("blocked_tasks"):
+                    _save_blocked_copy_draft(target_file, payload, before, previous)
             elif changes:
                 payload.setdefault("ai_text_fields", {}).update(changes)
 
             payload["needs_human_review"] = not req.mark_approved
             payload["human_reviewed"] = req.mark_approved
-            if "review_note" in req.model_fields_set:
-                payload["review_note"] = req.review_note
 
             _replace_json(target_file, payload)
 
