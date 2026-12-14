@@ -11,6 +11,7 @@ from .tools.model_router import CostAccumulator, ModelCatalogRouter
 from .tools.registry import REF_TOKEN_RE, inline_openai_json_schema
 from .memory.store import EpisodicCase, WorkingMemory
 from .schemas import CriticVerdict, EvidenceFactSheet
+from .sop.skill_engine import PrereadPaths, preread_paths
 
 
 class PlanTask(BaseModel):
@@ -118,7 +119,7 @@ def topological_layers(tasks: List[PlanTask]) -> List[List[PlanTask]]:
 
 
 def ensure_mandatory_prereads_in_plan(
-    plan: ExecutionPlan, mandatory_prereads: Dict[str, str]
+    plan: ExecutionPlan, mandatory_prereads: Dict[str, PrereadPaths]
 ) -> ExecutionPlan:
     """Harness guarantee (Lovart GEN-MEDIA-ROUTING rule):
 
@@ -135,8 +136,7 @@ def ensure_mandatory_prereads_in_plan(
     updated_tasks: List[PlanTask] = []
 
     for t in plan.tasks:
-        req_path = mandatory_prereads.get(t.tool_name)
-        if req_path:
+        for req_path in preread_paths(mandatory_prereads.get(t.tool_name)):
             preread_tid = existing_preread_id_by_path.get(req_path)
             if not preread_tid:
                 idx = len(existing_preread_id_by_path) + 1

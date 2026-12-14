@@ -942,6 +942,11 @@ class DAGReActOrchestrator:
                         skill_bundle.primary_skill.name, issue.code, issue.message, fact_sheet.product_key
                     )
 
+                # Regenerating the artifact cannot install or enable a required judge.
+                if any(issue.code == "MISSING_REQUIRED_JUDGE_OPERATOR" for issue in verdict.issues):
+                    needs_human_review = True
+                    break
+
                 # --- Autonomous Micro-ReAct Repair Decision ---
                 remaining = (max_retries + 1) - attempt
                 budget_bucket = (
