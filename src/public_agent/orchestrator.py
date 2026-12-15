@@ -5,9 +5,10 @@ import os
 import time
 from hashlib import sha256
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Sequence
 
 from ._async import gather_settled
+from .extensions import AgentPlugin, PluginSet
 from .agents.item_agent import ItemUnderstandingAgent
 from .agents.profile_agent import UserProfileAgent
 from .agents.schemas import ItemUnderstandingResult, PersonalizationBrief, UserProfileResult
@@ -125,7 +126,13 @@ class DAGReActOrchestrator:
         kb_registry: Optional[KnowledgeBaseRegistry] = None,
         project_memory: Optional[ProjectMemoryStore] = None,
         use_openai_tool_calling: Optional[bool] = None,
+        plugins: Sequence[AgentPlugin] = (),
     ) -> None:
+        extensions = PluginSet(plugins)
+        tool_registrar = extensions.compose("tools", tool_registrar)
+        judge_registrar = extensions.compose("image_judge", judge_registrar)
+        text_judge_registrar = extensions.compose("text_judge", text_judge_registrar)
+        video_judge_registrar = extensions.compose("video_judge", video_judge_registrar)
         self.client = client
         self.skills = skill_registry
         self.memory = memory_store
