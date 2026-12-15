@@ -21,6 +21,33 @@
 
 下游建议将 `app/`、`adapters/`、`skills/`、`judges/`、`contracts/`、`tests/`、`core.lock.yaml` 放在自己的代码仓库。数据集、凭据、运行产物、知识库内容、记忆库、审校记录和归档由下游单独管理。按版本和实验划分有写入的目录。
 
+## 扩展接口 v1
+
+`public_agent.extensions.EXTENSION_API_VERSION` 独立于包版本。调用方显式声明已验证的接口版本。旧的构造参数和注册回调继续可用。新增可选参数 `plugins`，只接收应用显式传入的可信对象，不扫描文件或自动加载代码。
+
+```python
+from public_agent.extensions import AgentPlugin
+from public_agent.orchestrator import DAGReActOrchestrator
+
+def build_agent(client, skills, memory, register_tools, register_text_rules):
+    plugin = AgentPlugin(
+        name="catalog", api_version=1,
+        tools=register_tools, text_judge=register_text_rules,
+    )
+    return DAGReActOrchestrator(
+        client=client, skill_registry=skills, memory_store=memory, plugins=[plugin],
+    )
+```
+
+- `tools` 在每次构建工具注册表时执行。`image_judge`、`text_judge`、`video_judge` 在对应引擎初始化时执行。注册函数必须同步，工具处理函数仍可异步。先执行原有注册回调，再按插件顺序调用。构造时拒绝重复的插件名和不兼容的版本。注册失败向调用方抛错。
+- 为工具和算子分配独立名称。插件与调用方共享进程和注册表，仍须遵守原有注册表覆盖规则及 SOP 权限。请用下游测试防止覆盖既有算子。
+- 模型继续通过 `client=` 注入。`JsonModelProvider` 描述只调用 `chat_json` 的文本场景，返回字典包括 `model`、`data` 和实际 `usage`。调用多模态工具、流式生成或其他 API 前应另外实现和验证相应方法。未知服务须拒绝调用。
+- 发布说明 v1 以 `17a61d8` 为基准，未新增依赖或修改存储格式。旧应用可以不传插件。回退旧核心时需同时恢复使用旧构造参数的应用及兼容锁。
+
+## 定制核心的升级
+
+保留只读上游镜像与独立的下游核心仓库。未改核心时 `upstream_sha` 和 `core_sha` 相同。必须改核心时在下游持久分支提交，将核准的上游 `main` 提交合入该分支，禁止用上游快照覆盖本地补丁。合并冲突由下游解决并补回归。新核心必须同时包含前一版定制提交和核准上游提交。分支能合并不代表业务行为不变，需用同一批固定测试分别验证两个版本。
+
 ## 现有接入点
 
 参照 [可执行示例](../tests/test_downstream_contract_v1.py) 中的 `consumer`。第一版优先使用构造参数，避免复制主流程。
