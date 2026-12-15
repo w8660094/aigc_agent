@@ -3,12 +3,12 @@ from pathlib import Path
 
 import pytest
 
-from aigc_agent.kb.schemas import KnowledgeDoc
-from aigc_agent.kb.store import KnowledgeBaseRegistry
-from aigc_agent.memory import LongTermMemoryStore, ProjectMemoryStore, ThreadSessionStore
-from aigc_agent.orchestrator import DAGReActOrchestrator, ThreadOrchestrator
-from aigc_agent.planner import ExecutionPlan, PlanTask
-from aigc_agent.sop.skill_engine import SkillRegistry
+from public_agent.kb.schemas import KnowledgeDoc
+from public_agent.kb.store import KnowledgeBaseRegistry
+from public_agent.memory import LongTermMemoryStore, ProjectMemoryStore, ThreadSessionStore
+from public_agent.orchestrator import DAGReActOrchestrator, ThreadOrchestrator
+from public_agent.planner import ExecutionPlan, PlanTask
+from public_agent.sop.skill_engine import SkillRegistry
 
 
 def thread(tmp_path):

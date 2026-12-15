@@ -13,24 +13,24 @@ import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 
-from aigc_agent.coupang_pack import load_coupang_product_pack
-from aigc_agent.judge.text_eval_suite import COUPANG_SAMPLE_FACTS
-from aigc_agent.memory.session import ThreadSessionStore
-from aigc_agent.memory.store import LongTermMemoryStore, WorkingMemory
-from aigc_agent.orchestrator import DAGReActOrchestrator, ThreadOrchestrator
-from aigc_agent.planner import ExecutionPlan, PlanTask, ReActRepairDecision
-from aigc_agent.review_console import create_review_app
-from aigc_agent.schemas import CriticVerdict, EvidenceFactSheet, ForbiddenClaims
-from aigc_agent.sop.skill_engine import SkillPolicyGuard, SkillRegistry
-from aigc_agent.sop.spec import (
+from public_agent.coupang_pack import load_coupang_product_pack
+from public_agent.judge.text_eval_suite import COUPANG_SAMPLE_FACTS
+from public_agent.memory.session import ThreadSessionStore
+from public_agent.memory.store import LongTermMemoryStore, WorkingMemory
+from public_agent.orchestrator import DAGReActOrchestrator, ThreadOrchestrator
+from public_agent.planner import ExecutionPlan, PlanTask, ReActRepairDecision
+from public_agent.review_console import create_review_app
+from public_agent.schemas import CriticVerdict, EvidenceFactSheet, ForbiddenClaims
+from public_agent.sop.skill_engine import SkillPolicyGuard, SkillRegistry
+from public_agent.sop.spec import (
     TextTaskEvalSpec,
     VideoEvalSpec,
     merge_text_specs,
     merge_video_specs,
 )
-from aigc_agent.tools.media_gateway import OpenLuxClient, SmallModelExecutor
-from aigc_agent.tools.registry import UnifiedToolRegistry
-from aigc_agent.tools.vector_layout import render_korean_vector_overlay
+from public_agent.tools.media_gateway import OpenLuxClient, SmallModelExecutor
+from public_agent.tools.registry import UnifiedToolRegistry
+from public_agent.tools.vector_layout import render_korean_vector_overlay
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -194,8 +194,8 @@ def test_bug4_and_bug5_video_repair_no_image_crash_and_no_wasted_final_decide_re
     - When remaining == 0, orchestrator skips calling decide_repair (no wasted LLM call).
     - Episodic memory records accurate task_type ('video'), not hardcoded 'image'.
     """
-    from aigc_agent.judge.video_judge import VideoAutoJudgeResult, VideoProbeInfo
-    from aigc_agent.schemas import CriticIssue
+    from public_agent.judge.video_judge import VideoAutoJudgeResult, VideoProbeInfo
+    from public_agent.schemas import CriticIssue
 
     mem_db = tmp_path / "mem.db"
     mem = LongTermMemoryStore(mem_db)
@@ -433,7 +433,7 @@ def test_round2_empty_fallback_models_and_json_extract_and_comfy_safe_sub(tmp_pa
     - extract_json_object handles multiple fenced blocks & trailing braces cleanly.
     - ComfyUIWorkflowExecutor._substitute_params safely preserves quotes/newlines without breaking JSON.
     """
-    from aigc_agent.tools.media_gateway import ComfyUIWorkflowExecutor, extract_json_object
+    from public_agent.tools.media_gateway import ComfyUIWorkflowExecutor, extract_json_object
 
     attempted_models: List[str] = []
 
@@ -482,9 +482,9 @@ def test_round2_judge_no_legacy_mock_hack_cove_no_inflation_and_corrupt_image(tm
     - VideoAutoJudgeEngine handles missing contact_sheet_path='' without Path('').exists() bug.
     """
     from PIL import ImageDraw
-    from aigc_agent.judge.image_judge import AutoJudgeEngine
-    from aigc_agent.judge.text_judge import TextAutoJudgeEngine
-    from aigc_agent.judge.video_judge import VideoAutoJudgeEngine, VideoJudgeContext
+    from public_agent.judge.image_judge import AutoJudgeEngine
+    from public_agent.judge.text_judge import TextAutoJudgeEngine
+    from public_agent.judge.video_judge import VideoAutoJudgeEngine, VideoJudgeContext
 
     fs = EvidenceFactSheet(
         product_key="coupang:r2:1",
@@ -601,8 +601,8 @@ def test_round2_skill_policy_restrict_empty_fail_closed_and_evolver_reject_guard
     - Disjoint restrict-mode skills produce empty allowed_tools and FAIL CLOSED (never allow all tools!).
     - SkillSelfEvolver.reject_proposal refuses to overwrite an already-approved proposal.
     """
-    from aigc_agent.sop.skill_engine import CompiledSkill, ToolPolicy, ToolPolicyViolation, compose_skills
-    from aigc_agent.sop.skill_evolver import SkillSelfEvolver
+    from public_agent.sop.skill_engine import CompiledSkill, ToolPolicy, ToolPolicyViolation, compose_skills
+    from public_agent.sop.skill_evolver import SkillSelfEvolver
 
     s1 = CompiledSkill(
         name="s1",
@@ -712,11 +712,11 @@ def test_round2_preread_dedup_kb_summary_strict_segment_and_rsi_knob_validation(
     - render_korean_vector_overlay wraps long spaceless Korean text cleanly.
     - MetaHarnessRSIProposer ignores out-of-bounds control_knob_updates without corrupting archive JSON.
     """
-    from aigc_agent.agents.schemas import CandidateAudienceSegment, ItemUnderstandingResult
-    from aigc_agent.harness.genome import HarnessArchive
-    from aigc_agent.harness.rsi_proposer import MetaHarnessRSIProposer
-    from aigc_agent.kb.store import KnowledgeBaseRegistry
-    from aigc_agent.planner import ensure_mandatory_prereads_in_plan, topological_layers
+    from public_agent.agents.schemas import CandidateAudienceSegment, ItemUnderstandingResult
+    from public_agent.harness.genome import HarnessArchive
+    from public_agent.harness.rsi_proposer import MetaHarnessRSIProposer
+    from public_agent.kb.store import KnowledgeBaseRegistry
+    from public_agent.planner import ensure_mandatory_prereads_in_plan, topological_layers
 
     plan = ExecutionPlan(
         plan_summary="Collision test",
@@ -845,7 +845,7 @@ def test_round2_all_builtin_category_skills_expose_modern_tools() -> None:
 def test_round3_comfyui_full_poll_and_download_workflow(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Round 3: ComfyUIWorkflowExecutor must submit /prompt, poll /history/{id}, and download output via /view."""
     import httpx
-    from aigc_agent.tools.media_gateway import ComfyUIWorkflowExecutor
+    from public_agent.tools.media_gateway import ComfyUIWorkflowExecutor
 
     wf_dir = tmp_path / "workflows"
     wf_dir.mkdir()
@@ -918,10 +918,10 @@ def test_round3_comfyui_full_poll_and_download_workflow(tmp_path: Path, monkeypa
 
 def test_round3_required_operators_enforced_across_all_three_judges(tmp_path: Path) -> None:
     """Round 3: SOP `required_operators` must fail-closed with MISSING_REQUIRED_JUDGE_OPERATOR in Image/Text/Video Judges."""
-    from aigc_agent.judge.image_judge import AutoJudgeEngine
-    from aigc_agent.judge.text_judge import TextAutoJudgeEngine
-    from aigc_agent.judge.video_judge import VideoAutoJudgeEngine
-    from aigc_agent.sop.spec import TextTaskEvalSpec, VideoEvalSpec, VisualEvalSpec
+    from public_agent.judge.image_judge import AutoJudgeEngine
+    from public_agent.judge.text_judge import TextAutoJudgeEngine
+    from public_agent.judge.video_judge import VideoAutoJudgeEngine
+    from public_agent.sop.spec import TextTaskEvalSpec, VideoEvalSpec, VisualEvalSpec
 
     class _NeverCalledClient:
         async def chat_json(self, **kwargs):
@@ -962,7 +962,7 @@ def test_round3_required_operators_enforced_across_all_three_judges(tmp_path: Pa
 
     # 3. VideoAutoJudgeEngine (offline synthetic mp4 via ffmpeg)
     import subprocess
-    from aigc_agent.judge.video_critic import get_ffmpeg_binary
+    from public_agent.judge.video_critic import get_ffmpeg_binary
 
     mp4 = tmp_path / "silent.mp4"
     subprocess.run(
@@ -1001,11 +1001,11 @@ def test_round3_required_operators_enforced_across_all_three_judges(tmp_path: Pa
 
 def test_round3_judge_and_ocr_cost_accumulator_metering(tmp_path: Path) -> None:
     """Round 3: AutoJudgeEngine, TextAutoJudgeEngine, and vlm_semantic_ocr must record LLM spend into CostAccumulator."""
-    from aigc_agent.judge.critics import vlm_semantic_ocr
-    from aigc_agent.judge.image_judge import AutoJudgeEngine
-    from aigc_agent.judge.text_judge import TextAutoJudgeEngine
-    from aigc_agent.sop.spec import TextTaskEvalSpec
-    from aigc_agent.tools.model_router import CostAccumulator, ModelCatalogRouter
+    from public_agent.judge.critics import vlm_semantic_ocr
+    from public_agent.judge.image_judge import AutoJudgeEngine
+    from public_agent.judge.text_judge import TextAutoJudgeEngine
+    from public_agent.sop.spec import TextTaskEvalSpec
+    from public_agent.tools.model_router import CostAccumulator, ModelCatalogRouter
 
     class _MeteredClient:
         async def chat_json(self, **kwargs):
@@ -1086,9 +1086,9 @@ def test_round3_judge_and_ocr_cost_accumulator_metering(tmp_path: Path) -> None:
 def test_round3_copy_fields_real_file_and_forbid_text_mode(tmp_path: Path) -> None:
     """Round 3: generate_korean_copy writes copy_fields.json matching LineageNode (not dangling ai_fields.json),
     and typography_mode='none' sets forbid_text=True on AutoJudgeEngine."""
-    from aigc_agent.memory.store import LongTermMemoryStore
-    from aigc_agent.orchestrator import DAGReActOrchestrator
-    from aigc_agent.planner import ExecutionPlan, PlanTask
+    from public_agent.memory.store import LongTermMemoryStore
+    from public_agent.orchestrator import DAGReActOrchestrator
+    from public_agent.planner import ExecutionPlan, PlanTask
 
     seen_forbid_flags: list[bool] = []
 
@@ -1133,7 +1133,7 @@ def test_round3_copy_fields_real_file_and_forbid_text_mode(tmp_path: Path) -> No
     async def _spy_eval(*args, **kwargs):
         seen_forbid_flags.append(bool(kwargs.get("forbid_text")))
         # Return passing AutoJudgeResult without calling VLM
-        from aigc_agent.judge.image_judge import AutoJudgeResult, DeterministicImageChecks, RubricScores
+        from public_agent.judge.image_judge import AutoJudgeResult, DeterministicImageChecks, RubricScores
 
         return AutoJudgeResult(
             archetype=kwargs.get("archetype", "hero_multi_item"),
@@ -1191,10 +1191,10 @@ def test_round3_l1_safety_errors_surfaced_evolver_fresh_db_and_batch_traversal(t
     2) SkillSelfEvolver.scan_and_propose() works on a brand-new SQLite DB without prior LongTermMemoryStore init.
     3) AsyncBatchRunner rejects path-traversal sku_id values.
     """
-    from aigc_agent.batch_runner import AsyncBatchRunner, BatchSKUItem
-    from aigc_agent.judge.l1_operators import make_visual_safety_and_watermark_operator
-    from aigc_agent.judge.operators import JudgeExecutionContext
-    from aigc_agent.sop.skill_evolver import SkillSelfEvolver
+    from public_agent.batch_runner import AsyncBatchRunner, BatchSKUItem
+    from public_agent.judge.l1_operators import make_visual_safety_and_watermark_operator
+    from public_agent.judge.operators import JudgeExecutionContext
+    from public_agent.sop.skill_evolver import SkillSelfEvolver
 
     class _FailingSmallModel:
         async def invoke(self, model_name: str, payload: dict):
@@ -1252,10 +1252,10 @@ def test_round4_text_and_video_judges_fail_closed_on_missing_rubric_and_accept_f
     """Round 4: TextAutoJudgeEngine & VideoAutoJudgeEngine must fail-closed with INVALID_JUDGE_RUBRIC_JSON
     when LLM/VLM omits rubric keys (never silently default every dimension to 3/5)."""
     import subprocess
-    from aigc_agent.judge.text_judge import TextAutoJudgeEngine
-    from aigc_agent.judge.video_critic import get_ffmpeg_binary
-    from aigc_agent.judge.video_judge import VideoAutoJudgeEngine
-    from aigc_agent.sop.spec import TextTaskEvalSpec
+    from public_agent.judge.text_judge import TextAutoJudgeEngine
+    from public_agent.judge.video_critic import get_ffmpeg_binary
+    from public_agent.judge.video_judge import VideoAutoJudgeEngine
+    from public_agent.sop.spec import TextTaskEvalSpec
 
     class _MalformedClient:
         async def chat_json(self, **kwargs):
@@ -1313,7 +1313,7 @@ def test_round4_skill_compose_restrict_empty_fail_closed_and_symlink_containment
     1) compose_skills must NOT skip mode='restrict' skills with allowed_tools=[] (must fail-closed!).
     2) SkillRegistry.read_reference_file must block symlinks escaping skills_root.
     """
-    from aigc_agent.sop.skill_engine import CompiledSkill, ToolPolicy, ToolPolicyViolation, compose_skills
+    from public_agent.sop.skill_engine import CompiledSkill, ToolPolicy, ToolPolicyViolation, compose_skills
 
     s_allow = CompiledSkill(
         name="base-skill",
@@ -1406,10 +1406,10 @@ def test_round4_security_guards_genome_comfy_console_thread_and_vector_layout(tm
     4) render_korean_vector_overlay normalizes invalid position ('center') to a real valid corner.
     5) L1 exposure guard fails closed when generated_image_path is missing.
     """
-    from aigc_agent.harness.genome import HarnessArchive, HarnessGenome
-    from aigc_agent.judge.l1_operators import make_visual_exposure_and_color_operator
-    from aigc_agent.judge.operators import JudgeExecutionContext
-    from aigc_agent.tools.media_gateway import ComfyUIWorkflowExecutor
+    from public_agent.harness.genome import HarnessArchive, HarnessGenome
+    from public_agent.judge.l1_operators import make_visual_exposure_and_color_operator
+    from public_agent.judge.operators import JudgeExecutionContext
+    from public_agent.tools.media_gateway import ComfyUIWorkflowExecutor
 
     # 1. HarnessArchive traversal guard
     archive = HarnessArchive(tmp_path / "archive")
@@ -1495,10 +1495,10 @@ def test_round4_rsi_distill_yaml_safe_session_bus_bounded_and_short_video_sheet(
     """
     import subprocess
     import yaml
-    from aigc_agent.harness.genome import HarnessArchive
-    from aigc_agent.harness.rsi_proposer import MetaHarnessRSIProposer
-    from aigc_agent.judge.video_critic import extract_5frame_contact_sheet, get_ffmpeg_binary
-    from aigc_agent.memory.session import SessionEventBus
+    from public_agent.harness.genome import HarnessArchive
+    from public_agent.harness.rsi_proposer import MetaHarnessRSIProposer
+    from public_agent.judge.video_critic import extract_5frame_contact_sheet, get_ffmpeg_binary
+    from public_agent.memory.session import SessionEventBus
 
     # 1. YAML-safe positive distillation
     out_root = tmp_path / "runs"
@@ -1565,10 +1565,10 @@ def test_round4_rsi_distill_yaml_safe_session_bus_bounded_and_short_video_sheet(
 def test_round5_korean_chinese_no_space_regex_catches_attached_dims_percent_and_brand() -> None:
     """Round 5: Unicode \\b misses Hangul/Hanzi-adjacent tokens ('11cm의', '18g으로', '할인50%', 'X-BG哑光').
     ASCII lookaround regexes must catch all of them while avoiding false positives on words like '2024model'."""
-    from aigc_agent.judge.critics import DIM_WEIGHT_RE, LATIN_BRAND_TOKEN_RE, verify_korean_text_fields
-    from aigc_agent.judge.text_judge import PERCENT_RE, TextAutoJudgeEngine
-    from aigc_agent.schemas import KoreanAIFieldsOutput, VideoScript15s
-    from aigc_agent.sop.spec import TextTaskEvalSpec
+    from public_agent.judge.critics import DIM_WEIGHT_RE, LATIN_BRAND_TOKEN_RE, verify_korean_text_fields
+    from public_agent.judge.text_judge import PERCENT_RE, TextAutoJudgeEngine
+    from public_agent.schemas import KoreanAIFieldsOutput, VideoScript15s
+    from public_agent.sop.spec import TextTaskEvalSpec
 
     assert DIM_WEIGHT_RE.search("11cm의 대형 사이즈") is not None
     assert DIM_WEIGHT_RE.search("초경량 18g으로 편안해요") is not None
@@ -1610,9 +1610,9 @@ def test_round5_korean_chinese_no_space_regex_catches_attached_dims_percent_and_
 def test_round5_partial_custom_weights_no_dilution_and_negative_weights_rejected() -> None:
     """Round 5: Partial custom_weights summing to 1.0 must NOT dilute with omitted default weights,
     and negative custom weights must be rejected cleanly back to defaults across all 3 Judges."""
-    from aigc_agent.judge.image_judge import RubricScores, compute_weighted_rubric_score
-    from aigc_agent.judge.text_judge import TextRubricScores, compute_text_weighted_rubric_score
-    from aigc_agent.judge.video_judge import VideoRubricScores, compute_video_weighted_rubric_score
+    from public_agent.judge.image_judge import RubricScores, compute_weighted_rubric_score
+    from public_agent.judge.text_judge import TextRubricScores, compute_text_weighted_rubric_score
+    from public_agent.judge.video_judge import VideoRubricScores, compute_video_weighted_rubric_score
 
     # Image Judge: 100% weight on subject_fidelity=5 while others=0 must yield 1.0 (not diluted!)
     img_r = RubricScores(
@@ -1662,9 +1662,9 @@ def test_round5_pairwise_judges_safe_confidence_and_evolver_exact_crutch_pruning
     2) SkillSelfEvolver.prune_obsolete_crutch uses exact boundary so 'ERR' does NOT delete 'ERR_2'.
     3) DAGReActOrchestrator tolerates empty string product_json_path='' / main_image_path='' without IsADirectoryError.
     """
-    from aigc_agent.judge.image_judge import AutoJudgeEngine
-    from aigc_agent.judge.text_judge import TextAutoJudgeEngine
-    from aigc_agent.sop.skill_evolver import SkillSelfEvolver
+    from public_agent.judge.image_judge import AutoJudgeEngine
+    from public_agent.judge.text_judge import TextAutoJudgeEngine
+    from public_agent.sop.skill_evolver import SkillSelfEvolver
 
     # 1. Safe confidence in pairwise_compare_texts & pairwise_compare_images
     class _WeirdConfClient:
@@ -1757,8 +1757,8 @@ def test_round6_restrict_empty_list_tool_defs_and_curate_empty_ref_and_genome_gu
     2) _tool_curate_references must ignore empty path '' (no Path('').exists() == True CWD crash).
     3) HarnessArchive blocks rejecting an active genome and blocks traversal in fingerprint model_id.
     """
-    from aigc_agent.harness.genome import HarnessArchive, ModelCapabilityFingerprint
-    from aigc_agent.sop.skill_engine import CompiledSkill, ToolPolicy
+    from public_agent.harness.genome import HarnessArchive, ModelCapabilityFingerprint
+    from public_agent.sop.skill_engine import CompiledSkill, ToolPolicy
 
     fact_sheet, _ = load_coupang_product_pack(SAMPLE_JSON, REPO_ROOT / "tests/fixtures/coupang_6561756988_main.jpg")
     wm = WorkingMemory(fact_sheet=fact_sheet)
@@ -1807,7 +1807,7 @@ def test_round6_model_router_dedup_negative_tokens_and_console_reject_active_400
     1) ModelCatalogRouter deduplicates duplicate models in routing_overrides and clamps negative tokens to 0.
     2) Review Console returns HTTP 400 when attempting to reject an active genome, and escapes single quotes in HTML.
     """
-    from aigc_agent.tools.model_router import ModelCatalogRouter
+    from public_agent.tools.model_router import ModelCatalogRouter
 
     router = ModelCatalogRouter(routing_overrides={"callout_tag": ["m1", "m1", "m2", "m2"]})
     dec = router.select_image_model(tool_hint="callout_tag")

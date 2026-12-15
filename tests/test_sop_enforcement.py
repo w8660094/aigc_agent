@@ -3,11 +3,11 @@ from pathlib import Path
 
 import pytest
 
-from aigc_agent.memory.store import LongTermMemoryStore
-from aigc_agent.orchestrator import DAGReActOrchestrator
-from aigc_agent.planner import ExecutionPlan, PlanTask, ensure_mandatory_prereads_in_plan, topological_layers
-from aigc_agent.sop.skill_engine import SkillPolicyGuard, SkillRegistry, ToolPolicyViolation, compose_skills
-from aigc_agent.sop.spec import TextTaskEvalSpec
+from public_agent.memory.store import LongTermMemoryStore
+from public_agent.orchestrator import DAGReActOrchestrator
+from public_agent.planner import ExecutionPlan, PlanTask, ensure_mandatory_prereads_in_plan, topological_layers
+from public_agent.sop.skill_engine import SkillPolicyGuard, SkillRegistry, ToolPolicyViolation, compose_skills
+from public_agent.sop.spec import TextTaskEvalSpec
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -89,7 +89,7 @@ def test_missing_required_operator_cannot_be_fixed_by_regenerating(tmp_path):
 @pytest.mark.parametrize("tool", ["generate_image", "generate_video", "generate_korean_copy"])
 def test_legacy_runtime_checks_composed_guides_before_model_calls(tmp_path, tool):
     from unittest.mock import AsyncMock
-    from aigc_agent.runtime import DesignAgentRuntime
+    from public_agent.runtime import DesignAgentRuntime
 
     skills = SkillRegistry(ROOT / "skills")
     primary = skills.get("kr-coupang-hair-accessories")
@@ -110,7 +110,7 @@ def test_legacy_runtime_checks_composed_guides_before_model_calls(tmp_path, tool
 
 def test_legacy_runtime_reads_each_selected_guide_once(tmp_path):
     from unittest.mock import AsyncMock, Mock
-    from aigc_agent.runtime import DesignAgentRuntime
+    from public_agent.runtime import DesignAgentRuntime
 
     skills = SkillRegistry(ROOT / "skills")
     primary = skills.get("kr-coupang-hair-accessories")

@@ -9,11 +9,11 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
-from aigc_agent.tools.media_gateway import OpenLuxClient
-from aigc_agent.memory.store import LongTermMemoryStore, SemanticMemoryItem
-from aigc_agent.runtime import DesignAgentRuntime
-from aigc_agent.schemas import TypographyMode
-from aigc_agent.sop.skill_engine import SkillRegistry
+from public_agent.tools.media_gateway import OpenLuxClient
+from public_agent.memory.store import LongTermMemoryStore, SemanticMemoryItem
+from public_agent.runtime import DesignAgentRuntime
+from public_agent.schemas import TypographyMode
+from public_agent.sop.skill_engine import SkillRegistry
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -23,7 +23,7 @@ DEFAULT_PRODUCT_IMG = REPO_ROOT / "tests" / "fixtures" / "coupang_6561756988_mai
 
 async def main() -> None:
     load_dotenv(REPO_ROOT / ".env")
-    parser = argparse.ArgumentParser(description="Run aigc_agent on a Korean Coupang Product Pack")
+    parser = argparse.ArgumentParser(description="Run public_agent on a Korean Coupang Product Pack")
     parser.add_argument("--product-json", type=Path, default=DEFAULT_PRODUCT_JSON)
     parser.add_argument("--main-image", type=Path, default=DEFAULT_PRODUCT_IMG)
     parser.add_argument("--mode", choices=["track_a_vector", "track_b_native"], default="track_a_vector")

@@ -6,14 +6,14 @@ from typing import Any, Dict
 
 from PIL import Image, ImageDraw
 
-from aigc_agent.judge.image_judge import AutoJudgeEngine
-from aigc_agent.coupang_pack import load_coupang_product_pack
-from aigc_agent.judge.operators import (
+from public_agent.judge.image_judge import AutoJudgeEngine
+from public_agent.coupang_pack import load_coupang_product_pack
+from public_agent.judge.operators import (
     JudgeExecutionContext,
     JudgeOperatorOutput,
     JudgeOperatorSpec,
 )
-from aigc_agent.schemas import CriticIssue
+from public_agent.schemas import CriticIssue
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SAMPLE_JSON = REPO_ROOT / "tests" / "fixtures" / "coupang_pid_6561756988_product.json"

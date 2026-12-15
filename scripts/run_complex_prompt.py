@@ -9,13 +9,13 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
-from aigc_agent.harness.genome import HarnessArchive
-from aigc_agent.judge.l1_operators import register_default_l1_text_operators, register_default_l1_visual_operators
-from aigc_agent.kb.store import KnowledgeBaseRegistry
-from aigc_agent.memory.store import LongTermMemoryStore, SemanticMemoryItem
-from aigc_agent.orchestrator import DAGReActOrchestrator
-from aigc_agent.sop.skill_engine import SkillRegistry
-from aigc_agent.tools.media_gateway import OpenLuxClient
+from public_agent.harness.genome import HarnessArchive
+from public_agent.judge.l1_operators import register_default_l1_text_operators, register_default_l1_visual_operators
+from public_agent.kb.store import KnowledgeBaseRegistry
+from public_agent.memory.store import LongTermMemoryStore, SemanticMemoryItem
+from public_agent.orchestrator import DAGReActOrchestrator
+from public_agent.sop.skill_engine import SkillRegistry
+from public_agent.tools.media_gateway import OpenLuxClient
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]

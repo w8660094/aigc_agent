@@ -4,11 +4,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from aigc_agent.harness.eval_suite import run_l2_visual_capability_probes
-from aigc_agent.harness.genome import HarnessArchive, ModelCapabilityFingerprint
-from aigc_agent.harness.model_upgrade_adapter import ModelUpgradeAdapter
-from aigc_agent.judge.image_judge import AutoJudgeEngine
-from aigc_agent.tools.model_router import ModelCatalogRouter
+from public_agent.harness.eval_suite import run_l2_visual_capability_probes
+from public_agent.harness.genome import HarnessArchive, ModelCapabilityFingerprint
+from public_agent.harness.model_upgrade_adapter import ModelUpgradeAdapter
+from public_agent.judge.image_judge import AutoJudgeEngine
+from public_agent.tools.model_router import ModelCatalogRouter
 
 
 ROOT = Path(__file__).resolve().parents[1]
