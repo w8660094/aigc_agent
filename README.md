@@ -367,6 +367,7 @@ D=data/outputs/benchmark-demo
 
 ## 相关文档
 
+- [核心库与下游应用的单向集成约定](docs/downstream-integration.md) · [下游 Agent 工作单](docs/downstream-agent.md)
 - [系统全景架构图（docs/ARCHITECTURE.md）](docs/ARCHITECTURE.md)
 - [Lovart 2.0 逆向调研与架构借鉴报告（docs/LOVART_REVERSE_ENGINEERING.md）](docs/LOVART_REVERSE_ENGINEERING.md)
 - [Harness 演进与底模升级适配设计（docs/Harness_RSI_and_Model_Upgrade_Architecture.md）](docs/Harness_RSI_and_Model_Upgrade_Architecture.md)
