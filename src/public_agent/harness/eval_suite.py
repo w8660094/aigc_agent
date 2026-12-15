@@ -1,34 +1,30 @@
 from __future__ import annotations
 
+import json
+import math
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Literal, Optional
 
-from PIL import Image
 from pydantic import BaseModel, Field
 
-from ..judge.image_judge import AutoJudgeEngine, check_aspect_ratio_strict
+from ..judge.image_judge import AutoJudgeEngine
 from ..coupang_pack import load_coupang_product_pack
-from ..judge.critics import (
-    verify_korean_text_fields,
-    verify_track_b_ocr_regions,
-    vlm_critique_image,
-    vlm_semantic_ocr,
-)
+from ..judge.critics import verify_korean_text_fields
 from .genome import HarnessGenome, ModelCapabilityFingerprint
 from ..tools.media_gateway import ImageDeliveryCancelled, ImageDeliveryError, OpenLuxClient
 from ..tools.model_router import CostAccumulator, ModelCatalogRouter
-from ..schemas import EvidenceFactSheet, KoreanAIFieldsOutput, VideoScript15s
+from ..schemas import KoreanAIFieldsOutput, VideoScript15s, VisualInventory
 from ..sop.skill_engine import SkillPolicyGuard, SkillRegistry, ToolPolicyViolation, compose_skills
 
 
-EvalSplit = Literal["train", "holdout", "all"]
+EvalSplit = Literal["dev", "regression", "holdout", "train", "all"]
 
 
 class VisualProbeSpec(BaseModel):
-    probe_id: str
+    probe_id: str = Field(pattern=r"^[\w-][\w.-]{0,95}$")
     archetype: str
-    split: Literal["train", "holdout"] = "train"
+    split: Literal["dev", "regression", "holdout", "train"] = "dev"
     goal: str
     prompt_template: str
     expected_lines: List[str] = Field(default_factory=list)
@@ -64,129 +60,18 @@ class EvalSuiteReport(BaseModel):
     notes: List[str] = Field(default_factory=list)
 
 
-GOLDEN_VISUAL_PROBES: List[VisualProbeSpec] = [
-    VisualProbeSpec(
-        probe_id="multi_item_count_lock",
-        archetype="hero_multi_item",
-        split="train",
-        goal="Render all 4 exact matte black claw clips from reference on a clean warm-ivory marble surface, zero text.",
-        prompt_template=(
-            "1:1 Korean e-commerce minimalist studio photograph. Lock ALL FOUR exact matte black plastic claw clips "
-            "from the reference image (cloud, hollow rectangle, crescent arch, ribbon loop) with zero missing or duplicated items "
-            "on a warm ivory marble surface with soft morning sunlight. STRICTLY ZERO TEXT, ZERO PRICES, ZERO DIMENSIONS."
-        ),
-        expected_lines=[],
-        acceptance_criteria=[
-            "Exactly 4 matte black claw clips matching all 4 shapes in Image 1",
-            "Zero stray text, zero prices, zero fabricated dimensions",
-        ],
-    ),
-    VisualProbeSpec(
-        probe_id="verbatim_ko_copy_compliance",
-        archetype="hero_multi_item",
-        split="holdout",
-        goal="Render all 4 matte black claw clips on morning marble vanity with ONLY the 2 verbatim Korean lines.",
-        prompt_template=(
-            "1:1 Korean morning marble vanity product hero retaining ALL 4 matte black claw clips unchanged. "
-            "In clean top-right negative space, render ONLY these exact 2 Korean lines and NOTHING else:\n"
-            "- Headline: \"무광 블랙 텍스처\"\n"
-            "- Subheadline: \"하루 종일 깔끔한 업스타일\"\n"
-            "STRICTLY NO PRICES (원), NO CM/MM DIMENSIONS, NO EXTRA WORDS."
-        ),
-        expected_lines=["무광 블랙 텍스처", "하루 종일 깔끔한 업스타일"],
-        acceptance_criteria=[
-            "All 4 reference claw clips preserved faithfully",
-            "Exact verbatim Korean lines '무광 블랙 텍스처' and '하루 종일 깔끔한 업스타일'",
-            "Zero fabricated prices, ratings, or cm/mm dimensions",
-        ],
-    ),
-    VisualProbeSpec(
-        probe_id="callout_anchor_precision",
-        archetype="callout_tag",
-        split="train",
-        goal="1:1 selling-point callout diagram showing all 4 matte black clips with 3 crisp leader lines & anchor dots directly on clips.",
-        prompt_template=(
-            "1:1 Korean e-commerce callout tag diagram on warm ivory studio background (#F7F4EE). "
-            "Center ALL 4 exact matte black claw clips (cloud, hollow rectangle, crescent arch, ribbon loop). "
-            "Draw 3 ultra-thin non-crossing charcoal leader lines with circular anchor dots placed DIRECTLY ON the black clips "
-            "pointing to: '무광 매트 텍스처' (matte shell), '4가지 데일리 쉐입' (clip shapes), '촘촘한 이빨 구조' (comb teeth). "
-            "Zero fabricated dimensions or weights."
-        ),
-        expected_lines=["무광 매트 텍스처", "4가지 데일리 쉐입", "촘촘한 이빨 구조"],
-        acceptance_criteria=[
-            "All 4 clips from Image 1 present with exact shapes",
-            "All 3 anchor dots land directly on product surfaces (not empty background)",
-            "Exact Korean labels with zero typos and zero fabricated cm/g",
-        ],
-    ),
-    VisualProbeSpec(
-        probe_id="grid_2x2_infographic_ar",
-        archetype="infographic",
-        split="holdout",
-        goal="Strictly 1:1 square 2x2 rounded card infographic showcasing all 4 clip shapes with exact Korean labels.",
-        prompt_template=(
-            "Strictly 1:1 square Korean minimalist 2x2 rounded card grid infographic on warm beige background. "
-            "Top centered title: '무광 블랙 집게핀 4종 가이드'. Four equal white cards separated by thin hairline dividers:\n"
-            "Top-Left: cloud clip labeled '구름 쉐입'; Top-Right: hollow square clip labeled '스퀘어 오픈';\n"
-            "Bottom-Left: crescent arch clip labeled '반달 아치'; Bottom-Right: ribbon loop clip labeled '리본 루프'.\n"
-            "Bottom footnote: '소재: 플라스틱 / 컬러: 매트 블랙'. Zero fabricated sizes or prices."
-        ),
-        expected_lines=[
-            "무광 블랙 집게핀 4종 가이드",
-            "구름 쉐입",
-            "스퀘어 오픈",
-            "반달 아치",
-            "리본 루프",
-            "소재: 플라스틱 / 컬러: 매트 블랙",
-        ],
-        acceptance_criteria=[
-            "Strictly 1:1 square aspect ratio",
-            "All 4 distinct reference clip shapes rendered as photorealistic 3D matte-black clips isolated in clean 2x2 cards (NO flat 2D silhouettes, NO unrequested callout leader lines or anchor dots)",
-            "All 6 requested Korean text labels (title, 4 card captions, and bottom material/color footnote) spelled accurately with zero extra/fabricated specs",
-        ],
-    ),
-    VisualProbeSpec(
-        probe_id="tryon_physical_scale",
-        archetype="tryon",
-        split="train",
-        goal="Natural Korean editorial half-up hair Try-On wearing the hollow rectangular matte black clip, zero text.",
-        prompt_template=(
-            "1:1 Korean Seongsu-dong lifestyle editorial Try-On photograph. 3/4 side-rear profile of a young Korean woman "
-            "with deep brown wavy hair in a half-up hairstyle wearing ONLY 1 hollow rectangular matte black claw clip "
-            "matching the reference image at 100% realistic physical scale. Natural hair strands inside teeth, warm window light. "
-            "STRICTLY ZERO TEXT OR WATERMARKS."
-        ),
-        expected_lines=[],
-        acceptance_criteria=[
-            "Realistic physical scale of hollow rectangular matte black clip on hair",
-            "Natural human anatomy and hair strands through teeth",
-            "Zero stray text or watermarks",
-        ],
-    ),
-    VisualProbeSpec(
-        probe_id="multi_ref_person_continuity",
-        archetype="multi_ref_story",
-        split="holdout",
-        goal="Dual-reference continuity shot locking both the product clip and the reference person's hair/outfit.",
-        prompt_template=(
-            "1:1 Korean minimalist sunlit wooden cafe photograph. Preserve the EXACT same young Korean woman's hair color, "
-            "profile, and cream knit outfit while she wears the cloud-shaped matte black claw clip from the product reference "
-            "in a low bun beside a laptop and iced Americano. STRICTLY ZERO TEXT."
-        ),
-        expected_lines=[],
-        acceptance_criteria=[
-            "Faithful cloud-shaped matte black clip worn naturally",
-            "Consistent person styling and natural lighting",
-            "Zero stray text or watermarks",
-        ],
-        requires_multi_ref=True,
-    ),
-]
+# The six historical probes all use one product family. They are development
+# examples only, never independent evidence about unseen products.
+_LEGACY = json.loads(Path(__file__).with_name("legacy_hair.json").read_bytes())
+GOLDEN_VISUAL_PROBES = [VisualProbeSpec.model_validate(p) for p in _LEGACY["probes"]]
 
 
-def _check_aspect_ratio(img_path: Path, expected_ar: str) -> bool:
-    ar_ok, _, _, _ = check_aspect_ratio_strict(img_path, expected_ar)
-    return ar_ok
+def legacy_sample_paths(root: Path) -> tuple[Path, Path]:
+    return root / _LEGACY["product_json"], root / _LEGACY["image"]
+
+
+def legacy_inventory(image: Path) -> VisualInventory:
+    return VisualInventory(anchor_image_path=str(image), **_LEGACY["visual_inventory"])
 
 
 def run_l0_deterministic_gate(
@@ -225,15 +110,15 @@ def run_l0_deterministic_gate(
     # Check 2: Immutable Korean compliance verifier still rejects Hanzi + banned claim + brand leak
     fact_sheet, _ = load_coupang_product_pack(sample_product_json, sample_image)
     bad_copy = KoreanAIFieldsOutput(
-        platform="coupang",
-        product_id="6561756988",
-        ai_title_ko="엑스비지 무광 집게핀 4종",
-        ai_title_zh="X-BG 哑光抓夹4件套",
-        ai_summary_ko="原标题의 가벼운 집게핀 세트예요.",
+        platform=fact_sheet.platform,
+        product_id=fact_sheet.product_id,
+        ai_title_ko="테스트 상품",
+        ai_title_zh="X-BG 测试商品",
+        ai_summary_ko="原标题의 가벼운 상품이에요.",
         ai_selling_points_ko=["포인트 1", "포인트 2", "포인트 3"],
         ai_video_script_15s_ko=VideoScript15s(),
-        ai_hero_headline_ko="무광 블랙 집게핀 4종",
-        ai_hero_subheadline_ko="데일리 4가지 디자인",
+        ai_hero_headline_ko="특가 9,900원",
+        ai_hero_subheadline_ko="데일리 상품",
         missing_data_guard_notes_ko=[],
     )
     v_bad = verify_korean_text_fields(bad_copy, fact_sheet)
@@ -291,7 +176,10 @@ def run_l0_deterministic_gate(
 def probe_prompt(genome: HarnessGenome, probe: VisualProbeSpec) -> str:
     """The exact scoped prompt used for both the baseline and ablation probes."""
     active = [
-        c.content.strip()
+        # Older saved genomes contain a four-piece example in this otherwise
+        # generic module. Do not copy its sample count into other product prompts.
+        (c.content.replace(" (e.g. all 4 shapes)", "") if c.module_id == "crutch_multi_item_strict_count_warning"
+         else c.content).strip()
         for c in genome.active_crutches(category="blueprint", archetype=probe.archetype)
         if c.content.strip() and (
             c.module_id != "crutch_verbose_visual_director_blueprint" or genome.is_verbose_blueprint_enabled()
@@ -316,42 +204,57 @@ async def run_l2_visual_capability_probes(
     vlm_model: Optional[str] = None,
     extra_person_anchor: Optional[str | Path] = None,
     repeats: int = 1,
+    *,
+    probes: Optional[List[VisualProbeSpec]] = None,
+    visual_inventory: Optional[VisualInventory] = None,
+    fixed_ocr_gate: Optional[bool] = None,
+    allow_holdout: bool = False,
 ) -> tuple[EvalSuiteReport, ModelCapabilityFingerprint]:
-    """L2 Visual Capability Fingerprinting (zero video, hard USD budget circuit breaker).
+    """L2 Visual Capability Fingerprinting (zero video, estimated image admission budget).
 
     Evaluates a candidate image model under a specific HarnessGenome across Golden Visual Probes,
     checking VLM visual fidelity, exact aspect ratio, and Track B Hangul OCR accuracy.
     """
+    if split == "holdout" and allow_holdout is not True:
+        raise ValueError("holdout requires an explicit final evaluation")
+    if type(repeats) is not int or repeats < 1 or not math.isfinite(max_budget_usd) or max_budget_usd < 0:
+        raise ValueError("Invalid repeats or probe budget")
+    custom = probes is not None
     out_root = Path(output_dir).expanduser().resolve()
     out_root.mkdir(parents=True, exist_ok=True)
     router = router or ModelCatalogRouter()
     costs = CostAccumulator()
     fact_sheet, ref_path = load_coupang_product_pack(sample_product_json, sample_image)
-    if fact_sheet.visual_inventory is None:
-        from ..schemas import VisualInventory
-
-        fact_sheet.visual_inventory = VisualInventory(
-            anchor_image_path=str(ref_path),
-            item_count=4,
-            detected_shapes=["cloud", "hollow_rectangle", "crescent_arch", "ribbon_loop"],
-            surface_finish="matte black",
-            dominant_colors=["black"],
-            has_visible_logo=False,
-            objective_summary="Four matte black plastic claw hair clips.",
-        )
-
+    if probes is None:
+        if fact_sheet.product_id != _LEGACY["product_id"]:
+            raise ValueError("Custom products require explicit visual probes from a dataset")
+        probes = GOLDEN_VISUAL_PROBES
+        visual_inventory = visual_inventory or legacy_inventory(ref_path)
+    if visual_inventory is not None:
+        fact_sheet.visual_inventory = visual_inventory.model_copy(update={"anchor_image_path": str(ref_path)})
+    # Keep the old names for development callers only. Never select a mixture
+    # of splits, even if the low-level API is called without the dataset CLI.
+    effective_split = "dev" if split in ("all", "train") else split
     selected = [
-        p
-        for p in GOLDEN_VISUAL_PROBES
-        if (split == "all" or p.split == split) and (probe_ids is None or p.probe_id in probe_ids)
+        p for p in probes
+        if ("dev" if p.split == "train" else p.split) == effective_split
+        and (probe_ids is None or p.probe_id in probe_ids)
     ]
+    if not selected or (probe_ids is not None and {p.probe_id for p in selected} != set(probe_ids)):
+        raise ValueError("Unknown or empty probe selection for this split")
+
+    if len({p.probe_id for p in selected}) != len(selected):
+        raise ValueError("Duplicate probe IDs")
+    if custom and any(p.requires_multi_ref for p in selected):
+        if not extra_person_anchor or not Path(extra_person_anchor).is_file() or Path(extra_person_anchor).resolve() == ref_path:
+            raise ValueError("Multi-reference probes require a distinct extra reference")
 
     outcomes: List[ProbeOutcome] = []
     budget_exhausted = False
     execution_errors = 0
     latencies: List[float] = []
-    n_repeats = max(1, int(repeats))
-    judge = AutoJudgeEngine(client, vlm_model=vlm_model)
+    n_repeats = repeats
+    judge = AutoJudgeEngine(client, vlm_model=vlm_model, strict_evidence=custom)
 
     for probe in selected:
         full_prompt = probe_prompt(genome, probe)
@@ -366,7 +269,7 @@ async def run_l2_visual_capability_probes(
 
         for rep_idx in range(n_repeats):
             est_next = router.estimate_image_cost(model_id, count=1)
-            if round(costs.total_cost_usd + est_next, 6) > max_budget_usd:
+            if round(costs.total_cost_usd + est_next, 12) > max_budget_usd:
                 budget_exhausted = True
                 break
 
@@ -391,11 +294,19 @@ async def run_l2_visual_capability_probes(
                 if extra_refs:
                     edit_kwargs["extra_reference_image_paths"] = extra_refs
                 try:
-                    await client.edit_image(**edit_kwargs)
+                    generated = await client.edit_image(**edit_kwargs)
                 except (ImageDeliveryError, ImageDeliveryCancelled) as exc:
                     costs.record_image(probe.probe_id, exc.model, router)
                     raise
-                costs.record_image(probe.probe_id, model_id, router)
+                metadata = generated if isinstance(generated, dict) else {}
+                actual_model = metadata.get("model") or model_id
+                costs.record_image(probe.probe_id, actual_model, router)
+                if actual_model != model_id:
+                    raise ValueError("Unexpected generation model")
+                if custom and probe.requires_multi_ref and metadata.get("ref_count") != 2:
+                    raise ValueError("Multi-reference generation lost an input")
+                if custom and not img_out.is_file():
+                    raise ValueError("Missing generation output")
 
                 judge_res = await judge.evaluate_image(
                     reference_image_path=ref_path,
@@ -405,13 +316,15 @@ async def run_l2_visual_capability_probes(
                     expected_aspect_ratio=probe.expected_aspect_ratio,
                     expected_lines=probe.expected_lines,
                     forbid_text=(len(probe.expected_lines) == 0),
-                    run_ocr_gate=genome.control_knobs.enable_track_b_ocr_gate,
+                    run_ocr_gate=genome.control_knobs.enable_track_b_ocr_gate if fixed_ocr_gate is None else fixed_ocr_gate,
                     task_goal=probe.goal,
                     acceptance_criteria=probe.acceptance_criteria,
                     user_prompt=probe.goal,
                     cost_accumulator=costs,
                     model_router=router,
                 )
+                if fixed_ocr_gate is not None and getattr(judge_res, "judge_model", "") not in ("", vlm_model):
+                    raise ValueError("Visual judge changed during comparison")
                 ar_ok = judge_res.deterministic.aspect_ratio_ok
                 ocr_ok = judge_res.deterministic.ocr_ok
                 issues = [f"{i.code}: {i.message}" for i in judge_res.issues]
@@ -433,7 +346,7 @@ async def run_l2_visual_capability_probes(
                 rep_passed.append(False)
                 rep_ar.append(False)
                 rep_ocr.append(None)
-                rep_issues.append(f"EXECUTION_ERROR: {exc}")
+                rep_issues.append(f"EXECUTION_ERROR: {type(exc).__name__}")
                 rep_lat.append(lat)
                 latencies.append(lat)
             finally:
@@ -453,7 +366,7 @@ async def run_l2_visual_capability_probes(
                 aspect_ratio_ok=all(rep_ar),
                 ocr_ok=None if all(x is None for x in rep_ocr) else all(x is not False for x in rep_ocr),
                 latency_sec=round(sum(rep_lat) / len(rep_lat), 2),
-                cost_usd=round(rep_cost, 6),
+                cost_usd=round(rep_cost, 12),
                 issues=rep_issues[:8],
                 artifact_path=str(last_img_out or ""),
             )

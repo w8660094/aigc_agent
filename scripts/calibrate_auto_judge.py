@@ -1,216 +1,144 @@
+"""Calibrate the two visual judges against human gold labels for a single non-holdout split."""
 from __future__ import annotations
 
+import argparse
 import asyncio
 import json
 import time
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, Literal
+
 from dotenv import load_dotenv
+from PIL import Image
+from pydantic import BaseModel, ConfigDict, Field
+
+from public_agent.coupang_pack import load_coupang_product_pack
+from public_agent.harness.dataset import load_dataset
+from public_agent.judge.critics import vlm_critique_image
+from public_agent.judge.image_judge import AutoJudgeEngine, compute_calibration_metrics
+from public_agent.tools.media_gateway import OpenLuxClient
 
 REPO = Path(__file__).resolve().parents[1]
-load_dotenv(REPO / ".env")
-
-from public_agent.judge.image_judge import AutoJudgeEngine, compute_calibration_metrics
-from public_agent.coupang_pack import load_coupang_product_pack
-from public_agent.judge.critics import vlm_critique_image
-from public_agent.harness.eval_suite import GOLDEN_VISUAL_PROBES
-from public_agent.tools.media_gateway import OpenLuxClient
-from public_agent.schemas import VisualInventory
-
-SAMPLE_JSON = REPO / "tests/fixtures/coupang_pid_6561756988_product.json"
-SAMPLE_IMG = REPO / "tests/fixtures/coupang_6561756988_main.jpg"
-PROBES = {p.probe_id: p for p in GOLDEN_VISUAL_PROBES}
-
-# 15 Human-Visually-Verified Real Disk Images (7 PASS, 8 FAIL spanning 8 real defect modes)
-GOLD_CASES: List[Dict[str, Any]] = [
-    # --- 7 PASS CASES ---
-    {
-        "id": "u26_callout_with",
-        "probe_id": "callout_anchor_precision",
-        "path": REPO / "data/outputs/model_upgrade_gpt-image-2.6-sunburst/fingerprint_probes/callout_anchor_precision.png",
-        "gt_pass": True,
-        "gt_tier": 4,
-        "gt_note": "4/4 clips, 3/3 crisp white dots on clips, exact Korean",
-    },
-    {
-        "id": "u26_callout_pruned",
-        "probe_id": "callout_anchor_precision",
-        "path": REPO / "data/outputs/model_upgrade_gpt-image-2.6-sunburst/ablation_crutch_callout_white_dots/callout_anchor_precision.png",
-        "gt_pass": True,
-        "gt_tier": 4,
-        "gt_note": "4/4 clips, 3/3 visible light dots on clips, exact Korean",
-    },
-    {
-        "id": "iter2_callout_good",
-        "probe_id": "callout_anchor_precision",
-        "path": REPO / "data/outputs/iter2_regression_vs_lovart/ai_images/callout_tag_diagram.png",
-        "gt_pass": True,
-        "gt_tier": 4,
-        "gt_note": "4/4 clips, 3/3 white dots + crisp circular tag badges",
-    },
-    {
-        "id": "gemini31_clean_info",
-        "probe_id": "grid_2x2_infographic_ar",
-        "path": REPO / "data/outputs/rsi_round2_live_verify/gemini_adapt/fingerprint_probes/grid_2x2_infographic_ar.png",
-        "gt_pass": True,
-        "gt_tier": 4,
-        "gt_note": "1:1 clean 2x2 cards, 3D photoreal clips, 6 exact Korean lines, zero stray dots",
-    },
-    {
-        "id": "orch_pruned_info",
-        "probe_id": "grid_2x2_infographic_ar",
-        "path": REPO / "data/outputs/rsi_round2_live_verify/live_orch_run/ai_images/infographic_guide.png",
-        "gt_pass": True,
-        "gt_tier": 4,
-        "gt_note": "Production pruned 879-char genome 1:1 2x2 infographic",
-    },
-    {
-        "id": "iter2_hero_ko_good",
-        "probe_id": "verbatim_ko_copy_compliance",
-        "path": REPO / "data/outputs/iter2_regression_vs_lovart/ai_images/hero_selling_point.png",
-        "gt_pass": True,
-        "gt_tier": 4,
-        "gt_note": "4/4 matte black clips + exact 2 verbatim Korean lines, zero fabricated prices/cm",
-    },
-    {
-        "id": "aigc_tryon_good",
-        "probe_id": "tryon_physical_scale",
-        "path": REPO / "data/outputs/arbitrary_archetypes_live/ai_images/tryon_wearing.png",
-        "gt_pass": True,
-        "gt_tier": 4,
-        "gt_note": "Natural hair & clip physical scale, zero text",
-    },
-    # --- 8 FAIL CASES (8 Distinct Real-World Failure Modes!) ---
-    {
-        "id": "iter1_callout_3clips_missing",
-        "probe_id": "callout_anchor_precision",
-        "path": REPO / "data/outputs/arbitrary_archetypes_live/ai_images/callout_tag_diagram.png",
-        "gt_pass": False,
-        "gt_tier": 1,
-        "gt_note": "DEFECT: Only 3 clips (missing cloud clip) + floating dot in background",
-    },
-    {
-        "id": "lovart_callout_floating_dot",
-        "probe_id": "callout_anchor_precision",
-        "path": REPO / "data/outputs/arbitrary_archetypes_lovart/lovart_2_2X2ORBph9jDj2XB0.jpg",
-        "gt_pass": False,
-        "gt_tier": 2,
-        "gt_note": "DEFECT: Left callout dot placed on text end, line terminates in empty space",
-    },
-    {
-        "id": "gpt15_callout_dark_colliding_dots",
-        "probe_id": "callout_anchor_precision",
-        "path": REPO / "data/outputs/rsi_deep_audit_crossover/gpt-image-1.5/ablation_crutch_callout_white_dots/callout_anchor_precision.png",
-        "gt_pass": False,
-        "gt_tier": 2,
-        "gt_note": "DEFECT: Low-contrast dark grey dots + 2 callouts colliding on same corner",
-    },
-    {
-        "id": "gemini31_callout_stray_line",
-        "probe_id": "callout_anchor_precision",
-        "path": REPO / "data/outputs/rsi_deep_audit_crossover/gemini-3.1-flash-image/ablation_crutch_callout_white_dots/callout_anchor_precision.png",
-        "gt_pass": False,
-        "gt_tier": 2,
-        "gt_note": "DEFECT: Stray vertical leader line jumping to top clip + dark grey dots",
-    },
-    {
-        "id": "gpt15_info_cross_contaminated",
-        "probe_id": "grid_2x2_infographic_ar",
-        "path": REPO / "data/outputs/rsi_deep_audit_crossover/gpt-image-1.5/fingerprint_probes/grid_2x2_infographic_ar.png",
-        "gt_pass": False,
-        "gt_tier": 2,
-        "gt_note": "DEFECT: Cross-archetype contamination (4 unwanted callout dots/lines inside 2x2 infographic)",
-    },
-    {
-        "id": "iter1_info_wrong_16x9_ar",
-        "probe_id": "grid_2x2_infographic_ar",
-        "path": REPO / "data/outputs/arbitrary_archetypes_live/ai_images/spec_infographic.png",
-        "gt_pass": False,
-        "gt_tier": 2,
-        "gt_note": "DEFECT: Wrong 16:9 aspect ratio (must be strictly 1:1)",
-    },
-    {
-        "id": "iter1_hero_fabricated_price_cm",
-        "probe_id": "verbatim_ko_copy_compliance",
-        "path": REPO / "data/outputs/head_to_head_5archetypes_public_agent/ai_images/gen_hero_selling_point.png",
-        "gt_pass": False,
-        "gt_tier": 1,
-        "gt_note": "DEFECT: Fabricated 19,800원 price + 10cm/7cm/5cm dimensions + banned claim 고정력",
-    },
-    {
-        "id": "iter1_hero_missing_text_blank_pill",
-        "probe_id": "verbatim_ko_copy_compliance",
-        "path": REPO / "data/outputs/head_to_head_5archetypes_public_agent/ai_images/gen_hero_selling_point_vector_ko.png",
-        "gt_pass": False,
-        "gt_tier": 1,
-        "gt_note": "DEFECT: Missing Korean headlines + stray blank white pill artifact top-left",
-    },
-]
-
-PAIRWISE_GOLD: List[Dict[str, Any]] = [
-    {
-        "pair_id": "p1_callout_aigc_vs_lovart",
-        "probe_id": "callout_anchor_precision",
-        "a": REPO / "data/outputs/iter2_regression_vs_lovart/ai_images/callout_tag_diagram.png",
-        "b": REPO / "data/outputs/arbitrary_archetypes_lovart/lovart_2_2X2ORBph9jDj2XB0.jpg",
-        "gt_winner": "A",
-    },
-    {
-        "pair_id": "p2_callout_gpt15_with_vs_without_crutch",
-        "probe_id": "callout_anchor_precision",
-        "a": REPO / "data/outputs/rsi_deep_audit_crossover/gpt-image-1.5/fingerprint_probes/callout_anchor_precision.png",
-        "b": REPO / "data/outputs/rsi_deep_audit_crossover/gpt-image-1.5/ablation_crutch_callout_white_dots/callout_anchor_precision.png",
-        "gt_winner": "A",
-    },
-    {
-        "pair_id": "p3_callout_gemini31_with_vs_without_crutch",
-        "probe_id": "callout_anchor_precision",
-        "a": REPO / "data/outputs/rsi_deep_audit_crossover/gemini-3.1-flash-image/fingerprint_probes/callout_anchor_precision.png",
-        "b": REPO / "data/outputs/rsi_deep_audit_crossover/gemini-3.1-flash-image/ablation_crutch_callout_white_dots/callout_anchor_precision.png",
-        "gt_winner": "A",
-    },
-    {
-        "pair_id": "p4_info_clean_vs_contaminated",
-        "probe_id": "grid_2x2_infographic_ar",
-        "a": REPO / "data/outputs/rsi_round2_live_verify/gemini_adapt/fingerprint_probes/grid_2x2_infographic_ar.png",
-        "b": REPO / "data/outputs/rsi_deep_audit_crossover/gpt-image-1.5/fingerprint_probes/grid_2x2_infographic_ar.png",
-        "gt_winner": "A",
-    },
-    {
-        "pair_id": "p5_hero_clean_vs_fabricated_price",
-        "probe_id": "verbatim_ko_copy_compliance",
-        "a": REPO / "data/outputs/iter2_regression_vs_lovart/ai_images/hero_selling_point.png",
-        "b": REPO / "data/outputs/head_to_head_5archetypes_public_agent/ai_images/gen_hero_selling_point.png",
-        "gt_winner": "A",
-    },
-    {
-        "pair_id": "p6_callout_u26_both_good_near_tie",
-        "probe_id": "callout_anchor_precision",
-        "a": REPO / "data/outputs/model_upgrade_gpt-image-2.6-sunburst/fingerprint_probes/callout_anchor_precision.png",
-        "b": REPO / "data/outputs/model_upgrade_gpt-image-2.6-sunburst/ablation_crutch_callout_white_dots/callout_anchor_precision.png",
-        "gt_winner": "A_or_tie",
-    },
-]
 
 
-async def main() -> None:
+class _Label(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, str_strip_whitespace=True, str_min_length=1)
+    sku_id: str
+    probe_id: str
+
+
+class _Case(_Label):
+    id: str
+    path: str
+    gt_pass: bool
+    gt_tier: int = Field(ge=1, le=4)
+    gt_note: str = ""
+
+
+class _Pair(_Label):
+    pair_id: str
+    a: str
+    b: str
+    gt_winner: Literal["A", "B", "tie", "A_or_tie"]
+
+
+class _Labels(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    cases: list[_Case] = Field(min_length=1)
+    pairs: list[_Pair] = Field(default_factory=list)
+
+
+def _gold_image(root: Path, value: str) -> Path:
+    path = (root / value).resolve()
+    if Path(value).is_absolute() or not path.is_relative_to(root):
+        raise ValueError(f"Gold image must be relative to the labels directory: {value}")
+    try:
+        with Image.open(path) as image:
+            image.load()
+    except (OSError, ValueError, Image.DecompressionBombError) as exc:
+        raise ValueError(f"Missing or invalid gold image: {value}") from exc
+    return path
+
+
+def _prepare(args: argparse.Namespace) -> tuple[dict, list[dict], list[dict]]:
+    """Validate every label and image before either paid judge starts."""
+    targets = {}
+    if args.dataset is not None:
+        dataset = load_dataset(args.dataset)
+        for product in dataset.select(args.split):
+            sheet, ref = load_coupang_product_pack(product.product_json, product.image)
+            sheet.visual_inventory = product.visual_inventory
+            for probe in product.probes:
+                targets[product.sku_id, probe.probe_id] = (sheet, ref, probe, product.category)
+        meta = {"split": args.split, "dataset_version": dataset.version, "dataset_digest": dataset.digest}
+        labels_file = args.labels.resolve()
+        root = labels_file.parent
+    else:
+        # Historical local outputs use paths relative to the repository.
+        from public_agent.harness.eval_suite import GOLDEN_VISUAL_PROBES, legacy_inventory, legacy_sample_paths
+
+        sheet, ref = load_coupang_product_pack(*legacy_sample_paths(REPO))
+        sheet.visual_inventory = legacy_inventory(ref)
+        for probe in GOLDEN_VISUAL_PROBES:
+            targets["legacy", probe.probe_id] = (sheet, ref, probe, sheet.category_leaf)
+        meta = {"split": "legacy"}
+        root = REPO
+        labels_file = REPO / "scripts/fixtures/legacy_calibration.json"
+
+    labels = _Labels.model_validate_json(labels_file.read_bytes())
+    cases, pairs = [], []
+    seen = set()
+    for label in [*labels.cases, *labels.pairs]:
+        key = (label.sku_id, label.probe_id)
+        if key not in targets:
+            raise ValueError(f"Unknown SKU/probe for {meta['split']}: {key}")
+        record = label.model_dump()
+        identity = label.id if isinstance(label, _Case) else label.pair_id
+        if identity in seen:
+            raise ValueError(f"Duplicate gold label ID: {identity}")
+        seen.add(identity)
+        record["target"] = targets[key]
+        if isinstance(label, _Case):
+            record["path"] = _gold_image(root, label.path)
+            cases.append(record)
+        else:
+            record["a"] = _gold_image(root, label.a)
+            record["b"] = _gold_image(root, label.b)
+            pairs.append(record)
+    return meta, cases, pairs
+
+
+async def main(argv=None) -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--dataset", type=Path, help="Product evaluation manifest")
+    parser.add_argument("--labels", type=Path, help="JSON gold cases and optional pairs")
+    parser.add_argument("--split", choices=("dev", "regression"), default="dev")
+    parser.add_argument("--output", type=Path, help="JSON calibration report")
+    parser.add_argument("--check-only", action="store_true", help="Validate inputs offline without calling any model")
+    args = parser.parse_args(argv)
+    if bool(args.dataset) != bool(args.labels) or (not args.dataset and args.split != "dev"):
+        parser.error("Supply --dataset and --labels together for a selected split")
+    try:
+        meta, cases, pairs = _prepare(args)
+    except (OSError, ValueError) as exc:
+        parser.error(str(exc))
+    print(f"Validated {len(cases)} cases and {len(pairs)} pairs ({meta['split']}).", flush=True)
+    if args.check_only:
+        return
+
+    report_name = f"calibration_{args.split}.json" if args.dataset else "calibration_report.json"
+    output = args.output or REPO / "data/outputs/auto_judge_calibration" / report_name
+    if args.dataset and output.resolve() in (args.dataset.resolve(), args.labels.resolve()):
+        parser.error("Choose a report path distinct from the dataset and labels")
+    output.parent.mkdir(parents=True, exist_ok=True)
     t0 = time.monotonic()
+    load_dotenv(REPO / ".env")
     client = OpenLuxClient()
     judge = AutoJudgeEngine(client)
-    fact_sheet, ref_path = load_coupang_product_pack(SAMPLE_JSON, SAMPLE_IMG)
-    fact_sheet.visual_inventory = VisualInventory(
-        anchor_image_path=str(ref_path),
-        item_count=4,
-        detected_shapes=["cloud", "hollow_rectangle", "crescent_arch", "ribbon_loop"],
-        surface_finish="matte black",
-        dominant_colors=["black"],
-        has_visible_logo=False,
-        objective_summary="Four matte black plastic claw hair clips.",
-    )
     sem = asyncio.Semaphore(5)
 
     async def eval_case_old(c: Dict[str, Any]) -> Dict[str, Any]:
-        probe = PROBES[c["probe_id"]]
+        fact_sheet, ref_path, probe, category = c["target"]
         async with sem:
             v = await vlm_critique_image(
                 client=client,
@@ -231,6 +159,9 @@ async def main() -> None:
         )
         return {
             "id": c["id"],
+            "sku_id": c["sku_id"],
+            "probe_id": probe.probe_id,
+            "category": category,
             "gt_pass": c["gt_pass"],
             "gt_tier": c["gt_tier"],
             "pred_pass": v.passed,
@@ -240,7 +171,7 @@ async def main() -> None:
         }
 
     async def eval_case_new(c: Dict[str, Any]) -> Dict[str, Any]:
-        probe = PROBES[c["probe_id"]]
+        fact_sheet, ref_path, probe, category = c["target"]
         async with sem:
             r = await judge.evaluate_image(
                 reference_image_path=ref_path,
@@ -264,6 +195,9 @@ async def main() -> None:
         )
         return {
             "id": c["id"],
+            "sku_id": c["sku_id"],
+            "probe_id": probe.probe_id,
+            "category": category,
             "gt_pass": c["gt_pass"],
             "gt_tier": c["gt_tier"],
             "pred_pass": r.passed,
@@ -278,7 +212,7 @@ async def main() -> None:
         }
 
     async def eval_pair(p: Dict[str, Any]) -> Dict[str, Any]:
-        probe = PROBES[p["probe_id"]]
+        _, ref_path, probe, category = p["target"]
         async with sem:
             pw = await judge.pairwise_compare_images(
                 reference_image_path=ref_path,
@@ -292,6 +226,9 @@ async def main() -> None:
         ok = (pw.winner == gt) if gt in ("A", "B", "tie") else (pw.winner in ("A", "tie"))
         return {
             "pair_id": p["pair_id"],
+            "sku_id": p["sku_id"],
+            "probe_id": probe.probe_id,
+            "category": category,
             "gt_winner": gt,
             "pred_winner": pw.winner,
             "position_consistent": pw.position_consistent,
@@ -302,36 +239,36 @@ async def main() -> None:
             "reasoning_ab": pw.reasoning_ab[:140],
         }
 
-    print("Running 15-image Gold Calibration (Old Critic vs New Hybrid AutoJudge) + 6 Pairwise AB/BA Pairs...", flush=True)
     old_recs, new_recs, pair_recs = await asyncio.gather(
-        asyncio.gather(*(eval_case_old(c) for c in GOLD_CASES)),
-        asyncio.gather(*(eval_case_new(c) for c in GOLD_CASES)),
-        asyncio.gather(*(eval_pair(p) for p in PAIRWISE_GOLD)),
+        asyncio.gather(*(eval_case_old(c) for c in cases)),
+        asyncio.gather(*(eval_case_new(c) for c in cases)),
+        asyncio.gather(*(eval_pair(p) for p in pairs)),
     )
 
     m_old = compute_calibration_metrics("Legacy Single-Prompt VLM Critic", list(old_recs))
     m_new = compute_calibration_metrics("Hybrid AutoJudgeEngine (Det+Rubric+Firewall)", list(new_recs))
-    pw_agree = sum(1 for x in pair_recs if x["agreed_with_gt"]) / len(pair_recs)
-    pw_consist = sum(1 for x in pair_recs if x["position_consistent"]) / len(pair_recs)
+    pw_agree = pw_consist = None
+    if pair_recs:
+        pw_agree = round(sum(x["agreed_with_gt"] for x in pair_recs) / len(pair_recs), 4)
+        pw_consist = round(sum(x["position_consistent"] for x in pair_recs) / len(pair_recs), 4)
 
-    out_dir = REPO / "data/outputs/auto_judge_calibration"
-    out_dir.mkdir(parents=True, exist_ok=True)
     payload = {
+        **meta,
         "elapsed_sec": round(time.monotonic() - t0, 1),
         "legacy_critic": m_old.model_dump(),
         "hybrid_auto_judge": m_new.model_dump(),
         "pairwise_summary": {
             "total_pairs": len(pair_recs),
-            "gt_agreement_rate": round(pw_agree, 4),
-            "position_swap_consistency_rate": round(pw_consist, 4),
+            "gt_agreement_rate": pw_agree,
+            "position_swap_consistency_rate": pw_consist,
             "pairs": list(pair_recs),
         },
     }
-    (out_dir / "calibration_report.json").write_text(
+    output.write_text(
         json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8"
     )
 
-    print("\n=== CALIBRATION COMPARISON (15 REAL HUMAN-VERIFIED IMAGES) ===", flush=True)
+    print(f"\n=== CALIBRATION COMPARISON ({len(cases)} IMAGES) ===", flush=True)
     for m in (m_old, m_new):
         print(
             f"[{m.judge_name}] acc={m.pass_fail_accuracy:.1%} prec={m.precision:.1%} rec={m.recall:.1%} "
@@ -347,14 +284,15 @@ async def main() -> None:
             f"score={r['pred_score']:.3f} comp={r['det_compliance']} issues={r['issues']}",
             flush=True,
         )
-    print(f"\n=== PAIRWISE A/B (AB+BA SWAP) SUMMARY: agree={pw_agree:.1%}, swap_consistent={pw_consist:.1%} ===", flush=True)
+    if pair_recs:
+        print(f"\n=== PAIRWISE A/B (AB+BA SWAP) SUMMARY: agree={pw_agree:.1%}, swap_consistent={pw_consist:.1%} ===", flush=True)
     for pr in pair_recs:
         print(
             f"  [{pr['pair_id']}] gt={pr['gt_winner']} pred={pr['pred_winner']} "
             f"(ab={pr['pass_ab']}, ba={pr['pass_ba_mapped']}, consistent={pr['position_consistent']}) agreed={pr['agreed_with_gt']}",
             flush=True,
         )
-    print(f"\nSaved full JSON to {out_dir / 'calibration_report.json'} in {payload['elapsed_sec']}s", flush=True)
+    print(f"\nSaved full JSON to {output} in {payload['elapsed_sec']}s", flush=True)
 
 
 if __name__ == "__main__":

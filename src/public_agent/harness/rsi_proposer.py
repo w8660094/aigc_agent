@@ -67,6 +67,9 @@ class GEPATraceCurator:
     - Clusters recurring high-score positive workflows (for Lovart Arti 2.0 style positive Skill distillation)
     """
 
+    def __init__(self, only_product_key: Optional[str] = None) -> None:
+        self.only_product_key = only_product_key
+
     @staticmethod
     def _is_transient_noise(message: str) -> bool:
         low = (message or "").lower()
@@ -96,6 +99,8 @@ class GEPATraceCurator:
             try:
                 data = json.loads(res_file.read_text(encoding="utf-8"))
             except Exception:
+                continue
+            if self.only_product_key and data.get("product_key") != self.only_product_key:
                 continue
             if only_genome_id and data.get("harness_genome_id") != only_genome_id:
                 continue

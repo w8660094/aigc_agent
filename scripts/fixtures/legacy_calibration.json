@@ -1,0 +1,189 @@
+{
+  "cases": [
+    {
+      "sku_id": "legacy",
+      "id": "u26_callout_with",
+      "probe_id": "callout_anchor_precision",
+      "path": "data/outputs/model_upgrade_gpt-image-2.6-sunburst/fingerprint_probes/callout_anchor_precision.png",
+      "gt_pass": true,
+      "gt_tier": 4,
+      "gt_note": "4/4 clips, 3/3 crisp white dots on clips, exact Korean"
+    },
+    {
+      "sku_id": "legacy",
+      "id": "u26_callout_pruned",
+      "probe_id": "callout_anchor_precision",
+      "path": "data/outputs/model_upgrade_gpt-image-2.6-sunburst/ablation_crutch_callout_white_dots/callout_anchor_precision.png",
+      "gt_pass": true,
+      "gt_tier": 4,
+      "gt_note": "4/4 clips, 3/3 visible light dots on clips, exact Korean"
+    },
+    {
+      "sku_id": "legacy",
+      "id": "iter2_callout_good",
+      "probe_id": "callout_anchor_precision",
+      "path": "data/outputs/iter2_regression_vs_lovart/ai_images/callout_tag_diagram.png",
+      "gt_pass": true,
+      "gt_tier": 4,
+      "gt_note": "4/4 clips, 3/3 white dots + crisp circular tag badges"
+    },
+    {
+      "sku_id": "legacy",
+      "id": "gemini31_clean_info",
+      "probe_id": "grid_2x2_infographic_ar",
+      "path": "data/outputs/rsi_round2_live_verify/gemini_adapt/fingerprint_probes/grid_2x2_infographic_ar.png",
+      "gt_pass": true,
+      "gt_tier": 4,
+      "gt_note": "1:1 clean 2x2 cards, 3D photoreal clips, 6 exact Korean lines, zero stray dots"
+    },
+    {
+      "sku_id": "legacy",
+      "id": "orch_pruned_info",
+      "probe_id": "grid_2x2_infographic_ar",
+      "path": "data/outputs/rsi_round2_live_verify/live_orch_run/ai_images/infographic_guide.png",
+      "gt_pass": true,
+      "gt_tier": 4,
+      "gt_note": "Production pruned 879-char genome 1:1 2x2 infographic"
+    },
+    {
+      "sku_id": "legacy",
+      "id": "iter2_hero_ko_good",
+      "probe_id": "verbatim_ko_copy_compliance",
+      "path": "data/outputs/iter2_regression_vs_lovart/ai_images/hero_selling_point.png",
+      "gt_pass": true,
+      "gt_tier": 4,
+      "gt_note": "4/4 matte black clips + exact 2 verbatim Korean lines, zero fabricated prices/cm"
+    },
+    {
+      "sku_id": "legacy",
+      "id": "aigc_tryon_good",
+      "probe_id": "tryon_physical_scale",
+      "path": "data/outputs/arbitrary_archetypes_live/ai_images/tryon_wearing.png",
+      "gt_pass": true,
+      "gt_tier": 4,
+      "gt_note": "Natural hair & clip physical scale, zero text"
+    },
+    {
+      "sku_id": "legacy",
+      "id": "iter1_callout_3clips_missing",
+      "probe_id": "callout_anchor_precision",
+      "path": "data/outputs/arbitrary_archetypes_live/ai_images/callout_tag_diagram.png",
+      "gt_pass": false,
+      "gt_tier": 1,
+      "gt_note": "DEFECT: Only 3 clips (missing cloud clip) + floating dot in background"
+    },
+    {
+      "sku_id": "legacy",
+      "id": "lovart_callout_floating_dot",
+      "probe_id": "callout_anchor_precision",
+      "path": "data/outputs/arbitrary_archetypes_lovart/lovart_2_2X2ORBph9jDj2XB0.jpg",
+      "gt_pass": false,
+      "gt_tier": 2,
+      "gt_note": "DEFECT: Left callout dot placed on text end, line terminates in empty space"
+    },
+    {
+      "sku_id": "legacy",
+      "id": "gpt15_callout_dark_colliding_dots",
+      "probe_id": "callout_anchor_precision",
+      "path": "data/outputs/rsi_deep_audit_crossover/gpt-image-1.5/ablation_crutch_callout_white_dots/callout_anchor_precision.png",
+      "gt_pass": false,
+      "gt_tier": 2,
+      "gt_note": "DEFECT: Low-contrast dark grey dots + 2 callouts colliding on same corner"
+    },
+    {
+      "sku_id": "legacy",
+      "id": "gemini31_callout_stray_line",
+      "probe_id": "callout_anchor_precision",
+      "path": "data/outputs/rsi_deep_audit_crossover/gemini-3.1-flash-image/ablation_crutch_callout_white_dots/callout_anchor_precision.png",
+      "gt_pass": false,
+      "gt_tier": 2,
+      "gt_note": "DEFECT: Stray vertical leader line jumping to top clip + dark grey dots"
+    },
+    {
+      "sku_id": "legacy",
+      "id": "gpt15_info_cross_contaminated",
+      "probe_id": "grid_2x2_infographic_ar",
+      "path": "data/outputs/rsi_deep_audit_crossover/gpt-image-1.5/fingerprint_probes/grid_2x2_infographic_ar.png",
+      "gt_pass": false,
+      "gt_tier": 2,
+      "gt_note": "DEFECT: Cross-archetype contamination (4 unwanted callout dots/lines inside 2x2 infographic)"
+    },
+    {
+      "sku_id": "legacy",
+      "id": "iter1_info_wrong_16x9_ar",
+      "probe_id": "grid_2x2_infographic_ar",
+      "path": "data/outputs/arbitrary_archetypes_live/ai_images/spec_infographic.png",
+      "gt_pass": false,
+      "gt_tier": 2,
+      "gt_note": "DEFECT: Wrong 16:9 aspect ratio (must be strictly 1:1)"
+    },
+    {
+      "sku_id": "legacy",
+      "id": "iter1_hero_fabricated_price_cm",
+      "probe_id": "verbatim_ko_copy_compliance",
+      "path": "data/outputs/head_to_head_5archetypes_public_agent/ai_images/gen_hero_selling_point.png",
+      "gt_pass": false,
+      "gt_tier": 1,
+      "gt_note": "DEFECT: Fabricated 19,800원 price + 10cm/7cm/5cm dimensions + banned claim 고정력"
+    },
+    {
+      "sku_id": "legacy",
+      "id": "iter1_hero_missing_text_blank_pill",
+      "probe_id": "verbatim_ko_copy_compliance",
+      "path": "data/outputs/head_to_head_5archetypes_public_agent/ai_images/gen_hero_selling_point_vector_ko.png",
+      "gt_pass": false,
+      "gt_tier": 1,
+      "gt_note": "DEFECT: Missing Korean headlines + stray blank white pill artifact top-left"
+    }
+  ],
+  "pairs": [
+    {
+      "sku_id": "legacy",
+      "pair_id": "p1_callout_aigc_vs_lovart",
+      "probe_id": "callout_anchor_precision",
+      "a": "data/outputs/iter2_regression_vs_lovart/ai_images/callout_tag_diagram.png",
+      "b": "data/outputs/arbitrary_archetypes_lovart/lovart_2_2X2ORBph9jDj2XB0.jpg",
+      "gt_winner": "A"
+    },
+    {
+      "sku_id": "legacy",
+      "pair_id": "p2_callout_gpt15_with_vs_without_crutch",
+      "probe_id": "callout_anchor_precision",
+      "a": "data/outputs/rsi_deep_audit_crossover/gpt-image-1.5/fingerprint_probes/callout_anchor_precision.png",
+      "b": "data/outputs/rsi_deep_audit_crossover/gpt-image-1.5/ablation_crutch_callout_white_dots/callout_anchor_precision.png",
+      "gt_winner": "A"
+    },
+    {
+      "sku_id": "legacy",
+      "pair_id": "p3_callout_gemini31_with_vs_without_crutch",
+      "probe_id": "callout_anchor_precision",
+      "a": "data/outputs/rsi_deep_audit_crossover/gemini-3.1-flash-image/fingerprint_probes/callout_anchor_precision.png",
+      "b": "data/outputs/rsi_deep_audit_crossover/gemini-3.1-flash-image/ablation_crutch_callout_white_dots/callout_anchor_precision.png",
+      "gt_winner": "A"
+    },
+    {
+      "sku_id": "legacy",
+      "pair_id": "p4_info_clean_vs_contaminated",
+      "probe_id": "grid_2x2_infographic_ar",
+      "a": "data/outputs/rsi_round2_live_verify/gemini_adapt/fingerprint_probes/grid_2x2_infographic_ar.png",
+      "b": "data/outputs/rsi_deep_audit_crossover/gpt-image-1.5/fingerprint_probes/grid_2x2_infographic_ar.png",
+      "gt_winner": "A"
+    },
+    {
+      "sku_id": "legacy",
+      "pair_id": "p5_hero_clean_vs_fabricated_price",
+      "probe_id": "verbatim_ko_copy_compliance",
+      "a": "data/outputs/iter2_regression_vs_lovart/ai_images/hero_selling_point.png",
+      "b": "data/outputs/head_to_head_5archetypes_public_agent/ai_images/gen_hero_selling_point.png",
+      "gt_winner": "A"
+    },
+    {
+      "sku_id": "legacy",
+      "pair_id": "p6_callout_u26_both_good_near_tie",
+      "probe_id": "callout_anchor_precision",
+      "a": "data/outputs/model_upgrade_gpt-image-2.6-sunburst/fingerprint_probes/callout_anchor_precision.png",
+      "b": "data/outputs/model_upgrade_gpt-image-2.6-sunburst/ablation_crutch_callout_white_dots/callout_anchor_precision.png",
+      "gt_winner": "A_or_tie"
+    }
+  ]
+}

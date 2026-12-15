@@ -175,6 +175,7 @@ async def vlm_semantic_ocr(
     vlm_model: Optional[str] = None,
     cost_accumulator: Optional[Any] = None,
     model_router: Optional[Any] = None,
+    strict_response: bool = False,
 ) -> List[Dict[str, str]]:
     """Replicates Lovart POST /v1/context/vision/ocr returning semantic position descriptions."""
     uri = encode_image_data_uri(image_path, max_dim=1024, as_jpeg=True, jpeg_quality=88)
@@ -197,6 +198,12 @@ async def vlm_semantic_ocr(
         ],
     )
     data = res["data"] if isinstance(res.get("data"), dict) else {}
+    if strict_response and (
+        (vlm_model is not None and res.get("model") != vlm_model)
+        or not isinstance(data.get("regions"), list)
+        or any(not isinstance(r, dict) or not isinstance(r.get("text"), str) for r in data["regions"])
+    ):
+        raise ValueError("Invalid OCR response")
     regions = data.get("regions") or []
     return [
         {

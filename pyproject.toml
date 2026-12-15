@@ -24,3 +24,6 @@ dev = ["pytest>=8.0"]
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+"public_agent.harness" = ["legacy_hair.json"]

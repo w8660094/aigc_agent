@@ -89,7 +89,7 @@ ARCHETYPE_CHECKLISTS: Dict[str, str] = {
         "CALLOUT TAG DIAGRAM STRICT CHECKLIST:\n"
         "- Every product item from Image 1 must appear with exact count & silhouette.\n"
         "- EVERY leader line must terminate with a HIGH-CONTRAST visible anchor dot placed DIRECTLY ON the product surface (never floating on empty background, never placed at the text end, and never dark-grey blending into matte black).\n"
-        "- Each callout must point to its own distinct, semantically matching product feature (never collapsing two callouts onto the same corner or drawing stray lines jumping across unrelated clips).\n"
+        "- Each callout must point to its own distinct, semantically matching product feature (never collapsing two callouts onto the same corner or drawing stray lines jumping across unrelated items).\n"
         "- Score `archetype_execution <= 2` if ANY anchor dot floats in empty space, is low-contrast/invisible, collides awkwardly, or has a stray crossing line."
     ),
     "infographic": (
@@ -406,7 +406,10 @@ class AutoJudgeEngine:
         client: OpenLuxClient,
         vlm_model: Optional[str] = None,
         registry: Optional[JudgeOperatorRegistry] = None,
+        *,
+        strict_evidence: bool = False,
     ) -> None:
+        self.strict_evidence = strict_evidence
         self.client = client
         self.vlm_model = vlm_model
         self.registry = registry or JudgeOperatorRegistry()
@@ -576,6 +579,7 @@ class AutoJudgeEngine:
                 vlm_model=ctx.vlm_model,
                 cost_accumulator=ctx.cost_accumulator,
                 model_router=ctx.model_router,
+                strict_response=self.strict_evidence,
             )
             if len(self._ocr_cache) >= 256:
                 self._ocr_cache.pop(next(iter(self._ocr_cache)))
@@ -662,7 +666,7 @@ class AutoJudgeEngine:
         )
         callout_verify_rule = (
             "\nFOR CALLOUT TAG DIAGRAMS: First inspect EVERY individual callout leader line one by one and fill `callout_checks` strictly! "
-            "If a dot is drawn near the text label instead of ON the product, or if the line ends in empty background space even 10px away from the clip edge, "
+            "If a dot is drawn near the text label instead of ON the product, or if the line ends in empty background space even 10px away from the product edge, "
             "you MUST set `dot_touches_product_surface: false` and `archetype_execution <= 2`.\n"
             if use_cove
             else ""
@@ -723,6 +727,11 @@ class AutoJudgeEngine:
             "commercial_polish",
         )
         r_raw = d.get("rubric")
+        if self.strict_evidence:
+            # Validate after metering. Filling in missing scores would bias a paired experiment.
+            RubricScores.model_validate(r_raw, strict=True)
+            if type(d.get("visual_passed")) is not bool or not isinstance(d.get("issues"), list):
+                raise ValueError("Invalid visual judge response")
         if not isinstance(r_raw, dict) or not any(k in r_raw for k in img_dims):
             if any(k in d for k in img_dims):
                 r_raw = d
@@ -842,6 +851,8 @@ class AutoJudgeEngine:
         blank_fail = not det.pixel_variance_ok
 
         passed = (not has_vlm_blocker) and (not rubric_hard_fail) and (not blank_fail)
+        if self.strict_evidence and not d["visual_passed"]:
+            passed = False
         fail_cap: Optional[float] = None
         if blank_fail:
             score = 0.0
